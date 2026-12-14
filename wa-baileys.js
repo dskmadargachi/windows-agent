@@ -114,7 +114,7 @@ class BaileysClient extends EventEmitter {
       async downloadMedia() {
         if (!media) return null;
         const buf = await B.downloadMediaMessage(m, 'buffer', {}, { logger: silent, reuploadRequest: sock.updateMediaMessage });
-        return { data: Buffer.from(buf).toString('base64'), mimetype: media.mimetype || '', filename: media.fileName || '' };
+        return { buf: Buffer.isBuffer(buf) ? buf : Buffer.from(buf), mimetype: media.mimetype || '', filename: media.fileName || '' };   // v2.8: no base64 round-trip
       },
     };
   }

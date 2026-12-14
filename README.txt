@@ -1,3 +1,5 @@
+Windows Agent v2.8 - Counter redesigned like the website (today stat cards, statement, bot status, suggestion read/delete, no top header), Update button beside Settings, faster WhatsApp intake + Live Queue (instant ack fire-and-forget, parallel download, 2s queue refresh).
+
 Windows Agent v2.7 - NATIVE Counter tab (no web page load): announcement send/clear, manual document/photo print, prices editor (A3 highlighted), shop rules, visitors, suggestions, WhatsApp restart, remove-all. Web counter button kept for Manual Studio passport/ID/scanner.
 
 Windows Agent v2.6 - Live Queue: newest order first, print-complete at bottom; yesterday's finished orders + collections auto-clear at midnight (IST). Unfinished orders stay until done.

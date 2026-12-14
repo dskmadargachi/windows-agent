@@ -140,6 +140,12 @@ async function imagesToPdf(images, paper) {
   return Buffer.from(await pdf.save());
 }
 async function pdfPageCount(buf) {
+  // fast path: count page objects without parsing the whole PDF (pdf-lib load is slow on big files)
+  try {
+    const t = buf.toString('latin1');
+    const n = (t.match(/\/Type\s*\/Page(?![s\w])/g) || []).length;
+    if (n > 0) return n;
+  } catch {}
   const { PDFDocument } = require('pdf-lib');
   return (await PDFDocument.load(buf, { ignoreEncryption: true })).getPageCount();
 }
@@ -443,11 +449,14 @@ async function sigProcessPart(part, originalBuf, password) {
 // the files go to the website exactly like a normal WhatsApp / Telegram order
 async function siteIncoming(meta, parts) {
   const form = new FormData();
-  for (const x of parts) {
-    let pages = 1; if (sniff(x.buf) === 'pdf') { try { pages = await pdfPageCount(x.buf); } catch {} }
-    meta.files.push({ name: x.name, mime: x.mime, pages });
+  const counts = await Promise.all(parts.map(async (x) => {
+    if (sniff(x.buf) !== 'pdf') return 1;
+    try { return await pdfPageCount(x.buf); } catch { return 1; }
+  }));
+  parts.forEach((x, i) => {
+    meta.files.push({ name: x.name, mime: x.mime, pages: counts[i] });
     form.append('files', new Blob([x.buf], { type: x.mime }), x.name);
-  }
+  });
   form.set('meta', JSON.stringify(meta));
   const r = await api('POST', 'agent/wa/incoming', { form, timeout: 60000 });
   if (!r.ok) throw new Error('website rejected the order (HTTP ' + r.status + ')');
@@ -458,6 +467,17 @@ async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
   const isMedia = msg.hasMedia && ['image', 'document'].includes(msg.type);
   if (!isMedia && msg.type !== 'chat') return;
+  // v2.8 speed: ack + download start immediately, in parallel with contact/phone lookup
+  let dlPromise = null;
+  if (isMedia && !WS.closed) {
+    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
+      waAcked.set(msg.from, Date.now());
+      waClient.sendMessage(msg.from, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_')
+        .catch((e) => log('⚠️  instant ack failed: ' + e.message));   // fire-and-forget: never blocks the download
+    }
+    dlPromise = withTimeout(msg.downloadMedia(), 90000, 'download timed out');
+    dlPromise.catch(() => {});   // handled below; avoid unhandled rejection while lookup runs
+  }
   let contact = null; try { contact = await withTimeout(msg.getContact(), 5000, 'contact lookup timed out'); } catch {}
   const number = await withTimeout(resolvePhone(msg, contact), 5000, 'phone lookup timed out').catch(() => '');
   if (WS.closed) {         // 🌙 shop switch is OFF: one polite "closed" message per customer per hour, nothing is forwarded
@@ -475,17 +495,11 @@ async function onMessage(msg) {
   const name = (contact && (contact.pushname || contact.name)) || '';
   let parts = [], text = msg.body || '';
   if (isMedia) {
-    // ⚡ instant reply FIRST (like Telegram): a file must never meet silence
-    // while it downloads / verifies / uploads to the website.
-    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
-      waAcked.set(msg.from, Date.now());
-      try { await waClient.sendMessage(msg.from, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_'); } catch (e) { log('⚠️  instant ack failed: ' + e.message); }
-    }
     let m = null;
-    try { m = await withTimeout(msg.downloadMedia(), 90000, 'download timed out'); }
+    try { m = await (dlPromise || withTimeout(msg.downloadMedia(), 90000, 'download timed out')); }
     catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা নামানো গেল না, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা পাওয়া যায়নি, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
-    const buf = Buffer.from(m.data, 'base64');
+    const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
       await waClient.sendMessage(msg.from, '⚠️ ফাইলটা ২৫ MB-এর বেশি — WhatsApp-এ এত বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য therajesh.shop ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত যাবে)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on therajesh.shop (P2P allows up to 200 MB)._');
       log(`⚠️  ${number} sent a file over 25 MB on WhatsApp – told to use the website`);
@@ -500,7 +514,7 @@ async function onMessage(msg) {
   } else {
     const a2 = await lockAnswer(number, text);                     // the customer owes a password: this text is the password (never logged or forwarded)
     if (a2) {
-      for (const t of a2.texts) { try { await waClient.sendMessage(msg.from, t); } catch {} await sleep(400); }
+      for (const t of a2.texts) { try { await waClient.sendMessage(msg.from, t); } catch {} await sleep(100); }
       log(a2.parts.length ? `🔓 ${number} unlocked ${a2.parts.length} PDF` : `🔒 ${number} password not accepted`);
       if (!a2.parts.length) return;
       parts = a2.parts; text = '';
@@ -512,10 +526,10 @@ async function onMessage(msg) {
   catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
   log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);          // payment problems from the website show up in the Bot Log
-  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} await sleep(500); }
+  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
   for (let t of j.replies || []) {
     if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
-    await sendReply(msg.from, t); await sleep(700);
+    await sendReply(msg.from, t); await sleep(150);
   }
 }
 
@@ -652,7 +666,7 @@ async function tgOnUpdate(u) {
     const a2 = await lockAnswer(number, text);
     if (a2) {
       tgCall('deleteMessage', { chat_id: chat, message_id: m.message_id }, { timeout: 10000 }).catch(() => {});   // the password message disappears from the chat
-      for (const t of a2.texts) { try { await tgSendText(chat, t); } catch {} await sleep(400); }
+      for (const t of a2.texts) { try { await tgSendText(chat, t); } catch {} await sleep(100); }
       log(a2.parts.length ? `🔓 ✈️ ${label} unlocked ${a2.parts.length} PDF` : `🔒 ✈️ ${label} password not accepted`);
       if (!a2.parts.length) return;
       parts = a2.parts; text = '';
@@ -662,13 +676,13 @@ async function tgOnUpdate(u) {
   let j;
   try { j = await siteIncoming(meta, parts); }
   catch (e) { log('⚠️ telegram order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
-  for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} await sleep(400); }
+  for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} }
   if (!j.replies || !j.replies.length) { try { await tgSendText(chat, '📥 পেয়েছি। প্রিন্ট করতে ছবি/ফাইল পাঠান, দাম জানতে *price* লিখুন।\n_Received. Send a photo/file to print, or write price._'); } catch {} return; }
   log(`💬 ✈️ ${label} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
   for (let t of j.replies || []) {
     if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
-    await tgSendReply(chat, t); await sleep(500);
+    await tgSendReply(chat, t); await sleep(150);
   }
 }
 let tgChain = Promise.resolve();

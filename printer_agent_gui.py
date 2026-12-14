@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.7"
+APP_VERSION = "2.8"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
@@ -2476,7 +2476,7 @@ class Mirror:
                 self.ok = False; self.err = "Wrong agent key" if e.code in (401, 403) else f"Server error {e.code}"
             except Exception as e:
                 self.ok = False; self.err = "No internet / website unreachable"
-            self.wake.wait(15 if self.live() else (12 if self.idle else 5)); self.wake.clear()
+            self.wake.wait(5 if self.live() else (8 if self.idle else 2)); self.wake.clear()   # v2.8: Live Queue feels instant (2s visible)
 
 
 class WebState:
@@ -2975,9 +2975,14 @@ class Api:
         def grab(path):
             try: return api(self._cfg, "GET", path, timeout=20)
             except Exception as e: return {"error": str(e)[:80]}
+        st = grab("/api/admin/statement")
+        if isinstance(st, dict) and isinstance(st.get("rows"), list): st["rows"] = st["rows"][:8]
+        cash = [o for o in (self._mirror.orders or []) if o.get("status") == "cash_wait"]
         return {"ok": True, "stats": grab("/api/admin/stats"), "prices": grab("/api/admin/prices"),
                 "notify": grab("/api/admin/notify"), "visitors": grab("/api/admin/visitors"),
-                "suggestions": grab("/api/admin/suggestions"), "flags": self._mirror.flags or {}}
+                "suggestions": grab("/api/admin/suggestions"), "flags": self._mirror.flags or {},
+                "statement": st, "tg": grab("/api/admin/tg-status"), "version": APP_VERSION,
+                "cash_pending": {"n": len(cash), "amount": sum(float(o.get("amount") or 0) for o in cash)}}
 
     def nc_send_announce(self, title, body):
         title, body = str(title or "").strip()[:90], str(body or "").strip()[:240]
@@ -3000,7 +3005,7 @@ class Api:
                 return {"ok": False, "msg": "Every price must be a number."}
             if v < 0 or v > 10000: return {"ok": False, "msg": "A price looks wrong - check the numbers."}
             clean[k] = v
-        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/prices", {"prices": clean}))
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/prices", clean))   # worker reads top-level keys
         if r.get("ok") is not False:
             self._mirror._pr_ts = 0; self._mirror.wake.set()
             self._st.log("Prices saved" + (" (A3 multiplier " + str(clean["a3"]) + ")" if clean["a3"] > 10 else "") + ".")
@@ -3015,6 +3020,22 @@ class Api:
         if r.get("ok") is not False:
             self._mirror.wake.set(); self._st.log("ALL orders removed from the counter (owner action).")
         return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "All orders removed."}
+
+    def nc_suggestion_action(self, sid, action):
+        if action not in ("read", "delete") or not str(sid).isdigit():
+            return {"ok": False, "msg": "Bad suggestion."}
+        r = self._nc(lambda: api(self._cfg, "POST", f"/api/admin/suggestions/{int(sid)}/{action}", {}))
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or ("Suggestion deleted." if action == "delete" else "Marked as read.")}
+
+    def nc_update_agent(self):
+        """Open the private GitHub Actions page where the newest WindowsAgent.exe artifact lives."""
+        try:
+            import webbrowser
+            webbrowser.open("https://github.com/dskmadargachi/windows-agent/actions")
+            return {"ok": True, "version": APP_VERSION,
+                    "msg": f"You are on v{APP_VERSION}. Download the newest green build (WindowsAgent artifact), then replace the EXE + JS files."}
+        except Exception as e:
+            return {"ok": False, "version": APP_VERSION, "msg": str(e)[:100]}
 
     def nc_manual_upload(self, meta, files):
         """Counter manual document/photo: files arrive base64 from the page, posted multipart like counter.html."""
@@ -3549,7 +3570,7 @@ button{font-family:inherit;cursor:pointer}
 }
 .ib:hover{background:#2B251D;border-color:#453B2D}
 .ib .vi{width:19px;height:19px}
-#bSettings{flex:1.7;font-size:13.5px;font-weight:700}
+#bSettings{flex:1.25;font-size:12.5px;font-weight:700}
 
 .content{flex:1;min-width:0;display:flex;flex-direction:column}
 main{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -3894,6 +3915,29 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .nc-sug .who2{color:var(--mute);font-size:12px;font-weight:700}
 .nc-msg{margin-top:12px;font-size:13.5px;font-weight:700;min-height:18px}
 .nc-danger{border-color:#F3C2C2}
+/* native counter v2.8 - website style */
+.nc-hero{display:grid;grid-template-columns:repeat(4,1fr) 46px;gap:14px;margin-bottom:16px;align-items:stretch}
+.nc-kpi{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 18px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.nc-kpi:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--orange)}
+.nc-kpi small{display:block;font-size:11px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--mute)}
+.nc-kpi b{display:block;font-size:27px;font-weight:900;letter-spacing:-.02em;margin-top:4px;color:var(--ink)}
+.nc-kpi em{font-style:normal;font-size:12px;color:var(--mute)}
+.nc-kpi.hot b{color:var(--orange-d)}
+.nc-refresh{border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--orange-d);cursor:pointer;display:grid;place-items:center;box-shadow:var(--shadow)}
+.nc-refresh:hover{border-color:var(--orange)}
+.nc-refresh .vi{width:20px;height:20px}
+.nc-card h3{display:flex;align-items:center;gap:10px}
+.nc-ic{flex:none;width:34px;height:34px;border-radius:11px;background:var(--orange-soft);color:var(--orange-d);display:grid;place-items:center}
+.nc-ic .vi{width:18px;height:18px}
+.nc-mini{border-top:1px solid var(--line);padding:8px 0;font-size:13px;display:flex;justify-content:space-between;gap:10px}
+.nc-mini:first-of-type{border-top:0}
+.nc-mini span{color:var(--mute)}
+.nc-sugbtns{display:flex;gap:8px;margin-top:6px}
+.nc-sugbtns button{border:1px solid var(--line);background:var(--card2);border-radius:9px;padding:6px 12px;font-weight:750;font-size:12px;cursor:pointer;min-height:32px}
+.nc-foot{display:flex;gap:12px;align-items:center;margin-top:16px;color:var(--mute);font-size:12.5px}
+.nc-foot button{border:0;background:none;color:var(--orange-d);font-weight:800;cursor:pointer;font-size:13px;padding:8px 4px}
+#bUpdate{flex:1.1;font-size:12.5px;font-weight:700}
+@media(max-width:1100px){.nc-hero{grid-template-columns:repeat(2,1fr) 46px}}
 /* ---------- modal / toast / alerts ---------- */
 .ov{position:fixed;inset:0;background:rgba(23,20,16,.55);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:60;padding:24px}
 .modal{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow-lg);padding:30px;width:min(520px,100%);max-height:calc(100vh - 48px);overflow:auto}
@@ -3996,6 +4040,7 @@ html.paused .fade,html.paused .pulse{animation:none}
       <button class="ib" id="bSound" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
       <button class="ib" id="bTheme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
       <button class="ib" id="bSettings" title="Settings"><svg class="vi"><use href="#i-gear"/></svg> Settings</button>
+      <button class="ib" id="bUpdate" title="Download the latest Windows Agent EXE"><svg class="vi"><use href="#i-down"/></svg> Update</button>
     </div>
     <button class="toolsbtn" id="bTools" title="Check the tools this agent needs on this PC"><svg class="vi"><use href="#i-wrench"/></svg> Tools / Dependencies</button>
     <button class="pause" id="bPause" title="Pause or resume all printing">⏸ Pause Printing</button>
@@ -4168,17 +4213,23 @@ html.paused .fade,html.paused .pulse{animation:none}
   </div>
   <div class="card glass fade" style="margin-top:14px"><div class="ch"><span class="ci">📜</span><div><h2>Activity log</h2><p>Printing events from this PC</p></div></div><div id="log"></div></div>
  </div></div>
- <!-- ============ COUNTER ============ -->
+ <!-- ============ COUNTER (native, v2.8) ============ -->
  <div class="page hidden" id="pCounter">
-  <div class="pagehead"><h2>Counter</h2><p>Built into the Agent — no web page loading. Orders stay in Live Queue.</p></div>
-  <div class="nc-row" style="margin:0 0 16px"><button class="btn" id="ncRefresh">↻ Refresh</button><button class="btn ghost" id="bBrowser">Open web counter</button><span class="nc-msg" id="ncMsg" style="margin:0;align-self:center"></span></div>
+  <div class="nc-hero">
+   <div class="nc-kpi"><small>Today's UPI collection</small><b id="ncKUpi">₹0</b><em id="ncKUpiS">Collected by UPI today</em></div>
+   <div class="nc-kpi"><small>Today's cash collection</small><b id="ncKCash">₹0</b><em id="ncKCashS">Cash collected today</em></div>
+   <div class="nc-kpi"><small>Pages printed today</small><b id="ncKPages">0</b><em id="ncKPagesS">Printed pages today</em></div>
+   <div class="nc-kpi" id="ncKPendBox"><small>Cash pending</small><b id="ncKPend">0</b><em id="ncKPendS">Waiting at the counter</em></div>
+   <button class="nc-refresh" id="ncRefresh" title="Refresh counter data"><svg class="vi"><use href="#i-refresh"/></svg></button>
+  </div>
+  <span class="nc-msg" id="ncMsg"></span>
   <div class="nc-grid">
-   <div class="nc-card"><h3>📣 Announcement</h3><p class="sub">Shows on the website and pushes to subscribed phones.</p>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-bell"/></svg></span>Announcement</h3><p class="sub">Shows on the website and pushes to subscribed phones.</p>
     <div class="nc-cur" id="ncCur">Loading…</div>
     <label>Title</label><input type="text" id="ncTitle" maxlength="90" placeholder="e.g. Shop open till 9 PM today">
     <label>Message</label><textarea id="ncBody" rows="2" maxlength="240" placeholder="Write the announcement…"></textarea>
     <div class="nc-row"><button class="btn pri" id="ncSend">Send announcement</button><button class="btn" id="ncClearAnn">Clear current announcement</button></div></div>
-   <div class="nc-card"><h3>🖨️ Manual print</h3><p class="sub">Document / photo from this PC — goes straight to the Live Queue and prints.</p>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-printer"/></svg></span>Manual print</h3><p class="sub">Document / photo from this PC — goes straight to the Live Queue and prints.</p>
     <label>Customer name</label><input type="text" id="ncName" placeholder="Counter customer">
     <label>Files (PDF / photo, max 20)</label><input type="file" id="ncFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx">
     <div class="nc-prices" style="margin-top:6px">
@@ -4188,22 +4239,28 @@ html.paused .fade,html.paused .pulse{animation:none}
      <label>Payment<select id="ncPay"><option value="cash">Cash received</option><option value="upi">UPI paid</option><option value="free">Free</option></select></label>
     </div>
     <div class="nc-row"><button class="btn pri" id="ncUpload">Add &amp; print</button></div>
-    <p class="sub" style="margin-top:10px">Passport sheets, ID cards and scanner: use the web counter (button above).</p></div>
-   <div class="nc-card"><h3>💰 Prices</h3><p class="sub">Same prices the website charges. Save updates the website at once.</p>
+    <p class="sub" style="margin-top:10px">Passport sheets, ID cards and scanner: use the web counter (link below).</p></div>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-receipt"/></svg></span>Today's statement</h3><p class="sub">Orders, pages and collection for today (India time).</p>
+    <div class="nc-stat"><div><b id="ncStOrders">–</b><span>ORDERS</span></div><div><b id="ncStPages">–</b><span>PAGES</span></div><div><b id="ncStAmt">–</b><span>TOTAL</span></div><div><b id="ncStAvg">–</b><span>PER ORDER</span></div></div>
+    <div id="ncStRows" style="margin-top:10px"></div></div>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-coin"/></svg></span>Prices</h3><p class="sub">Same prices the website charges. Save updates the website at once.</p>
     <div class="nc-prices" id="ncPrices">Loading…</div>
     <div class="nc-row"><button class="btn pri" id="ncSavePrices">Save prices</button></div></div>
-   <div class="nc-card"><h3>🏪 Shop rules</h3><p class="sub">Shared with the website counter.</p>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-store"/></svg></span>Shop rules &amp; bots</h3><p class="sub">Shared with the website counter.</p>
     <label>Auto-print paid (UPI) orders</label>
     <div class="seg" id="ncSegAuto"><button data-v="1">ON</button><button data-v="0">OFF</button></div>
     <label>WhatsApp bot mode</label>
     <div class="seg" id="ncSegBot"><button data-v="ask">Ask B&amp;W / Colour</button><button data-v="instant">Instant B&amp;W</button></div>
+    <div class="nc-cur" id="ncBotState" style="margin-top:14px">Bot status loading…</div>
     <div class="nc-row"><button class="btn" id="ncWaRestart">Restart WhatsApp bot</button></div></div>
-   <div class="nc-card"><h3>👥 Visitors</h3><p class="sub">Website visits (therajesh.shop).</p>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-chart"/></svg></span>Visitors</h3><p class="sub">Website visits (therajesh.shop).</p>
     <div class="nc-stat"><div><b id="ncVToday">–</b><span>TODAY</span></div><div><b id="ncVWeek">–</b><span>7 DAYS</span></div><div><b id="ncVTotal">–</b><span>TOTAL</span></div><div><b id="ncVOnline">–</b><span>ONLINE</span></div></div>
-    <h3 style="margin-top:20px">💬 Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div>
-   <div class="nc-card nc-danger"><h3>⚠️ Danger zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
+    <div id="ncVPlaces" style="margin-top:10px"></div>
+    <h3 style="margin-top:20px"><span class="nc-ic"><svg class="vi"><use href="#i-chat"/></svg></span>Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div>
+   <div class="nc-card nc-danger"><h3><span class="nc-ic"><svg class="vi"><use href="#i-alert"/></svg></span>Danger zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
     <div class="nc-row"><button class="btn red" id="ncClearAll">Remove ALL orders</button></div></div>
   </div>
+  <div class="nc-foot"><span>Passport / ID / scanner studio and order preview live in the web counter.</span><button id="bBrowser">Open web counter</button></div>
  </div>
 
 </main>
@@ -4302,11 +4359,26 @@ async function loadNativeCounter(){
     $("ncVTotal").textContent=(v.total&&v.total.v)||0;$("ncVOnline").textContent=(v.online&&v.online.u)||0;
     const sg=d.suggestions||{},list=(sg.suggestions||[]).slice(0,8);
     $("ncSugN").textContent=sg.unread?("("+sg.unread+" unread)"):"";
-    $("ncSug").innerHTML=list.length?list.map(x=>'<div class="nc-sug">'+esc(x.message)+'<div class="who2">'+esc(x.name||"Customer")+(x.phone?" · "+esc(x.phone):"")+" · "+new Date(x.ts).toLocaleString("en-IN")+(x.read?"":" · <b>new</b>")+"</div></div>").join(""):"No suggestions yet.";
+    $("ncSug").innerHTML=list.length?list.map(x=>'<div class="nc-sug">'+esc(x.message)+'<div class="who2">'+esc(x.name||"Customer")+(x.phone?" · "+esc(x.phone):"")+" · "+new Date(x.ts).toLocaleString("en-IN")+(x.read?"":" · <b>new</b>")+'</div><div class="nc-sugbtns">'+(x.read?"":'<button data-sug="read" data-id="'+x.id+'">Mark read</button>')+'<button data-sug="delete" data-id="'+x.id+'">Delete</button></div></div>').join(""):"No suggestions yet.";
+    const st2=d.stats||{},cp=d.cash_pending||{};
+    $("ncKUpi").textContent="₹"+((st2.upi&&st2.upi.amount)||0);$("ncKUpiS").textContent=((st2.upi&&st2.upi.orders)||0)+" UPI order(s) today";
+    $("ncKCash").textContent="₹"+((st2.cash&&st2.cash.amount)||0);$("ncKCashS").textContent=((st2.cash&&st2.cash.orders)||0)+" cash order(s) today";
+    $("ncKPages").textContent=st2.pages||0;$("ncKPagesS").textContent=(st2.orders||0)+" order(s) today";
+    $("ncKPend").textContent=cp.n||0;$("ncKPendS").textContent=cp.n?("₹"+cp.amount+" to collect"):"Nothing waiting";
+    $("ncKPendBox").classList.toggle("hot",!!cp.n);
+    const stm=d.statement||{},tot=stm.totals||{};
+    $("ncStOrders").textContent=tot.orders||0;$("ncStPages").textContent=tot.pages||0;
+    $("ncStAmt").textContent="₹"+(tot.amount||0);$("ncStAvg").textContent=tot.orders?("₹"+Math.round(tot.amount/tot.orders)):"–";
+    $("ncStRows").innerHTML=(stm.rows||[]).length?stm.rows.map(r=>'<div class="nc-mini"><b>#'+esc(r.order_id||"")+" · "+esc(r.kind||"doc")+" · "+(r.printed_pages||r.pages||0)+' pg</b><span>'+esc(String(r.pay_method||"").toUpperCase())+" · ₹"+(r.amount||0)+"</span></div>").join(""):'<div class="nc-mini"><span>No collection yet today.</span></div>';
+    const tg=(d.tg&&d.tg.tg)||d.tg||{};
+    $("ncBotState").innerHTML="<b>WhatsApp:</b> "+esc((S&&S.wa&&S.wa.state)||"—")+" &nbsp;·&nbsp; <b>Telegram:</b> "+esc(tg.state||(tg.configured?"configured":"not set up"))+(tg.username?" @"+esc(tg.username):"");
+    $("ncVPlaces").innerHTML=((v.places||[]).slice(0,4).map(p=>'<div class="nc-mini"><b>'+esc([p.city,p.region,p.country].filter(Boolean).join(", ")||"Unknown")+"</b><span>"+(p.v||0)+" visits</span></div>").join(""))+((v.recent||[]).slice(0,3).map(r=>'<div class="nc-mini"><span>'+esc(r.path||"/")+"</span><span>"+new Date(r.ts).toLocaleTimeString("en-IN")+"</span></div>").join(""));
   }catch(e){ncSay("Could not load counter data - check internet / agent key.")}
   ncBusy=false;
 }
 $("ncRefresh").onclick=loadNativeCounter;
+$("ncSug").onclick=async e=>{const b=e.target.closest("[data-sug]");if(!b)return;if(b.dataset.sug==="delete"&&!confirm("Delete this suggestion?"))return;const r=await ncCall("nc_suggestion_action",Number(b.dataset.id),b.dataset.sug);if(r.ok)loadNativeCounter()};
+$("bUpdate").onclick=async()=>{const r=await call("nc_update_agent");toast(r&&r.msg||"Opening GitHub Actions…")};
 $("bBrowser").onclick=()=>call("open_counter_browser");
 $("ncSend").onclick=async()=>{const r=await ncCall("nc_send_announce",$("ncTitle").value,$("ncBody").value);if(r.ok){$("ncTitle").value="";$("ncBody").value="";loadNativeCounter()}};
 $("ncClearAnn").onclick=async()=>{if(!confirm("Clear the current announcement from the website?"))return;const r=await ncCall("nc_clear_announce");if(r.ok)loadNativeCounter()};
