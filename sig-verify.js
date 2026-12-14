@@ -115,7 +115,7 @@ function badgeLayout(sig, kind, measure) {
   while (headSize > 7 && measure(heading, headSize) > w - pad * 2) headSize = Math.round((headSize - 0.2) * 10) / 10;
   const signer = (sig.signer && sig.signer.name) || sig.name || 'signer';
   const raw = ['Digitally signed by ' + signer];
-  if (sig.signingTime) { const bd = badgeDate(sig.signingTime).split(' IST'); raw.push('Date: ' + bd[0], 'IST'); }
+  if (sig.signingTime) { raw.push('Date: ' + badgeDate(sig.signingTime)); }
   if (sig.reason) raw.push('Reason: ' + sig.reason);
   if (sig.location) raw.push('Location: ' + sig.location);
   const lines = [];
