@@ -520,6 +520,56 @@
     }
     return raw;
   }
+
+  /* Signature dictionary text (/Reason, /Location, /Name, /ContactInfo).
+     In a password-protected PDF these strings are ENCRYPTED like /M;
+     decoding the raw bytes prints ciphertext gibberish on the badge
+     (e-PAN). So: keep raw bytes, decrypt with the file key when the
+     password is known, and only ever surface clean printable text. */
+  function cleanSigText(s) {
+    if (s == null) return null;
+    s = String(s).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!s || s.length > 200) return null;
+    if (!/^[\p{L}\p{M}\p{N} .,\-\/():;'"&+@#%₹_]+$/u.test(s)) return null;
+    var letters = (s.match(/[\p{L}\p{M}]/gu) || []).length;
+    var nonSpace = s.replace(/ /g, "").length;
+    if (!letters || letters / nonSpace < 0.35) return null;
+    return s;
+  }
+  function decodePdfTextBytes(bytes) {
+    if (!bytes || !bytes.length) return null;
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      try { return new TextDecoder("utf-16be").decode(bytes.subarray(2)); } catch (e) { return null; }
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      try { return new TextDecoder("utf-16le").decode(bytes.subarray(2)); } catch (e) { return null; }
+    }
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch (e) { return latin1(bytes); }
+  }
+  function pdfDictStringBytes(winText, key) {
+    var re = new RegExp("/" + key + "(?![A-Za-z0-9])\\s*", "g"), m;
+    while ((m = re.exec(winText)) !== null) {
+      var parsed = pdfStringBytesAt(winText, m.index + m[0].length);
+      if (parsed) return parsed.bytes;
+    }
+    return null;
+  }
+  function sigTextFields(winText) {
+    var out = {};
+    [["name", "Name"], ["reason", "Reason"], ["location", "Location"], ["contactInfo", "ContactInfo"]]
+      .forEach(function (pair) {
+        var bytes = pdfDictStringBytes(winText, pair[1]);
+        out[pair[0]] = bytes ? cleanSigText(decodePdfTextBytes(bytes)) : null;
+        out[pair[0] + "Bytes"] = bytes;
+      });
+    if (!out.name) {
+      var tb = pdfDictStringBytes(winText, "T");
+      out.name = tb ? cleanSigText(decodePdfTextBytes(tb)) : null;
+      out.nameBytes = tb;
+    }
+    return out;
+  }
   /* ---------- signature date (/M) extraction ----------
      The badge date comes from the signature dictionary's /M entry
      (Adobe shows the same). The dictionary can be large (/Prop_Build,
@@ -1038,22 +1088,18 @@
           .match(/(\d+)\s+(\d+)\s+obj\s*$/);
         if (objHead) { objNum = parseInt(objHead[1], 10); objGen = parseInt(objHead[2], 10); }
       }
-      sigs.push({
+      sigs.push(Object.assign(sigTextFields(winText), {
         byteRange: [a, b, c, d],
         signedBytes: concatBytes([bytes.subarray(a, a + b), bytes.subarray(c, c + d)]),
         cmsDer: cms,
         subFilter: sub ? sub[1] : null,
-        name: pdfDictString(winText, "T"),
-        reason: pdfDictString(winText, "Reason"),
-        location: pdfDictString(winText, "Location"),
-        contactInfo: pdfDictString(winText, "ContactInfo"),
         pdfSigningDate: dateInfo.date,
         pdfSigningDateBytes: dateInfo.rawBytes,
         sigObjNum: objNum, sigObjGen: objGen,
         coversWholeFile: a === 0 && (c + d >= bytes.length ||
           bytes.subarray(c + d).every(function (x) { return x === 10 || x === 13 || x === 32 || x === 9 || x === 0; })),
         appendedBytes: Math.max(0, bytes.length - (c + d))
-      });
+      }));
     }
     sigs.sort(function (x, y) { return (x.byteRange[2] + x.byteRange[3]) - (y.byteRange[2] + y.byteRange[3]); });
     return { signatures: sigs, hasByteRangeText: /\/ByteRange/.test(text) };
@@ -1121,22 +1167,18 @@
         var sub = winText.match(/\/SubFilter\s*\/([A-Za-z0-9_.]+)/);
         var dict = enclosingDict(ptext, bm.index, bm.index);
         var dateInfo = sigDateFromDict(dict ? dict.text : winText, ptext);
-        base.signatures.push({
+        base.signatures.push(Object.assign(sigTextFields(winText), {
           byteRange: [a, b, c, d],
           signedBytes: concatBytes([bytes.subarray(a, a + b), bytes.subarray(c, c + d)]),
           cmsDer: cms,
           subFilter: sub ? sub[1] : null,
-          name: pdfDictString(winText, "T"),
-          reason: pdfDictString(winText, "Reason"),
-          location: pdfDictString(winText, "Location"),
-          contactInfo: pdfDictString(winText, "ContactInfo"),
           pdfSigningDate: dateInfo.date,
           pdfSigningDateBytes: dateInfo.rawBytes,
           sigObjNum: null, sigObjGen: 0,
           coversWholeFile: a === 0 && (c + d >= bytes.length ||
             bytes.subarray(c + d).every(function (x) { return x === 10 || x === 13 || x === 32 || x === 9 || x === 0; })),
           appendedBytes: Math.max(0, bytes.length - (c + d))
-        });
+        }));
         base.hasByteRangeText = true;
       }
     }
@@ -1281,7 +1323,10 @@
     // user's password (or an empty user password on permissions-only
     // files) it can be decrypted so the badge shows date/time/zone.
     var encCtx = null;
-    if (extracted.signatures.some(function (sg) { return !sg.pdfSigningDate && sg.pdfSigningDateBytes; })) {
+    if (extracted.signatures.some(function (sg) {
+      return (!sg.pdfSigningDate && sg.pdfSigningDateBytes) ||
+        sg.nameBytes || sg.reasonBytes || sg.locationBytes || sg.contactInfoBytes;
+    })) {
       try {
         var enc = parseEncryptDict(latin1(bytes));
         if (enc) {
@@ -1320,6 +1365,20 @@
         expiredNowButValidAtSigning: false,
         status: "yellow", errors: []
       };
+      if (encCtx && sig.sigObjNum != null) {
+        ["name", "reason", "location", "contactInfo"].forEach(function (f) {
+          if (!sig[f + "Bytes"]) return;
+          try {
+            var plain = decryptPdfString(encCtx.enc, encCtx.fileKey,
+              sig.sigObjNum, sig.sigObjGen, sig[f + "Bytes"]);
+            out[f] = plain ? cleanSigText(decodePdfTextBytes(plain)) : null;
+          } catch (e) { out[f] = null; }
+        });
+      } else if (encCtx) {
+        ["name", "reason", "location", "contactInfo"].forEach(function (f) {
+          out[f] = cleanSigText(out[f]);
+        });
+      }
       try {
         var cms = parseCms(sig.cmsDer);
         var pool = [];

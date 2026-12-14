@@ -107,6 +107,18 @@ async function verifySignedPdf(buf, password) {
 
 /* ---- badge drawing (canvas PNG, vector fallback) ---- */
 const HEADING = { valid: 'Signature valid', invalid: 'Signature Invalid', notverified: 'Signature Not Verified' };
+
+/* Never print gibberish: encrypted-PDF dictionary strings that were
+   not decrypted (or any non-text value) are suppressed entirely. */
+function cleanBadgeText(s) {
+  if (s == null) return null;
+  s = String(s).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s || s.length > 200) return null;
+  if (!/^[\p{L}\p{M}\p{N} .,\-\/():;'"&+@#%₹_]+$/u.test(s)) return null;
+  var letters = (s.match(/[\p{L}\p{M}]/gu) || []).length;
+  if (!letters || letters / s.replace(/ /g, "").length < 0.35) return null;
+  return s;
+}
 function badgeLayout(sig, kind, measure) {
   const w = 130, pad = Math.max(2.5, w * 0.035);
   const bodySize = Math.max(4.6, Math.min(7.2, w * 0.036));
@@ -116,8 +128,9 @@ function badgeLayout(sig, kind, measure) {
   const signer = (sig.signer && sig.signer.name) || sig.name || 'signer';
   const raw = ['Digitally signed by ' + signer];
   if (sig.signingTime) { raw.push('Date: ' + badgeDate(sig.signingTime)); }
-  if (sig.reason) raw.push('Reason: ' + sig.reason);
-  if (sig.location) raw.push('Location: ' + sig.location);
+  const reason = cleanBadgeText(sig.reason), location = cleanBadgeText(sig.location);
+  if (reason) raw.push('Reason: ' + reason);
+  if (location) raw.push('Location: ' + location);
   const lines = [];
   for (const line of raw) {
     let cur = '';
