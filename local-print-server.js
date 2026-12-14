@@ -385,7 +385,27 @@ async function pdfUnlock(buf, password) {                              // -> unl
 const LOCK_TTL = 15 * 60 * 1000, LOCK_TRIES = 5, LOCK_MAX_FILES = 3;
 const lockPending = new Map();                                         // customer -> { items: [{ buf, name, mime }], tries, ts }
 setInterval(() => { const t = Date.now(); for (const [k, v] of lockPending) if (t - v.ts > LOCK_TTL) lockPending.delete(k); }, 60000).unref();
-const T_ASK = (name) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত।\nদয়া করে ফাইলের *পাসওয়ার্ডটা* এখানে লিখে পাঠান।\n🛡️ পাসওয়ার্ড কোথাও সেভ হয় না — শুধু ফাইল খুলতে ব্যবহার হয়।\nবাতিল করতে *0* লিখুন।\n_This PDF is password-protected. Reply with its password to continue (0 = cancel). The password is never saved._`;
+// Document-type password hint (V2.14, mirrors website pdf-password-hints.js):
+// only e-Aadhaar/e-PAN patterns are stated as fact; ITR/bank are "usually";
+// WB certificates etc. normally have no password, so say that instead.
+function pwHint(name, buf) {
+  let raw = '';
+  try { raw = buf ? buf.toString('latin1') : ''; } catch {}
+  const hay = (String(name || '') + ' ' + raw).toLowerCase().replace(/[_-]+/g, ' ');
+  const has = (...ks) => ks.some((k) => hay.includes(k));
+  if (has('aadhaar', 'aadhar', 'uidai', 'unique identification authority'))
+    return '💡 e-Aadhaar হলে পাসওয়ার্ড: নামের প্রথম ৪ অক্ষর CAPITAL + জন্মের বছর, যেমন SURE1990।\n_e-Aadhaar: first 4 letters of name in CAPITALS + birth year, e.g. SURE1990._\n';
+  if (has('e pan', 'epan', 'pan card', 'permanent account number', 'income tax department', 'protean', 'nsdl', 'utiitsl'))
+    return '💡 e-PAN হলে পাসওয়ার্ড: জন্মতারিখ DDMMYYYY, যেমন 15031990।\n_e-PAN: date of birth DDMMYYYY, e.g. 15031990._\n';
+  if (has('itr', 'annual information statement', 'taxpayer information summary', 'intimation'))
+    return '💡 ITR/AIS হলে সাধারণত: ছোট হাতের PAN + জন্মতারিখ DDMMYYYY, যেমন abcde1234f15081990।\n_ITR/AIS usually: PAN in small letters + date of birth DDMMYYYY._\n';
+  if (has('bank statement', 'e statement', 'account statement', 'credit card statement', 'hdfc', 'icici', 'axis bank', 'state bank', 'punjab national'))
+    return '💡 ব্যাংক স্টেটমেন্টের পাসওয়ার্ড ব্যাংক অনুযায়ী আলাদা — যে email-এ ফাইল এসেছে সেটা দেখুন (Customer ID / অ্যাকাউন্ট নম্বর / নামের ৪ অক্ষর + DDMM)।\n_Bank statements vary by bank — check the email that sent it._\n';
+  if (has('ration', 'birth certificate', 'death certificate', 'janma', 'caste certificate', 'income certificate', 'domicile', 'banglarbhumi', 'khatian', 'marksheet', 'voter', 'epic', 'ayushman', 'abha', 'apaar'))
+    return '💡 এই ধরনের সার্টিফিকেটে সাধারণত পাসওয়ার্ড থাকে না — আসল ডাউনলোড করা ফাইলটা পাঠালে ভালো হয়।\n_These certificates normally have no password — the original download works best._\n';
+  return '💡 সাধারণ পাসওয়ার্ড — e-Aadhaar: নামের ৪ অক্ষর CAPITAL + জন্মের বছর (SURE1990); e-PAN: জন্মতারিখ DDMMYYYY (15031990)।\n_Common: e-Aadhaar SURE1990 style; e-PAN date of birth DDMMYYYY._\n';
+}
+const T_ASK = (name, buf) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত।\n${pwHint(name, buf)}দয়া করে ফাইলের *পাসওয়ার্ডটা* এখানে লিখে পাঠান।\n🛡️ পাসওয়ার্ড কোথাও সেভ হয় না — শুধু ফাইল খুলতে ব্যবহার হয়।\nবাতিল করতে *0* লিখুন।\n_This PDF is password-protected. Reply with its password to continue (0 = cancel). The password is never saved._`;
 const T_REFUSE = (name) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত, তাই এখানে খোলা যাচ্ছে না।\nপাসওয়ার্ড সরিয়ে (unlock করে) ফাইলটা আবার পাঠান।\n_This PDF is password-protected. Please remove the password and send it again._`;
 // a file arrives: { status: 'ok' } = go on as usual,  { status: 'wait', text } = the customer was asked for the password (send text)
 async function lockIntake(key, part) {
@@ -396,7 +416,7 @@ async function lockIntake(key, part) {
   const e = lockPending.get(key) || { items: [], tries: 0, ts: Date.now() };
   if (e.items.length >= LOCK_MAX_FILES) return { status: 'wait', text: '⚠️ একসাথে বেশি পাসওয়ার্ড-সুরক্ষিত ফাইল হয়ে গেছে — আগের ফাইলের পাসওয়ার্ড আগে দিন, বাতিল করতে *0* লিখুন।' };
   e.items.push(part); e.ts = Date.now(); lockPending.set(key, e);
-  return { status: 'wait', text: e.items.length === 1 ? T_ASK(part.name) : `📥 *${part.name}* ও পাসওয়ার্ড-সুরক্ষিত — আগের ফাইলের পর এটারও পাসওয়ার্ড চাইব।` };
+  return { status: 'wait', text: e.items.length === 1 ? T_ASK(part.name, part.buf) : `📥 *${part.name}* ও পাসওয়ার্ড-সুরক্ষিত — আগের ফাইলের পর এটারও পাসওয়ার্ড চাইব।` };
 }
 // a text message arrives: if this customer owes a password it IS the password -> { texts, parts }  (null = not for us, handle as usual)
 async function lockAnswer(key, text) {
@@ -421,7 +441,7 @@ async function lockAnswer(key, text) {
     if (e.tries >= LOCK_TRIES) { lockPending.delete(key); return { texts: ['❌ বেশ কয়েকবার পাসওয়ার্ড ভুল হয়েছে — ফাইলটা বাদ দেওয়া হলো। পাসওয়ার্ড জেনে আবার ফাইল পাঠান।\n_Too many wrong passwords - the file was dropped. Please send it again._'], parts: [] }; }
     return { texts: [`❌ পাসওয়ার্ড মেলেনি। আবার লিখুন (আর ${LOCK_TRIES - e.tries} বার চেষ্টা করা যাবে), বাতিল করতে *0* লিখুন।\n_Wrong password - try again (0 = cancel)._`], parts: [] };
   }
-  if (e.items.length) texts.push(T_ASK(e.items[0].name)); else lockPending.delete(key);
+  if (e.items.length) texts.push(T_ASK(e.items[0].name, e.items[0].buf)); else lockPending.delete(key);
   return { texts, parts };
 }
 // ---------------------------------------------------------------- signed PDFs (v2.2)
