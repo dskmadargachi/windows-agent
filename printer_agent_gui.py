@@ -3570,7 +3570,7 @@ button{font-family:inherit;cursor:pointer}
 }
 .ib:hover{background:#2B251D;border-color:#453B2D}
 .ib .vi{width:19px;height:19px}
-#bSettings{flex:1.25;font-size:12.5px;font-weight:700}
+#bSettings{flex:1.3;font-size:12.5px;font-weight:700}#bUpdate{flex:1.15;font-size:12.5px;font-weight:700;white-space:nowrap}#bSound,#bTheme{flex:.55}
 
 .content{flex:1;min-width:0;display:flex;flex-direction:column}
 main{flex:1;min-height:0;display:flex;flex-direction:column}
