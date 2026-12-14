@@ -1,0 +1,48 @@
+# Windows Agent — therajesh.shop
+
+Shop-PC agent for [therajesh.shop](https://therajesh.shop) (Digital Seva Kendra · Instant Print Studio).
+
+- WhatsApp (Baileys) + Telegram customer orders → website → silent auto-print
+- Web / P2P / counter Manual orders print at the counter printer
+- Digitally signed PDFs (e-Aadhaar etc.) verified, signature badge stamped before print
+- Passport photo sheets, ID/PVC, A3, printer profiles, reprint hold 60 minutes
+- Cash orders never auto-print before "Cash Received"; P2P always first priority
+
+## Automatic EXE build
+
+Every push to `main` builds **WindowsAgent.exe** on GitHub Actions
+(`.github/workflows/build-exe.yml`, Windows runner + PyInstaller, same flags as
+`BUILD_EXE.bat`). Download it from the **Actions** tab → latest green run →
+artifact **WindowsAgent** (EXE + full package zip).
+
+## Install / update on the shop PC
+
+1. Download the artifact, unzip.
+2. Replace `WindowsAgent.exe` and the `.js` files in the agent folder.
+3. **Never touch** `config.env`, `.wa-session\` or `node_modules\`.
+4. Start the agent; WhatsApp stays connected, settings stay as they were.
+
+## Run from source (optional)
+
+```
+py -m pip install -r requirements.txt
+py printer_agent_gui.py
+```
+
+WhatsApp bot needs Node.js 18+ and `npm install` once in this folder.
+
+## Files
+
+| File | What it does |
+| --- | --- |
+| `printer_agent_gui.py` | Agent app (UI, printing, P2P receiver, counter) |
+| `local-print-server.js` | WhatsApp/Telegram bot + print server |
+| `wa-baileys.js` | WhatsApp connection (Baileys) |
+| `sig-verify.js` | Signed-PDF verify + badge stamp |
+| `pdf-verify-core.js`, `pdf-trust-store.js` | Signature verification core + CCA trust store |
+| `passport_sheet.py` | Passport photo sheet builder |
+| `pay-card.js` | UPI QR pay card |
+| `BUILD_EXE.bat` | Local EXE build (GitHub Actions does this automatically) |
+
+Private repository — shop use only. Secrets (`config.env`, WhatsApp session)
+are never committed; see `.gitignore`.
