@@ -95,7 +95,7 @@ async function verifySignedPdf(buf, password) {
     roots: (globalThis.CCA_TRUST.roots || []).map((r) => ({ name: r.name, source: 'cca', fingerprint: r.fingerprint, der: r.der, validFrom: r.validFrom, validTo: r.validTo })),
     intermediates: globalThis.CCA_TRUST.intermediates || [],
   };
-  const opts = { aia: false };
+  const opts = { aia: true };
   if (password != null) opts.password = password;
   const result = await Promise.race([
     globalThis.PdfVerify.verifyPdf(new Uint8Array(buf), trust, opts),
