@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -47,3 +47,12 @@ jobs:
             dist/WindowsAgent.exe
             WindowsAgent-package.zip
           retention-days: 30
+      - name: Publish release for in-app update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oE 'APP_VERSION[[:space:]]*=[[:space:]]*"[^"]+"' printer_agent_gui.py | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+          echo "Version: $VERSION"
+          cp WindowsAgent-package.zip WindowsAgent.zip
+          gh release create "v$VERSION" WindowsAgent.zip --title "Windows Agent v$VERSION" --notes "Auto-built Windows Agent" || gh release upload "v$VERSION" WindowsAgent.zip --clobber
