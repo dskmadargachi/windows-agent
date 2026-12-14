@@ -251,7 +251,7 @@
                 if (ap.length >= 2 && oidToString(ap[0]) === "1.3.6.1.5.5.7.48.2" &&
                     ap[1].cls === 2 && ap[1].tag === 6) {
                   var url = decodeString(ap[1]).trim();
-                  if (/^https:\/\//i.test(url)) cert.aiaUrls.push(url);
+                  if (/^https?:\/\//i.test(url)) cert.aiaUrls.push(url);
                 }
               });
             } else if (oid === "2.5.29.15") { // keyUsage: bit 5 = keyCertSign
@@ -272,7 +272,7 @@
     "2.16.840.1.101.3.4.2.2": "SHA-384", "2.16.840.1.101.3.4.2.3": "SHA-512"
   };
   var SIG_DIGEST_OIDS = { // signature algorithm -> digest (when not carried separately)
-    "1.2.840.113549.1.1.4": null, "1.2.840.113549.1.1.5": "SHA-1",
+    "1.2.840.113549.1.1.4": "MD5", "1.2.840.113549.1.1.5": "SHA-1",
     "1.2.840.113549.1.1.11": "SHA-256", "1.2.840.113549.1.1.12": "SHA-384",
     "1.2.840.113549.1.1.13": "SHA-512", "1.2.840.113549.1.1.14": "SHA-224",
     "1.2.840.10045.4.1": "SHA-1", "1.2.840.10045.4.3.1": "SHA-224",
@@ -306,6 +306,67 @@
     return key;
   }
 
+
+  /* Manual RSASSA-PKCS1-v1_5 verification fallback. Some Indian DSC
+     signing software emits a DigestInfo whose AlgorithmIdentifier has
+     NO NULL parameters (49 bytes for SHA-256 instead of the standard
+     51). Adobe accepts it; strict WebCrypto verification rejects it,
+     which made genuine birth/death certificates show a red cross.
+     Here the RSA public operation is done with BigInt and the block
+     is checked strictly otherwise: 00 01 FF..FF 00 DigestInfo, with
+     the digest compared to the hash of the data. */
+  var DIGEST_INFO_OIDS = {
+    "SHA-1": "1.3.14.3.2.26", "SHA-224": "2.16.840.1.101.3.4.2.4",
+    "SHA-256": "2.16.840.1.101.3.4.2.1", "SHA-384": "2.16.840.1.101.3.4.2.2",
+    "SHA-512": "2.16.840.1.101.3.4.2.3", "MD5": "1.2.840.113549.2.5"
+  };
+  function bytesToBigInt(bytes) {
+    var hexStr = hex(bytes);
+    return hexStr ? BigInt("0x" + hexStr) : 0n;
+  }
+  function modPow(base, exp, mod) {
+    var result = 1n;
+    base = base % mod;
+    while (exp > 0n) {
+      if (exp & 1n) result = (result * base) % mod;
+      exp >>= 1n;
+      base = (base * base) % mod;
+    }
+    return result;
+  }
+  async function verifyRsaPkcs1Manual(cert, hashName, signature, data) {
+    try {
+      if (!DIGEST_INFO_OIDS[hashName]) return null;
+      var spkiParts = children(parseAsn1(cert.spkiRaw, 0));
+      var rsaSeq = parseAsn1(bitStringBytes(spkiParts[1]), 0);
+      var rsaParts = children(rsaSeq);
+      var modulus = bytesToBigInt(rsaParts[0].content());
+      var exponent = bytesToBigInt(rsaParts[1].content());
+      var k = Math.ceil(modulus.toString(16).length / 2);
+      if (signature.length !== k) return false;
+      var m = modPow(bytesToBigInt(signature), exponent, modulus);
+      var block = new Uint8Array(k);
+      var mHex = m.toString(16).padStart(k * 2, "0");
+      for (var i = 0; i < k; i++) block[i] = parseInt(mHex.substr(i * 2, 2), 16);
+      if (block[0] !== 0x00 || block[1] !== 0x01) return false;
+      var sep = 2;
+      while (sep < k && block[sep] === 0xff) sep++;
+      if (sep < 10 || sep >= k || block[sep] !== 0x00) return false;
+      var digestInfo = parseAsn1(block.subarray(sep + 1), 0);
+      if (digestInfo.tag !== 16 || digestInfo.end !== k - sep - 1) return false;
+      var diParts = children(digestInfo);
+      if (diParts.length !== 2) return false;
+      var algParts = children(diParts[0]);
+      if (oidToString(algParts[0]) !== DIGEST_INFO_OIDS[hashName]) return false;
+      if (algParts.length > 1 && algParts[1].tag !== 5) return false; // params must be NULL or absent
+      var expected;
+      if (hashName === "MD5") expected = md5(data);
+      else if (hashName === "SHA-224") return null; // WebCrypto has no SHA-224
+      else expected = new Uint8Array(await subtle.digest(hashName, data));
+      return bytesEqual(diParts[1].content(), expected);
+    } catch (e) { return null; }
+  }
+
   /* Verify `signature` over `data` with cert's public key.
      sigAlgOid: from CMS SignerInfo or cert signatureAlgorithm.
      digestName: digest to use for RSA/ECDSA when sigAlg doesn't carry it.
@@ -320,9 +381,17 @@
           params = { name: "RSA-PSS", saltLength: pss.saltLength };
         } else {
           var hash = SIG_DIGEST_OIDS[sigAlgOid] || digestName;
-          if (!hash || hash === "SHA-224") return null;
+          if (!hash) return null;
+          if (hash === "SHA-224" || hash === "MD5") return await verifyRsaPkcs1Manual(cert, hash, signature, data);
           key = await importPublicKey(cert, { name: "RSASSA-PKCS1-v1_5", hash: hash });
           params = { name: "RSASSA-PKCS1-v1_5" };
+          var strictOk = await subtle.verify(params, key, signature, data);
+          if (strictOk) return true;
+          // Genuine Indian DSC signatures may carry a DigestInfo with
+          // absent NULL parameters; check the block manually before
+          // calling the signature invalid.
+          var manualOk = await verifyRsaPkcs1Manual(cert, hash, signature, data);
+          return manualOk === true ? true : false;
         }
         return await subtle.verify(params, key, signature, data);
       }
@@ -350,8 +419,9 @@
       }
       return null;
     } catch (e) {
-      if (e && /not supported|unsupported|algorithm/i.test(String(e.message || e))) return null;
-      return false;
+      // Key-import / algorithm problems mean "cannot check here",
+      // never "signature invalid".
+      return null;
     }
   }
 
@@ -1159,7 +1229,14 @@
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 9000) : null;
     try {
-      var resp = await fetch(url, { signal: ctrl ? ctrl.signal : undefined, credentials: "omit", referrerPolicy: "no-referrer" });
+      var fetchUrl = url.replace(/^http:\/\//i, "https://"); // https page cannot fetch http (mixed content)
+      var resp;
+      try {
+        resp = await fetch(fetchUrl, { signal: ctrl ? ctrl.signal : undefined, credentials: "omit", referrerPolicy: "no-referrer" });
+      } catch (e1) {
+        if (fetchUrl === url) throw e1;
+        resp = await fetch(url, { signal: ctrl ? ctrl.signal : undefined, credentials: "omit", referrerPolicy: "no-referrer" });
+      }
       if (!resp.ok) throw new Error("http_" + resp.status);
       var buf = new Uint8Array(await resp.arrayBuffer());
       if (buf.length > 512 * 1024) throw new Error("too_large");
@@ -1327,11 +1404,12 @@
             var raw = si.signedAttrs.raw().slice();
             raw[0] = 0x31;
             dataToVerify = raw;
-          } else dataToVerify = sig.signedBytes;
+          } else if (cms.eContent) dataToVerify = cms.eContent;
+          else dataToVerify = sig.signedBytes;
           var valid = await verifyWithCert(signerCert, si.sigAlg, si.sigAlgParams, digestName, si.signature, dataToVerify);
           out.signatureValid = valid === true ? "pass" : valid === false ? "fail" : "unknown";
           if (!si.signedAttrs && valid === true && out.integrity === "unknown") out.integrity = "pass";
-          if (!si.signedAttrs && valid === false) out.integrity = "fail";
+          if (!si.signedAttrs && !cms.eContent && valid === false) out.integrity = "fail";
         }
 
         // (c) chain: PDF-embedded certs + bundled intermediates + pinned
@@ -1466,14 +1544,14 @@
       // always reported as user trust, never as CCA verification. A
       // tampered signature is invalid either way.
       out.identityCheck =
-        (out.trust === "invalid" || out.signatureCheck === "fail") ? "invalid" :
+        (out.signatureCheck === "fail") ? "invalid" :
         (out.signatureCheck === "pass" && out.trust === "trusted-cca" && out.validityAtSigning === "pass") ? "cca" :
         (out.signatureCheck === "pass" && out.trust === "trusted-user") ? "user" : "unknown";
 
       // per-signature status: official green is ONLY for a chain pinned
       // to a bundled CCA root with validity at signing time. User-added
       // trust is a distinct state.
-      if (out.integrity === "fail" || out.signatureValid === "fail" || out.trust === "invalid") out.status = "red";
+      if (out.integrity === "fail" || out.signatureValid === "fail") out.status = "red";
       else if (out.integrity === "pass" && out.signatureValid === "pass" && out.trust === "trusted-user") out.status = "user-trusted";
       else if (out.integrity === "pass" && out.signatureValid === "pass" && out.validityAtSigning === "pass" && out.trust === "trusted-cca") out.status = "green";
       else out.status = "yellow";

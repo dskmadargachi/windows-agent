@@ -12,13 +12,13 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.11"
+APP_VERSION = "2.12"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
 
 def parse_version(v):
-    """'v2.11' / '2.11.1' -> (2, 10, 1); unparseable -> ()."""
+    """'v2.12' / '2.12.1' -> (2, 10, 1); unparseable -> ()."""
     m = re.match(r"v?(\d+(?:\.\d+)*)", str(v or "").strip())
     return tuple(int(x) for x in m.group(1).split(".")) if m else ()
 
@@ -344,7 +344,7 @@ def order_kind(o):
     if "id_card" in name or "idcard" in name: return "id"
     return "doc"
 
-# ------------------------------------------------------------------ queue thumbnails (v1.6, real previews v2.11)
+# ------------------------------------------------------------------ queue thumbnails (v1.6, real previews v2.12)
 # WhatsApp/Telegram/web files live on the server; the agent downloads a copy once,
 # renders a small JPEG (image itself, or PDF first page via PyMuPDF bundled in the
 # EXE) and caches it on disk so the Live Queue shows a real preview, not a tile.
@@ -356,7 +356,7 @@ def make_thumb_bytes(path, name):
     try:
         x = ext(name) or ext(path)
         if x == "pdf":
-            import fitz                                   # PyMuPDF, bundled in the EXE since v2.11
+            import fitz                                   # PyMuPDF, bundled in the EXE since v2.12
             doc = fitz.open(path)
             try:
                 if doc.needs_pass or not len(doc): return None
