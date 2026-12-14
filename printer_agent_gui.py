@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
@@ -2832,7 +2832,7 @@ class Api:
                 "site_full": c["site"], "key": c["key"], "startup": bool(c["startup"]), "open_counter": bool(c.get("open_counter")),
                 "has_key": bool(c["key"]), "paused": a.paused, "photo_fit": c.get("photo_fit") or PHOTO_FIT,
                 "counter_url": counter_url(c), "printers": a.printers, "roles": c["roles"], "profiles_auto": c.get("profiles_auto") or {}, "log": log,
-                "queue": self._queue(), "flags": m.flags, "stats": m.stats if (m.stats or {}).get("_day") == ist_day_start_ms() else {}, "server_ok": m.ok, "server_err": m.err,
+                "update": self.nc_update_status(), "tray_error": getattr(st, "tray_error", ""), "queue": self._queue(), "flags": m.flags, "stats": m.stats if (m.stats or {}).get("_day") == ist_day_start_ms() else {}, "server_ok": m.ok, "server_err": m.err,
                 "wa": self._wa.view(), "wa_site": m.wa_site, "wa_cfg": self._wa_cfg_view(), "tg": self._tg_view(),
                 "p2p": {"enabled": P2P.enabled, "state": P2P.status_state(), "url": p2p_receiver_url() if P2P.enabled else ""},
                 "prefs": {k: c.get(k, DEFAULTS.get(k)) for k in PREFS}}
@@ -3027,16 +3027,105 @@ class Api:
         r = self._nc(lambda: api(self._cfg, "POST", f"/api/admin/suggestions/{int(sid)}/{action}", {}))
         return {"ok": r.get("ok") is not False, "msg": r.get("msg") or ("Suggestion deleted." if action == "delete" else "Marked as read.")}
 
+    _upd = {"state": "", "msg": ""}
+
+    def nc_update_status(self):
+        return dict(self._upd)
+
     def nc_update_agent(self):
-        """Open the private GitHub Actions page where the newest WindowsAgent.exe artifact lives."""
+        """Open Actions page + watch Downloads for the artifact zip; stage it in-app."""
         try:
             import webbrowser
             webbrowser.open("https://github.com/dskmadargachi/windows-agent/actions")
-            return {"ok": True, "version": APP_VERSION,
-                    "msg": f"You are on v{APP_VERSION}. Download the newest green build (WindowsAgent artifact), then replace the EXE + JS files."}
-        except Exception as e:
-            return {"ok": False, "version": APP_VERSION, "msg": str(e)[:100]}
+        except Exception:
+            pass
+        if self._upd.get("state") != "watching":
+            self._upd = {"state": "watching", "msg": "Download the newest green build - I will apply it here automatically."}
+            threading.Thread(target=self._update_watch, daemon=True).start()
+        return {"ok": True, "version": APP_VERSION,
+                "msg": f"You are on v{APP_VERSION}. Download the newest green build (WindowsAgent artifact) - the Agent will apply it automatically."}
 
+    def _update_watch(self):
+        import glob as _glob
+        dl = os.path.join(os.path.expanduser("~"), "Downloads")
+        deadline = time.time() + 600
+        seen = set(_glob.glob(os.path.join(dl, "WindowsAgent*.zip")))
+        while time.time() < deadline:
+            time.sleep(3)
+            for z in sorted(_glob.glob(os.path.join(dl, "WindowsAgent*.zip")), key=lambda p: os.path.getmtime(p), reverse=True):
+                if z in seen:
+                    continue
+                try:
+                    if time.time() - os.path.getmtime(z) < 2:
+                        continue                      # still downloading
+                    self._apply_update(z)
+                    return
+                except Exception as e:
+                    self._upd = {"state": "error", "msg": f"Update could not be applied: {str(e)[:120]}"}
+                    self._st.log("⚠️ " + self._upd["msg"])
+                    return
+        self._upd = {"state": "", "msg": ""}
+
+    def _apply_update(self, zip_path, dest=None):
+        """Replace JS files, stage EXE as WindowsAgent.new.exe + swap helper. Never touches config/session/node_modules."""
+        import zipfile, shutil as _sh
+        dest = dest or app_dir()
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
+            def find(base):
+                c = [n for n in names if os.path.basename(n) == base]
+                return c[0] if c else None
+            # artifact zip may contain WindowsAgent-package.zip inside
+            inner = find("WindowsAgent-package.zip")
+            if inner:
+                tmp = os.path.join(dest, "_update_pkg.zip")
+                with open(tmp, "wb") as f:
+                    f.write(zf.read(inner))
+                try:
+                    return self._apply_update(tmp, dest)
+                finally:
+                    try: os.remove(tmp)
+                    except OSError: pass
+            applied = []
+            for base in ("local-print-server.js", "wa-baileys.js", "pay-card.js", "sig-verify.js",
+                         "pdf-verify-core.js", "pdf-trust-store.js", "package.json"):
+                n = find(base)
+                if n:
+                    with open(os.path.join(dest, base), "wb") as f:
+                        f.write(zf.read(n))
+                    applied.append(base)
+            exe = find("WindowsAgent.exe")
+            if exe:
+                with open(os.path.join(dest, "WindowsAgent.new.exe"), "wb") as f:
+                    f.write(zf.read(exe))
+                bat = os.path.join(dest, "apply-update.bat")
+                with open(bat, "w", encoding="utf-8") as f:
+                    f.write("@echo off\r\n"
+                            "timeout /t 2 /nobreak >nul\r\n"
+                            ":wait\r\n"
+                            "tasklist /fi \"imagename eq WindowsAgent.exe\" | find /i \"WindowsAgent.exe\" >nul && (timeout /t 2 /nobreak >nul & goto wait)\r\n"
+                            "move /y WindowsAgent.new.exe WindowsAgent.exe >nul\r\n"
+                            "start \"\" WindowsAgent.exe\r\n"
+                            "del \"%~f0\"\r\n")
+                applied.append("WindowsAgent.exe (staged)")
+        if not applied:
+            raise RuntimeError("no Agent files found in the zip")
+        self._upd = {"state": "ready", "msg": "Update downloaded - restart the Agent to apply it."}
+        self._st.log("⬆️ Update staged: " + ", ".join(applied))
+        return applied
+
+    def nc_restart_for_update(self):
+        bat = os.path.join(app_dir(), "apply-update.bat")
+        if not os.path.exists(bat):
+            return {"ok": False, "msg": "No staged update found."}
+        try:
+            import subprocess as _sp
+            _sp.Popen(["cmd", "/c", bat], cwd=app_dir(), creationflags=0x08000000 if IS_WIN else 0)
+        except Exception as e:
+            return {"ok": False, "msg": str(e)[:100]}
+        if self._on_quit:
+            threading.Timer(0.5, self._on_quit).start()
+        return {"ok": True, "msg": "Restarting with the new version…"}
     def nc_manual_upload(self, meta, files):
         """Counter manual document/photo: files arrive base64 from the page, posted multipart like counter.html."""
         try:
@@ -3570,7 +3659,7 @@ button{font-family:inherit;cursor:pointer}
 }
 .ib:hover{background:#2B251D;border-color:#453B2D}
 .ib .vi{width:19px;height:19px}
-#bSettings{flex:1.3;font-size:12.5px;font-weight:700}#bUpdate{flex:1.15;font-size:12.5px;font-weight:700;white-space:nowrap}#bSound,#bTheme{flex:.55}
+#bSettings,#bSound,#bTheme{flex:.6}#bUpdate{flex:1.5;font-size:12.5px;font-weight:800;white-space:nowrap;min-width:0}
 
 .content{flex:1;min-width:0;display:flex;flex-direction:column}
 main{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -3894,7 +3983,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 /* native counter (v2.7) */
 #pCounter{padding:22px 30px;overflow:auto;display:block}
-.nc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;align-items:start}
+.nc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(350px,1fr));gap:16px;align-items:stretch}.nc-card{display:flex;flex-direction:column}.nc-card .nc-row{margin-top:auto;padding-top:14px}
 .nc-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:var(--shadow)}
 .nc-card h3{margin:0 0 4px;font-size:16.5px;font-weight:850}
 .nc-card p.sub{margin:0 0 14px;color:var(--mute);font-size:12.5px;line-height:1.5}
@@ -3903,7 +3992,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .nc-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 .nc-row .btn{min-height:46px;padding:10px 18px;font-size:14px}
 .nc-cur{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.55}
-.nc-prices{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.nc-prices{display:grid;grid-template-columns:1fr 1fr;gap:12px 14px;align-items:end}
 .nc-prices label{margin:0}
 .nc-prices .a3wrap{grid-column:1/-1;background:#FFF3E8;border:1.5px solid var(--orange);border-radius:12px;padding:10px 12px}
 [data-theme=dark] .nc-prices .a3wrap{background:#2A1D10}
@@ -3936,7 +4025,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .nc-sugbtns button{border:1px solid var(--line);background:var(--card2);border-radius:9px;padding:6px 12px;font-weight:750;font-size:12px;cursor:pointer;min-height:32px}
 .nc-foot{display:flex;gap:12px;align-items:center;margin-top:16px;color:var(--mute);font-size:12.5px}
 .nc-foot button{border:0;background:none;color:var(--orange-d);font-weight:800;cursor:pointer;font-size:13px;padding:8px 4px}
-#bUpdate{flex:1.1;font-size:12.5px;font-weight:700}
 @media(max-width:1100px){.nc-hero{grid-template-columns:repeat(2,1fr) 46px}}
 /* ---------- modal / toast / alerts ---------- */
 .ov{position:fixed;inset:0;background:rgba(23,20,16,.55);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:60;padding:24px}
@@ -4039,7 +4127,7 @@ html.paused .fade,html.paused .pulse{animation:none}
     <div class="siderow">
       <button class="ib" id="bSound" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
       <button class="ib" id="bTheme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
-      <button class="ib" id="bSettings" title="Settings"><svg class="vi"><use href="#i-gear"/></svg> Settings</button>
+      <button class="ib" id="bSettings" title="Settings" aria-label="Settings"><svg class="vi"><use href="#i-gear"/></svg></button>
       <button class="ib" id="bUpdate" title="Download the latest Windows Agent EXE"><svg class="vi"><use href="#i-down"/></svg> Update</button>
     </div>
     <button class="toolsbtn" id="bTools" title="Check the tools this agent needs on this PC"><svg class="vi"><use href="#i-wrench"/></svg> Tools / Dependencies</button>
@@ -4378,7 +4466,7 @@ async function loadNativeCounter(){
 }
 $("ncRefresh").onclick=loadNativeCounter;
 $("ncSug").onclick=async e=>{const b=e.target.closest("[data-sug]");if(!b)return;if(b.dataset.sug==="delete"&&!confirm("Delete this suggestion?"))return;const r=await ncCall("nc_suggestion_action",Number(b.dataset.id),b.dataset.sug);if(r.ok)loadNativeCounter()};
-$("bUpdate").onclick=async()=>{const r=await call("nc_update_agent");toast(r&&r.msg||"Opening GitHub Actions…")};
+$("bUpdate").onclick=async()=>{if(S.update&&S.update.state==="ready"){if(confirm("Update downloaded. Restart the Agent now to apply it?")){const r=await call("nc_restart_for_update");toast(r&&r.msg||"Restarting…")}return}const r=await call("nc_update_agent");toast(r&&r.msg||"Opening GitHub Actions…")};setInterval(()=>{if(S.update&&S.update.state==="ready"&&!window.__updToast){window.__updToast=1;toast("Update downloaded - tap Update to restart and apply");$("bUpdate").textContent="⬆ Restart"}},3000);
 $("bBrowser").onclick=()=>call("open_counter_browser");
 $("ncSend").onclick=async()=>{const r=await ncCall("nc_send_announce",$("ncTitle").value,$("ncBody").value);if(r.ok){$("ncTitle").value="";$("ncBody").value="";loadNativeCounter()}};
 $("ncClearAnn").onclick=async()=>{if(!confirm("Clear the current announcement from the website?"))return;const r=await ncCall("nc_clear_announce");if(r.ok)loadNativeCounter()};
@@ -4694,23 +4782,33 @@ class Tray:
     `h` is a dict of callables supplied by run_webview_gui: open, quit, agent_online, wa_connected, auto_get/auto_set, mode_get/mode_set,
     sound_get/sound_set, restart_wa, open_web, startup_get/startup_set."""
     def __init__(self, h):
-        self.ok = False; self.icon = None
+        self.ok = False; self.icon = None; self.error = ""
+        self._log = h.get("log") or (lambda m: None)
         try:
+            if IS_WIN:
+                import pystray._win32  # noqa: F401  force the Windows backend into the PyInstaller bundle
             import pystray
             from PIL import Image, ImageDraw
-        except Exception:
+        except Exception as e:
+            self.error = f"Tray icon unavailable: {e}"
+            try: self._log("⚠️ " + self.error)
+            except Exception: pass
             return
         img = None
         try:
-            if icon_path(): img = Image.open(icon_path()).convert("RGBA")
-        except Exception:
+            if icon_path():
+                img = Image.open(icon_path()).convert("RGBA")
+                img = img.resize((64, 64), Image.LANCZOS)   # pystray/Win32 wants a sane fixed size
+        except Exception as e:
             img = None
+            try: self._log(f"⚠️ Tray icon image failed ({e}) - using drawn fallback")
+            except Exception: pass
         if img is None:                                    # fallback if assets/printer.ico is missing
             img = Image.new("RGBA", (64, 64), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-            d.rounded_rectangle((2, 2, 62, 62), radius=14, fill=(124, 58, 237, 255))
+            d.rounded_rectangle((2, 2, 62, 62), radius=14, fill=(234, 88, 12, 255))
             d.rectangle((20, 12, 44, 26), fill=(255, 255, 255, 255))
             d.rounded_rectangle((11, 24, 53, 44), radius=5, fill=(255, 255, 255, 255))
-            d.rectangle((20, 38, 44, 54), fill=(224, 231, 255, 255), outline=(99, 102, 241, 255))
+            d.rectangle((20, 38, 44, 54), fill=(255, 237, 213, 255), outline=(194, 65, 12, 255))
         M, I, SEP = pystray.MenuItem, pystray, pystray.Menu.SEPARATOR
         bg = lambda fn: (lambda icon, item: threading.Thread(target=fn, daemon=True).start())     # never block the tray thread (network calls)
         menu = pystray.Menu(
@@ -4739,8 +4837,20 @@ class Tray:
         self.ok = True
 
     def start(self):
-        try: self.icon.run_detached()
-        except Exception: self.ok = False
+        if not self.icon:
+            return
+        for attempt in (1, 2):                             # one retry: Explorer/tray may not be ready at boot
+            try:
+                def _setup(icon):
+                    icon.visible = True
+                self.icon.run_detached(setup=_setup)
+                self.ok = True; self.error = ""
+                return
+            except Exception as e:
+                self.ok = False; self.error = f"Tray icon failed to start: {e}"
+                try: self._log("⚠️ " + self.error)
+                except Exception: pass
+                time.sleep(1.5)
 
     def refresh(self):
         try:
@@ -4882,7 +4992,7 @@ def run_webview_gui():
         "open_counter": lambda: __import__("webbrowser").open("https://therajesh.shop/counter"),
         "open_folder": lambda: os.startfile(app_dir()) if IS_WIN else None,
         "open_update": lambda: __import__("webbrowser").open("https://github.com/dskmadargachi/windows-agent/actions"),
-        "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set})
+        "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set, "log": st.log})
     api._on_quit = quit_all
     background = "--background" in sys.argv and tray.ok     # started by Windows at boot: go straight to the tray (never hide if there is no tray icon to bring it back)
     shown[0] = not background; agent.idle = mirror.idle = background
@@ -4927,7 +5037,7 @@ def run_webview_gui():
 
     try: win[0].events.shown += lambda: threading.Thread(target=apply_window_icon, daemon=True).start()
     except Exception: pass
-    tray.start()
+    tray.start(); st.tray_error = tray.error
     threading.Thread(target=apply_window_icon, daemon=True).start()          # also covers a window that starts hidden in the tray
     threading.Thread(target=agent.printers_loop, daemon=True).start()
     threading.Thread(target=agent.loop, daemon=True).start()
