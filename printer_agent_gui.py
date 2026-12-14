@@ -4186,7 +4186,7 @@ function syncP2p(){const p=S.p2p||{};const want=p.enabled&&p.url?p.url:"";if(wan
 function renderQueue(){
   const q=S.queue.slice();
   /* newest active order first; print-complete at the very bottom */
-  q.sort((a,b)=>(FIN.includes(a.status)?1:0)-(FIN.includes(b.status)?1:0)||b.created_at-a.created_at);
+  const done=o=>o.status==="printed"||o.status==="rejected";q.sort((a,b)=>(done(a)?1:0)-(done(b)?1:0)||b.created_at-a.created_at);
   const pend=q.filter(o=>o.status==="cash_wait").length,st=S.stats||{};
   animNum($("kUpi"),(st.upi&&st.upi.amount)||0,rs);animNum($("kCash"),(st.cash&&st.cash.amount)||0,rs);animNum($("kPages"),st.pages||0,n=>Math.round(n).toLocaleString("en-IN"));animNum($("kPend"),pend,n=>Math.round(n));
   $("kPendBox").classList.toggle("hot",pend>0);
