@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.5"
+APP_VERSION = "2.6"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
@@ -792,15 +792,16 @@ def p2p_eligible(o):
     return bool(o.get("p2p")) and o.get("status") in ("pending", "approved") and \
         o.get("pay_status") in ("paid", "cash_received", "free")
 
+def ist_day_start_ms(now_ms=None):
+    IST, DAY = 19800000, 86400000
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    return (now_ms + IST) // DAY * DAY - IST
+
 def queue_priority_key(o):
-    """Live Queue order: active P2P first, then other active orders, finished last.
-    Inside a group: cash-waiting, then waiting, then printing; oldest first for P2P."""
-    fin = o.get("status") in ("printed", "rejected", "error")
-    rank = {"cash_wait": 0, "pending": 1, "pay_wait": 1, "pay_choose": 1, "wa_wait": 1,
-            "error": 1, "approved": 2, "printing": 2}.get(o.get("status"), 3)
-    created = o.get("created_at") or 0
-    return (1 if fin else 0, 0 if o.get("p2p") else 1, rank,
-            created if o.get("p2p") else -created)
+    """Live Queue order (owner rule): newest active order first, print-complete
+    (finished) orders at the very bottom, newest finished first there."""
+    fin = o.get("status") in ("printed", "rejected")
+    return (1 if fin else 0, -(o.get("created_at") or 0))
 
 # ------------------------------------------------------------------ the agent (background worker)
 class Agent:
@@ -2461,7 +2462,7 @@ class Mirror:
                     self.orders, self.flags, self.wa_site = d.get("orders", []), d.get("flags", {}), d.get("wa", {})
                     self._watch()
                     if not self.idle and time.time() - self._st_ts > 15:
-                        self.stats = api(self.cfg, "GET", "/api/admin/stats", timeout=20); self._st_ts = time.time()
+                        self.stats = api(self.cfg, "GET", "/api/admin/stats", timeout=20); self._st_ts = time.time(); self.stats["_day"] = ist_day_start_ms()
                     if time.time() - self._pr_ts > 300:                  # every 5 min
                         self._pr_ts = time.time()
                         try:
@@ -2807,7 +2808,10 @@ class Api:
     def _queue(self):
         with self._st.lock: local = dict(self._st.jobs)
         out = []
-        for o in sorted(list(self._mirror.orders) + P2P.list_public(), key=queue_priority_key):   # P2P first, then website/WhatsApp/Telegram
+        day0 = ist_day_start_ms()
+        orders = [o for o in list(self._mirror.orders) + P2P.list_public()
+                  if o.get("status") not in ("printed", "rejected") or (o.get("created_at") or 0) >= day0]
+        for o in sorted(orders, key=queue_priority_key):   # newest active first, finished at the bottom, yesterday's finished auto-cleared
             files = o.get("files") or []
             out.append({"id": o["id"], "source": o.get("source") or "web", "token": o.get("token") or "", "name": o.get("name") or "",
                         "phone": o.get("wa_number") or o.get("phone") or "", "status": o.get("status") or "", "color": int(o.get("color") or 0),
@@ -2828,7 +2832,7 @@ class Api:
                 "site_full": c["site"], "key": c["key"], "startup": bool(c["startup"]), "open_counter": bool(c.get("open_counter")),
                 "has_key": bool(c["key"]), "paused": a.paused, "photo_fit": c.get("photo_fit") or PHOTO_FIT,
                 "counter_url": counter_url(c), "printers": a.printers, "roles": c["roles"], "profiles_auto": c.get("profiles_auto") or {}, "log": log,
-                "queue": self._queue(), "flags": m.flags, "stats": m.stats, "server_ok": m.ok, "server_err": m.err,
+                "queue": self._queue(), "flags": m.flags, "stats": m.stats if (m.stats or {}).get("_day") == ist_day_start_ms() else {}, "server_ok": m.ok, "server_err": m.err,
                 "wa": self._wa.view(), "wa_site": m.wa_site, "wa_cfg": self._wa_cfg_view(), "tg": self._tg_view(),
                 "p2p": {"enabled": P2P.enabled, "state": P2P.status_state(), "url": p2p_receiver_url() if P2P.enabled else ""},
                 "prefs": {k: c.get(k, DEFAULTS.get(k)) for k in PREFS}}
@@ -4180,9 +4184,9 @@ function syncP2p(){const p=S.p2p||{};const want=p.enabled&&p.url?p.url:"";if(wan
   if(want&&["offline","busy","reconnecting","connecting"].includes(p.state)&&Date.now()-p2pReloadAt>20000){p2pReloadAt=Date.now();$("p2pRx").src="about:blank";setTimeout(()=>{if(p2pLoaded)$("p2pRx").src=p2pLoaded},350)}
   const x=P2P_TXT[p.state]||P2P_TXT.off;setHtml($("p2pBar"),"p2pbar",`<span class="b ${x[0]}">${x[1]}</span>${x[2]?`<span>${x[2]}</span>`:""}`)}
 function renderQueue(){
-  const q=S.queue.slice(),rank=o=>o.status==="cash_wait"?0:["pending","pay_wait","pay_choose","wa_wait","error"].includes(o.status)?1:["approved","printing"].includes(o.status)?2:3;
-  /* P2P first: active P2P, then other active, finished last; oldest P2P first */
-  q.sort((a,b)=>(FIN.includes(a.status)?1:0)-(FIN.includes(b.status)?1:0)||(b.p2p?1:0)-(a.p2p?1:0)||rank(a)-rank(b)||(a.p2p&&b.p2p?a.created_at-b.created_at:b.created_at-a.created_at));
+  const q=S.queue.slice();
+  /* newest active order first; print-complete at the very bottom */
+  q.sort((a,b)=>(FIN.includes(a.status)?1:0)-(FIN.includes(b.status)?1:0)||b.created_at-a.created_at);
   const pend=q.filter(o=>o.status==="cash_wait").length,st=S.stats||{};
   animNum($("kUpi"),(st.upi&&st.upi.amount)||0,rs);animNum($("kCash"),(st.cash&&st.cash.amount)||0,rs);animNum($("kPages"),st.pages||0,n=>Math.round(n).toLocaleString("en-IN"));animNum($("kPend"),pend,n=>Math.round(n));
   $("kPendBox").classList.toggle("hot",pend>0);

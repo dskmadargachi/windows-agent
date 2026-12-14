@@ -1,3 +1,5 @@
+Windows Agent v2.6 - Live Queue: newest order first, print-complete at bottom; yesterday's finished orders + collections auto-clear at midnight (IST). Unfinished orders stay until done.
+
 Windows Agent v2.5 - tray menu: Pause Printing, Shop Closed toggle, Open Counter/Website/Agent Folder, Download Latest EXE.
 
 Windows Agent v2.4 - signature tick 20% smaller (matches website badge).
