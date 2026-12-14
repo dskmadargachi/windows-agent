@@ -1,3 +1,5 @@
+Windows Agent v2.5 - tray menu: Pause Printing, Shop Closed toggle, Open Counter/Website/Agent Folder, Download Latest EXE.
+
 Windows Agent v2.4 - signature tick 20% smaller (matches website badge).
 Install from v2.3: replace sig-verify.js + printer_agent_gui.py (BUILD_EXE.bat optional). Keep config/session/node_modules.
 

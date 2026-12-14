@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
@@ -4465,8 +4465,14 @@ class Tray:
                 M("Instant B&&W", bg(lambda: h["mode_set"]("instant")), checked=lambda item: h["mode_get"]() == "instant", radio=True))),
             M("Sound Alerts", bg(lambda: h["sound_set"](not h["sound_get"]())), checked=lambda item: bool(h["sound_get"]())),
             SEP,
+            M("Pause Printing", bg(lambda: h["pause_set"](not h["pause_get"]())), checked=lambda item: bool(h["pause_get"]())),
+            M("Shop Closed (WhatsApp closed message)", bg(lambda: h["shop_set"](not h["shop_get"]())), checked=lambda item: bool(h["shop_get"]())),
+            SEP,
             M("Restart WhatsApp Bot", bg(h["restart_wa"])),
-            M("Open Counter Web (therajesh.shop)", bg(h["open_web"])),
+            M("Open Counter (therajesh.shop)", bg(h["open_counter"])),
+            M("Open Website (therajesh.shop)", bg(h["open_web"])),
+            M("Open Agent Folder", bg(h["open_folder"])),
+            M("Download Latest EXE (GitHub)", bg(h["open_update"])),
             M("Start with Windows (Auto-Startup)", bg(lambda: h["startup_set"](not h["startup_get"]())), checked=lambda item: bool(h["startup_get"]())),
             SEP,
             M("Quit Agent Completely", lambda icon, item: h["quit"]()))
@@ -4612,6 +4618,11 @@ def run_webview_gui():
         "mode_get": lambda: (mirror.flags or {}).get("wabot") or "ask", "mode_set": after(lambda v: api.set_flag("wabot", v)),
         "sound_get": lambda: bool(cfg.get("sound", True)), "sound_set": after(lambda v: api.set_pref("sound", bool(v))),
         "restart_wa": restart_wa, "open_web": lambda: __import__("webbrowser").open("https://therajesh.shop"),
+        "pause_get": lambda: agent.paused, "pause_set": after(lambda v: api.toggle_pause() if bool(v) != agent.paused else None),
+        "shop_get": lambda: bool(cfg.get("wa_closed")), "shop_set": after(lambda v: api.wa_set_closed(bool(v))),
+        "open_counter": lambda: __import__("webbrowser").open("https://therajesh.shop/counter"),
+        "open_folder": lambda: os.startfile(app_dir()) if IS_WIN else None,
+        "open_update": lambda: __import__("webbrowser").open("https://github.com/dskmadargachi/windows-agent/actions"),
         "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set})
     api._on_quit = quit_all
     background = "--background" in sys.argv and tray.ok     # started by Windows at boot: go straight to the tray (never hide if there is no tray icon to bring it back)
