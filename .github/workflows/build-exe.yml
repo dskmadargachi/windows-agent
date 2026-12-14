@@ -1,0 +1,49 @@
+name: Build WindowsAgent.exe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install builder
+        run: python -m pip install "pyinstaller>=6,<7" "pywebview>=5,<6" "pystray>=0.19,<1" "pillow>=10,<12"
+      - name: Download SumatraPDF portable
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip" -OutFile sumatra.zip
+          Expand-Archive sumatra.zip -DestinationPath sumatra
+          $exe = Get-ChildItem sumatra -Filter *.exe | Select-Object -First 1
+          Copy-Item $exe.FullName SumatraPDF.exe
+      - name: Restore icon
+        shell: pwsh
+        run: |
+          if (-not (Test-Path assets\printer.ico)) {
+            [IO.File]::WriteAllBytes("assets\printer.ico", [Convert]::FromBase64String((Get-Content assets\printer.ico.b64 -Raw)))
+          }
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent --collect-all webview --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
+          if (-not (Test-Path dist\WindowsAgent.exe)) { throw "Build failed" }
+      - name: Pack agent folder zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item dist\WindowsAgent.exe package\
+          Copy-Item local-print-server.js, wa-baileys.js, pay-card.js, sig-verify.js, pdf-verify-core.js, pdf-trust-store.js, package.json, README.txt package\
+          Compress-Archive -Path package\* -DestinationPath WindowsAgent-package.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WindowsAgent
+          path: |
+            dist/WindowsAgent.exe
+            WindowsAgent-package.zip
+          retention-days: 30
