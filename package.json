@@ -1,0 +1,21 @@
+{
+  "name": "seva-print-agent",
+  "version": "2.4.0",
+  "description": "WhatsApp bot + silent auto-printer for Digital Seva Kendra (therajesh.shop)",
+  "main": "local-print-server.js",
+  "scripts": {
+    "start": "node local-print-server.js",
+    "printers": "node local-print-server.js --printers"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@whiskeysockets/baileys": "7.0.2",
+    "pdf-lib": "1.17.1",
+    "pdf-to-printer": "5.6.0",
+    "qrcode": "1.5.4",
+    "qrcode-terminal": "0.12.0"
+  }
+}

@@ -1,0 +1,9 @@
+# NEVER commit secrets / session / runtime state
+config.env
+.wa-session/
+node_modules/
+dist/
+build/
+__pycache__/
+*.spec.bak
+SumatraPDF.exe

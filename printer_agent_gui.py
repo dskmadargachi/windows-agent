@@ -1,0 +1,4731 @@
+#!/usr/bin/env python3
+"""
+Windows Agent (GUI) v1.6  -  therajesh.shop
+Runs on the counter PC. Approve an order on counter.html -> this app prints it
+with the right printer & settings, and shows which printers are live.
+
+Build the .exe with BUILD_EXE.bat (see README.txt).
+"""
+import base64, json, os, platform, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
+import http.server, socketserver
+from urllib.parse import parse_qs, urlparse
+
+APP_NAME = "Windows Agent"
+APP_VERSION = "2.4"
+APP_USER_MODEL_ID = "therajesh.shop.agent"
+IS_WIN = platform.system() == "Windows"
+CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
+DRY_RUN = os.environ.get("DRY_RUN") == "1"             # test mode: show commands, print nothing
+DEFAULT_HINT = "G3010"                                 # default printer = Canon G3010 series
+IMG = {"jpg", "jpeg", "png", "webp"}
+OFFICE = {"doc", "docx", "xls", "xlsx", "ppt", "pptx"}
+
+ROLES = [  # key, title shown in the app — one saved profile per job type, applied automatically
+    ("bw", "Document B&W"),
+    ("color", "Document Colour"),
+    ("photo", "Photo 4×6"),
+    ("passport", "Passport"),
+    ("id", "ID Card"),
+    ("a3", "A3"),
+]
+ROLE_TITLE = dict(ROLES)
+DEFAULTS = {"site": "https://therajesh.shop", "key": "", "auto": True, "poll": 5,
+            "roles": {"bw": "", "color": "", "photo": "", "passport": "", "id": "", "a3": ""}, "profiles_auto": {}, "startup": True, "startup_init": False, "tray_hint": False, "photo_fit": "contain", "open_counter": False,
+            "sound": True, "theme": "light", "wa_auto": True, "paper_bw": "A4", "paper_color": "A4", "paper_passport": "4x6", "paper_id": "A4", "bin_bw": "", "bin_color": "", "bin_passport": "", "bin_id": "", "copies_mode": "loop", "passport_bg": "white", "removebg_key": "",
+            "duplex_bw": "single", "duplex_color": "single", "duplex_a3": "single", "duplex_passport": "single", "duplex_id": "single", "p2p_receiver": True,
+            "wa_closed": False, "wa_msg_closed": "", "wa_msg_welcome": "", "wa_msg_price": "", "wa_msg_ready": "",
+            "wa_report_on": False, "wa_report_time": "21:30", "wa_report_to": "", "wa_report_last": "",
+            "tg_on": False, "tg_token": "", "tg_owner": "", "tg_pin": "", "tg_alerts": True}
+TG_HELP = ("🤖 *Owner commands*\n/status — current status\n/cash — cash-pending orders\n/cashok TOKEN — cash received, print it\n"
+           "/open — open the shop\n/close — close the shop\n/report — today's report\n\n"
+           "New order, cash-pending and payment alerts will arrive automatically.")
+DEFAULT_CLOSED_MSG = "🌙 *দোকান এখন বন্ধ আছে।*\nকাল সকাল ১০টায় খুলবে — তখন আবার মেসেজ করুন 🙏\n_The shop is closed now. We open tomorrow at 10 AM._"
+DEFAULT_PRICE_MSG = "💰 *আমাদের রেট*\n📄 সাদাকালো প্রিন্ট: {bw} / পৃষ্ঠা\n🎨 রঙিন প্রিন্ট: {color} / পৃষ্ঠা\n🪪 পাসপোর্ট ফটো (৪×৬ শিট): {passport}\n\n📎 প্রিন্ট করতে এখনই ছবি বা ফাইল পাঠান!"
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "RajeshPrintAgent")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "settings.json")
+
+
+# ------------------------------------------------------------------ helpers
+def app_dir():
+    return os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+
+
+def ext(name):
+    return (name.rsplit(".", 1)[-1] if "." in name else "").lower()
+
+
+_CFG_LOCK = threading.Lock()
+
+
+def load_cfg():
+    cfg = json.loads(json.dumps(DEFAULTS))
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            saved = json.load(f)
+        roles = saved.pop("roles", {})
+        cfg.update(saved); cfg["roles"].update(roles)
+        # v1.6 migration: passport/id profiles inherit the owner's existing photo/colour choices
+        if not cfg["roles"].get("passport") and cfg["roles"].get("photo"):
+            cfg["roles"]["passport"] = cfg["roles"]["photo"]
+        if not cfg["roles"].get("id") and (cfg["roles"].get("color") or cfg["roles"].get("photo")):
+            cfg["roles"]["id"] = cfg["roles"].get("color") or cfg["roles"]["photo"]
+    except FileNotFoundError:
+        pass
+    except Exception:
+        try: os.replace(CONFIG_FILE, CONFIG_FILE + ".corrupt")   # keep the bad file for recovery; never silently overwrite it
+        except OSError: pass
+    return cfg
+
+
+def save_cfg(cfg):
+    with _CFG_LOCK:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_FILE)
+
+
+def api(cfg, method, path, body=None, timeout=30):
+    data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
+    req = urllib.request.Request(cfg["site"].rstrip("/") + path, data=data, method=method, headers={
+        "x-agent-key": cfg["key"], "content-type": "application/json",
+        "user-agent": "WindowsAgent/" + APP_VERSION})           # Cloudflare blocks the default Python user-agent
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode() or "{}")
+
+
+def download(cfg, file_id, dest):
+    req = urllib.request.Request(cfg["site"].rstrip("/") + f"/api/agent/file/{file_id}",
+                                 headers={"x-agent-key": cfg["key"], "user-agent": "WindowsAgent/" + APP_VERSION})
+    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+# ------------------------------------------------------------------ printers (live status)
+def state_of(work_offline, status):
+    """Windows Win32_Printer status -> Online / Printing / Offline / Error"""
+    if work_offline or status == 7:
+        return "Offline"
+    if status == 4:
+        return "Printing"
+    if status in (1, 6):
+        return "Error"
+    return "Online"
+
+
+_WS_BROKEN = False          # set if the built-in Windows printer query misbehaves -> use PowerShell instead
+_WS_CHECKED = False
+
+
+def printer_state_from_winspool(attrs, status):
+    """PRINTER_INFO_2 Attributes / Status flags -> Online / Printing / Offline / Error"""
+    if attrs & 0x400 or status & (0x80 | 0x1000):                       # work-offline attribute, OFFLINE, NOT_AVAILABLE
+        return "Offline"
+    if status & (0x1 | 0x2 | 0x8 | 0x10 | 0x40 | 0x200 | 0x40000 | 0x100000 | 0x400000):   # paused, error, jam, paper out/problem, memory, no toner, user help, door open
+        return "Error"
+    if status & 0x400:                                                  # PRINTING
+        return "Printing"
+    return "Online"
+
+
+def _list_printers_winspool():
+    """Windows printers straight from the spooler API (ctypes): no PowerShell, no WMI, a few milliseconds."""
+    import ctypes
+    from ctypes import wintypes as wt
+    ws = ctypes.WinDLL("winspool.drv")
+
+    class PI2(ctypes.Structure):
+        _fields_ = [("pServerName", wt.LPWSTR), ("pPrinterName", wt.LPWSTR), ("pShareName", wt.LPWSTR), ("pPortName", wt.LPWSTR),
+                    ("pDriverName", wt.LPWSTR), ("pComment", wt.LPWSTR), ("pLocation", wt.LPWSTR), ("pDevMode", ctypes.c_void_p),
+                    ("pSepFile", wt.LPWSTR), ("pPrintProcessor", wt.LPWSTR), ("pDatatype", wt.LPWSTR), ("pParameters", wt.LPWSTR),
+                    ("pSecurityDescriptor", ctypes.c_void_p), ("Attributes", wt.DWORD), ("Priority", wt.DWORD), ("DefaultPriority", wt.DWORD),
+                    ("StartTime", wt.DWORD), ("UntilTime", wt.DWORD), ("Status", wt.DWORD), ("cJobs", wt.DWORD), ("AveragePPM", wt.DWORD)]
+    flags = 0x2 | 0x4                                                   # PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+    need, ret = wt.DWORD(0), wt.DWORD(0)
+    ws.EnumPrintersW(flags, None, 2, None, 0, ctypes.byref(need), ctypes.byref(ret))
+    if not need.value:
+        return []
+    buf = (ctypes.c_byte * need.value)()
+    if not ws.EnumPrintersW(flags, None, 2, buf, need.value, ctypes.byref(need), ctypes.byref(ret)):
+        raise OSError("EnumPrintersW failed")
+    arr = ctypes.cast(buf, ctypes.POINTER(PI2))
+    n = wt.DWORD(0)
+    ws.GetDefaultPrinterW(None, ctypes.byref(n))
+    dflt = ""
+    if n.value:
+        b2 = ctypes.create_unicode_buffer(n.value)
+        if ws.GetDefaultPrinterW(b2, ctypes.byref(n)):
+            dflt = b2.value
+    out = []
+    for i in range(ret.value):
+        p = arr[i]
+        if not p.pPrinterName:
+            raise OSError("bad printer record")
+        out.append({"name": p.pPrinterName, "state": printer_state_from_winspool(p.Attributes, p.Status), "default": p.pPrinterName == dflt})
+    return out
+
+
+def list_printers():
+    global _WS_BROKEN, _WS_CHECKED
+    """-> [{'name','state','default'}]"""
+    fake = os.environ.get("FAKE_PRINTERS")
+    if fake:
+        return json.loads(fake)
+    out = []
+    try:
+        if IS_WIN:
+            if not _WS_BROKEN:
+                try:
+                    got = _list_printers_winspool()
+                    if got or _WS_CHECKED:
+                        return got
+                    _WS_CHECKED = True               # empty list: double-check ONCE with PowerShell that there really are no printers
+                except Exception:
+                    _WS_BROKEN = True
+            ps = ("Get-CimInstance Win32_Printer | Select-Object Name,WorkOffline,PrinterStatus,Default "
+                  "| ConvertTo-Json -Compress")
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                               timeout=25, creationflags=CNW)
+            data = json.loads(r.stdout or "[]")
+            for d in ([data] if isinstance(data, dict) else data):
+                out.append({"name": d["Name"], "state": state_of(d.get("WorkOffline"), d.get("PrinterStatus")),
+                            "default": bool(d.get("Default"))})
+            if out and not _WS_BROKEN:
+                _WS_BROKEN = True                    # the fast query said "no printers" but PowerShell found some -> never trust the fast one
+        elif shutil.which("lpstat"):
+            r = subprocess.run(["lpstat", "-p"], capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                p = line.split()
+                if len(p) > 2 and p[0] == "printer":
+                    out.append({"name": p[1], "state": "Offline" if "disabled" in line else "Online", "default": False})
+    except Exception:
+        pass
+    return out
+
+
+def pick_default(printers, photo=False):
+    names = [p["name"] for p in printers]
+    hit = [n for n in names if DEFAULT_HINT.lower() in n.lower()]
+    if photo:
+        ph = [n for n in hit if "photo" in n.lower() or "4x6" in n.lower()]
+        if ph:
+            return ph[0]
+    if hit:
+        # for non-photo roles avoid the photo queue
+        plain = [n for n in hit if "photo" not in n.lower() and "4x6" not in n.lower()]
+        return (plain or hit)[0]
+    for p in printers:
+        if p.get("default"):
+            return p["name"]
+    return names[0] if names else ""
+
+# ------------------------------------------------------------------ auto-detect printer capabilities (v1.6)
+_CAP_CACHE = {"ts": 0.0, "caps": {}}
+
+def printer_capabilities(force=False):
+    """{printer_name: {color, papers[], duplex, trays[]}} read from Windows itself
+    (System.Drawing PrinterSettings via PowerShell). {} on any failure — saved/manual
+    choices then stay exactly as they are. Owner never needs to send driver/library files."""
+    if not force and time.time() - _CAP_CACHE["ts"] < 600:
+        return _CAP_CACHE["caps"]
+    caps = {}
+    fake = os.environ.get("FAKE_CAPS")
+    if fake:
+        try: caps = json.loads(fake)
+        except Exception: caps = {}
+    elif IS_WIN:
+        ps = r"""
+Add-Type -AssemblyName System.Drawing
+$out = @()
+foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {
+  try {
+    $ps = New-Object System.Drawing.Printing.PrinterSettings
+    $ps.PrinterName = $n
+    $papers = @($ps.PaperSizes | ForEach-Object { $_.PaperName })
+    $trays = @($ps.PaperSources | ForEach-Object { $_.SourceName })
+    $out += [pscustomobject]@{ name=$n; color=[bool]$ps.DefaultPageSettings.Color;
+      papers=$papers; duplex=[bool]$ps.CanDuplex; trays=$trays }
+  } catch {}
+}
+$out | ConvertTo-Json -Compress -Depth 4
+"""
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                               timeout=40, creationflags=CNW)
+            data = json.loads(r.stdout or "[]")
+            for d in ([data] if isinstance(data, dict) else data):
+                caps[d["name"]] = {"color": bool(d.get("color")),
+                                   "papers": [str(x) for x in (d.get("papers") or [])],
+                                   "duplex": bool(d.get("duplex")),
+                                   "trays": [str(x) for x in (d.get("trays") or [])]}
+        except Exception:
+            caps = {}
+    _CAP_CACHE.update(ts=time.time(), caps=caps)
+    return caps
+
+def _cap_score(name, cap, role, state="", default=False):
+    """How well one printer fits one job-type profile. -999 = cannot do it."""
+    n, papers = name.lower(), " ".join(cap.get("papers") or []).lower()
+    color = cap.get("color")
+    has4x6 = ("4x6" in papers or "4 x 6" in papers or "photo" in n or "4x6" in n)
+    has_a3 = "a3" in papers or "a3" in n
+    has_a4 = "a4" in papers or not papers
+    score = 0
+    if state in ("Online", "Printing"): score += 5
+    if default: score += 2
+    if DEFAULT_HINT.lower() in n: score += 4
+    if role == "a3":
+        if not has_a3: return -999
+        score += 20
+    elif role in ("photo", "passport"):
+        if color is False: return -999
+        score += 20 if has4x6 else 0
+        if color: score += 8
+        if "photo" in n: score += 6
+    elif role == "id":
+        if color is False: return -999
+        if color: score += 10
+        if has_a4: score += 5
+        if has4x6: score += 3
+    elif role == "color":
+        if color is False: return -999
+        if color: score += 12
+        if has_a4: score += 5
+        if cap.get("duplex"): score += 2
+        if "photo" in n: score -= 6
+    elif role == "bw":
+        if has_a4: score += 5
+        if color is False: score += 12          # a true mono printer is perfect for B&W
+        if any(w in n for w in ("laser", "mono", "mfp")): score += 3
+        if cap.get("duplex"): score += 2
+        if "photo" in n: score -= 8
+    return score
+
+def suggest_profiles(printers, caps=None):
+    """Best printer per job type from detected capabilities (name-only fallback when
+    capability query failed). A3 stays empty when no A3-capable printer exists."""
+    caps = caps if caps is not None else printer_capabilities()
+    out = {}
+    for role, _t in ROLES:
+        best, best_score = "", -999
+        for p in printers:
+            cap = caps.get(p["name"], {})
+            sc = _cap_score(p["name"], cap, role, p.get("state", ""), bool(p.get("default")))
+            if sc > best_score:
+                best, best_score = p["name"], sc
+        out[role] = best if best_score > -999 else ""
+    return out
+
+def order_kind(o):
+    """Job type of an order: passport / id / photo / doc (from opts.kind, kind, or file name)."""
+    try: k = str(json.loads(o.get("opts") or "{}").get("kind") or "").lower()
+    except Exception: k = ""
+    k = k or str(o.get("kind") or "").lower()
+    if "passport" in k: return "passport"
+    if k in ("id", "card", "idcard", "id_card", "pvc") or "idcard" in k: return "id"
+    if "photo" in k: return "photo"
+    name = str(((o.get("files") or [{}])[0] or {}).get("name") or "").lower()
+    if name.startswith(READY_SHEET) or "passport" in name: return "passport"
+    if "id_card" in name or "idcard" in name: return "id"
+    return "doc"
+
+# ------------------------------------------------------------------ queue thumbnails (v1.6)
+_THUMB_CACHE, _THUMB_LOCK, _THUMB_BUSY = {}, threading.Lock(), set()
+
+def make_thumb(path, name):
+    """Small JPEG data-URI preview of the first file, or '' (caller shows a file-type tile).
+    Images via Pillow; PDF first page via PyMuPDF when installed, else ''."""
+    try:
+        x = ext(name)
+        if x == "pdf":
+            import fitz                                   # PyMuPDF, optional
+            doc = fitz.open(path)
+            pix = doc[0].get_pixmap(dpi=60)
+            raw = pix.tobytes("jpg")
+            doc.close()
+        elif x in IMG or x in ("bmp", "tif", "tiff"):
+            from PIL import Image, ImageOps
+            import io
+            im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+            im.thumbnail((220, 220))
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); raw = buf.getvalue()
+        else:
+            return ""
+        return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+    except Exception:
+        return ""
+
+
+# ------------------------------------------------------------------ icon / taskbar identity
+LOGO_SVG = ('<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">'
+            '<rect width="100" height="100" rx="22" fill="#EA580C"/>'
+            '<rect x="31" y="17" width="34" height="19" rx="3" fill="#fff"/>'
+            '<rect x="17" y="34" width="62" height="30" rx="9" fill="#fff"/>'
+            '<rect x="31" y="53" width="34" height="26" rx="3" fill="#fff" stroke="#EA580C" stroke-width="2.6"/>'
+            '<path d="M38 62h20M38 69h15" stroke="#EA580C" stroke-width="2.6" stroke-linecap="round"/>'
+            '<circle cx="70" cy="44" r="3.4" fill="#EA580C"/>'
+            '<circle cx="76" cy="76" r="17" fill="#111110" stroke="#FAFAF8" stroke-width="3"/>'
+            '<path d="M76 85V68M68.5 75.5 76 68l7.5 7.5" stroke="#fff" stroke-width="4.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+
+
+def icon_path():
+    """assets/printer.ico: bundled inside the .exe (PyInstaller --add-data) or next to the script."""
+    for base in (getattr(sys, "_MEIPASS", None), app_dir(), os.path.dirname(os.path.abspath(__file__))):
+        if base:
+            p = os.path.join(base, "assets", "printer.ico")
+            if os.path.exists(p):
+                return p
+    return ""
+
+
+def set_app_user_model_id():
+    """Own taskbar identity (otherwise Windows groups the window under python.exe and shows Python's icon). Call BEFORE any window exists."""
+    if IS_WIN:
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            pass
+
+
+def apply_window_icon(title=None, tries=40):
+    """Puts printer.ico on this process's window(s): title bar, taskbar and Alt+Tab (pywebview ignores its icon option on Windows)."""
+    ico = icon_path()
+    if not (IS_WIN and ico):
+        return False
+    import ctypes
+    from ctypes import wintypes
+    title = title or APP_NAME
+    u32 = ctypes.windll.user32
+    u32.LoadImageW.restype = wintypes.HANDLE
+    u32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    LR_LOADFROMFILE, IMAGE_ICON, WM_SETICON = 0x10, 1, 0x80
+    big = u32.LoadImageW(None, ico, IMAGE_ICON, 256, 256, LR_LOADFROMFILE)
+    small = u32.LoadImageW(None, ico, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+    if not (big or small):
+        return False
+    mypid, done = os.getpid(), [False]
+    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(hwnd, _):
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == mypid:
+            buf = ctypes.create_unicode_buffer(256); u32.GetWindowTextW(hwnd, buf, 256)
+            if buf.value.startswith(title):
+                if small: u32.SendMessageW(hwnd, WM_SETICON, 0, small)     # ICON_SMALL (title bar)
+                if big: u32.SendMessageW(hwnd, WM_SETICON, 1, big)         # ICON_BIG   (taskbar, Alt+Tab)
+                done[0] = True
+        return True
+    for _ in range(tries):                                                # the window may not exist yet: retry for ~10 s
+        u32.EnumWindows(EnumProc(each), 0)
+        if done[0]:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+# ------------------------------------------------------------------ printing
+def find_sumatra():
+    base = getattr(sys, "_MEIPASS", app_dir())
+    for p in [os.path.join(base, "SumatraPDF.exe"), os.path.join(app_dir(), "SumatraPDF.exe"),
+              r"C:\Program Files\SumatraPDF\SumatraPDF.exe", r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
+              os.path.expandvars(r"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe")]:
+        if os.path.exists(p):
+            return p
+    raise RuntimeError("SumatraPDF.exe not found (rebuild the app with SumatraPDF.exe in the folder)")
+
+
+def run(cmd, log):
+    if DRY_RUN:
+        log("   [dry-run] " + " ".join(f'"{c}"' if " " in str(c) else str(c) for c in cmd))
+        return
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=CNW)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or f"print command failed ({r.returncode})").strip()[:150])
+
+
+PRINT_OPTS = {"paper_bw": "A4", "paper_color": "A4", "paper_passport": "4x6", "paper_id": "A4",
+              "bin_bw": "", "bin_color": "", "bin_passport": "", "bin_id": "", "copies_mode": "loop",
+              "duplex_bw": "single", "duplex_color": "single", "duplex_a3": "single",
+              "duplex_passport": "single", "duplex_id": "single"}   # per job-type profile: paper / tray / side
+PRINT_KEYS = ("paper_bw", "paper_color", "paper_passport", "paper_id", "bin_bw", "bin_color", "bin_passport", "bin_id",
+              "copies_mode", "duplex_bw", "duplex_color", "duplex_a3", "duplex_passport", "duplex_id")
+
+
+def order_duplex(order):
+    """The customer's own print-side choice from the website/P2P order -> True/False, or None when the order does not say
+    (older / WhatsApp orders: then the Printers & Rules default applies)."""
+    if not isinstance(order, dict):
+        return None
+    if order.get("duplex") is not None:
+        return bool(order["duplex"]) and str(order["duplex"]).lower() not in ("0", "false", "single")
+    if str(order.get("sides") or "").lower() in ("duplex", "double"):
+        return True
+    if str(order.get("sides") or "").lower() == "single":
+        return False
+    try:
+        o = json.loads(order.get("opts") or "{}")
+    except Exception:
+        o = {}
+    if o.get("duplex") is not None:
+        return bool(o["duplex"]) and str(o["duplex"]).lower() not in ("0", "false", "single")
+    if str(o.get("sides") or "").lower() in ("duplex", "double"):
+        return True
+    if str(o.get("sides") or "").lower() == "single":
+        return False
+    return None
+
+
+def is_duplex(role, order=None):
+    """True = print both sides. The customer's choice on the order wins; the Printers & Rules setting is only the default
+    for orders that do not say. Only B&W / Color / A3 queues can duplex (4x6 photos never do)."""
+    if role not in ("bw", "color", "a3", "id"):
+        return False
+    chosen = order_duplex(order)
+    if chosen is not None:
+        return chosen
+    return (PRINT_OPTS.get("duplex_" + role) or "single") == "duplex"
+
+
+def sumatra_side(role, order=None):
+    """SumatraPDF print-setting for the print side. "simplex" is sent EXPLICITLY so a printer whose driver default is 2-sided still prints 1-sided."""
+    if role not in ("bw", "color", "a3", "id"): return []
+    return ["duplexlong" if is_duplex(role, order) else "simplex"]          # duplexlong = flip on the long edge (normal portrait pages)
+PHOTO_FIT = "contain"   # "contain" = whole photo visible (same as the preview) | "cover" = fill the 4x6, crop edges
+
+# Prints a JPG/PNG straight through Windows (GDI+) on the REAL 4x6 paper size of the printer queue.
+# SumatraPDF can't select 4x6 and its forced landscape/portrait + "fit" is what distorted the photos.
+PHOTO_PS = r'''
+param([string]$Printer,[string]$ImgPath,[int]$Copies,[string]$Fit,[int]$Loop=1)
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Printing;
+using System.Text.RegularExpressions;
+
+public static class PhotoPrinter
+{
+    public static string Print(string printer, string file, int copies, string fit, bool loop)
+    {
+        string info = "";
+        using (Image img = Image.FromFile(file))
+        {
+            try
+            {
+                int o = (int)img.GetPropertyItem(0x0112).Value[0];
+                if (o == 3) img.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                else if (o == 6) img.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                else if (o == 8) img.RotateFlip(RotateFlipType.Rotate270FlipNone);
+            }
+            catch { }
+
+            PrintDocument pd = new PrintDocument();
+            pd.PrinterSettings.PrinterName = printer;
+            if (!pd.PrinterSettings.IsValid) throw new Exception("Printer not found: " + printer);
+            pd.PrinterSettings.Copies = (short)(loop ? 1 : copies);      // loop: every copy is its own job - drivers that ignore the copies setting still print N
+            pd.PrintController = new StandardPrintController();
+            pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+            pd.DefaultPageSettings.Landscape = false;
+
+            PaperSize found = null;
+            foreach (PaperSize s in pd.PrinterSettings.PaperSizes)
+            {
+                bool bySize = Math.Abs(s.Width - 400) <= 10 && Math.Abs(s.Height - 600) <= 10;
+                bool byName = Regex.IsMatch(s.PaperName, "4\\s*[xX\\\"]\\s*6|10\\s*[xX]\\s*15");
+                if (bySize || byName) { found = s; break; }
+            }
+            if (found != null) { pd.DefaultPageSettings.PaperSize = found; pd.PrinterSettings.DefaultPageSettings.PaperSize = found; info = "paper=" + found.PaperName + " " + found.Width + "x" + found.Height; }
+            else info = "paper=NOT FOUND (using queue default) - set Paper 4x6 in Photo quality settings";
+
+            pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.PageUnit = GraphicsUnit.Display;                         // always 1/100 inch, whatever the driver default is
+                g.ResetTransform();
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                // Real physical page the driver gives us (1/100 inch). Origin = top-left of the PAPER, not of the printable area.
+                RectangleF pb = e.PageBounds;
+                double pw = pb.Width, ph = pb.Height;
+                bool pageLandscape = pw > ph;
+                // turn the picture to match the page orientation, so a landscape driver page still gets a full-size, upright print
+                Image work = img;
+                bool imgLandscape = img.Width > img.Height;
+                Bitmap tmp = null;
+                if (imgLandscape != pageLandscape)
+                {
+                    tmp = new Bitmap(img);
+                    tmp.SetResolution(img.HorizontalResolution, img.VerticalResolution);
+                    tmp.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                    work = tmp;
+                }
+                g.TranslateTransform(-e.PageSettings.HardMarginX, -e.PageSettings.HardMarginY);
+                double iw = work.Width, ih = work.Height;
+                double ir = iw / ih, pr = pw / ph;
+                RectangleF src, dst;
+                if (fit == "cover")
+                {
+                    double sw, sh;
+                    if (ir > pr) { sh = ih; sw = sh * pr; } else { sw = iw; sh = sw / pr; }
+                    src = new RectangleF((float)((iw - sw) / 2), (float)((ih - sh) / 2), (float)sw, (float)sh);
+                    dst = new RectangleF(0f, 0f, (float)pw, (float)ph);
+                }
+                else
+                {
+                    double dw, dh;
+                    if (ir > pr) { dw = pw; dh = pw / ir; } else { dh = ph; dw = ph * ir; }
+                    src = new RectangleF(0f, 0f, (float)iw, (float)ih);
+                    dst = new RectangleF((float)((pw - dw) / 2), (float)((ph - dh) / 2), (float)dw, (float)dh);
+                }
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ia.SetWrapMode(WrapMode.TileFlipXY);                  // no edge halo
+                    PointF[] pts = new PointF[] { new PointF(dst.Left, dst.Top), new PointF(dst.Right, dst.Top), new PointF(dst.Left, dst.Bottom) };
+                    g.DrawImage(work, pts, src, GraphicsUnit.Pixel, ia);
+                }
+                if (tmp != null) tmp.Dispose();
+                info += " | page=" + Math.Round(pw) + "x" + Math.Round(ph) + " (1/100in) hardMargin=" + Math.Round((double)e.PageSettings.HardMarginX) + "," + Math.Round((double)e.PageSettings.HardMarginY) + " dpi=" + e.PageSettings.PrinterResolution.X;
+                e.HasMorePages = false;
+            };
+            for (int k = 0; k < (loop ? copies : 1); k++) pd.Print();
+        }
+        return info;
+    }
+}
+"@
+Write-Output ([PhotoPrinter]::Print($Printer, $ImgPath, $Copies, $Fit, ($Loop -ne 0)))
+'''
+
+
+def print_photo_gdi(path, copies, printer, log):
+    ps1 = os.path.join(os.path.dirname(path), "photo_print.ps1")
+    with open(ps1, "w", encoding="utf-8-sig") as f:
+        f.write(PHOTO_PS)
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1,
+           "-Printer", printer, "-ImgPath", path, "-Copies", str(copies), "-Fit", PHOTO_FIT,
+           "-Loop", "0" if (PRINT_OPTS.get("copies_mode") or "loop") == "driver" else "1"]
+    if DRY_RUN:
+        log("   [dry-run] " + " ".join(f'"{c}"' if " " in str(c) else str(c) for c in cmd)); return
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=CNW)
+    if r.stdout.strip():
+        log("   " + r.stdout.strip().replace("\n", " | "))
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "photo print failed").strip()[:150])
+
+
+def is_passport(o):
+    try: kind = json.loads(o.get("opts") or "{}").get("kind")
+    except Exception: kind = None
+    if not (kind == "passport" and (o.get("paper") or "") == "4x6" and bool(o.get("files"))):
+        return False
+    # the website's passport maker already uploads a FINISHED sheet ("passport_sheet.jpg": photos placed, background handled)
+    # -> print it as it is. Only raw photos (e.g. from WhatsApp) get background removal + sheet building here.
+    return not str((o["files"][0] or {}).get("name") or "").lower().startswith(READY_SHEET)
+
+
+PASSPORT_PER = {"35x45": 8, "2x2": 2, "25x35": 12, "30x35": 12, "4x6": 1}   # photos per 4x6 sheet (matches website)
+def passport_counts(o):
+    """(photos, sheets) for a passport order. Bot orders: copies = photo count.
+    Web/manual orders: copies = sheets already. One sheet = one printed page."""
+    try: opt = json.loads(o.get("opts") or "{}") or {}
+    except Exception: opt = {}
+    if not isinstance(opt, dict): opt = {}
+    copies = max(1, int(o.get("copies") or 1))
+    sheets = int(opt.get("sheets") or o.get("sheets") or 0)
+    photos = int(opt.get("photos") or o.get("photos") or 0)
+    if opt.get("size") in PASSPORT_PER:
+        photos = photos or copies
+        sheets = sheets or -(-photos // PASSPORT_PER[opt["size"]])
+    return photos, max(1, sheets or copies)
+READY_SHEET = "passport_sheet"
+
+
+def passport_size(o):
+    """Photo size the WhatsApp customer chose (order opts "size": 35x45 | 2x2 | 25x35 | 30x35 | 4x6). Empty = default 35x45 mm."""
+    try: return str(json.loads(o.get("opts") or "{}").get("size") or "")
+    except Exception: return ""
+
+
+def passport_sheets(src, copies, outdir, cfg, log, size=""):
+    """Photo -> turned upright -> background removed -> face inside the guide oval -> chosen size -> 4x6 sheet PNG(s) at 300 DPI (see passport_sheet.py)."""
+    import passport_sheet                              # bundled next to the app (also shipped as a data file for the external-python rembg call)
+    return passport_sheet.build_passport_sheets(src, copies, outdir, cfg.get("passport_bg") or "white", log, cfg.get("removebg_key") or read_config_env("REMOVEBG_API_KEY"), size)
+
+
+
+def sig_stamped_copy(path, log):
+    """Signed PDF (e-Aadhaar etc.) -> temp copy with the website's signature
+    badge stamped on it, via node sig-verify.js. Returns the temp path, or
+    None to print the original exactly as before (unsigned, already
+    stamped, encrypted, node missing, or any error - always fail-open)."""
+    try:
+        if os.path.getsize(path) > 64 * 1024 * 1024:
+            return None                     # huge file: never slow the print queue for a badge
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+            if not head.startswith(b"%PDF"):
+                return None
+            data = head + fh.read()
+        if b"/ByteRange" not in data or b"therajesh-sig-badge" in data:
+            return None                     # unsigned, or badge already stamped (WA/Telegram intake)
+        node = node_exe()
+        script = os.path.join(app_dir(), "sig-verify.js")
+        if not node or not os.path.exists(script):
+            log("   signed PDF, but Node/sig-verify.js not found - printing without the signature badge")
+            return None
+        fd, out = tempfile.mkstemp(prefix="sigbadge_", suffix=".pdf")
+        os.close(fd)
+        try:
+            r = subprocess.run([node, script, "stamp", path, out], capture_output=True,
+                               text=True, timeout=40, creationflags=CNW, cwd=app_dir())
+            if r.returncode == 0 and os.path.getsize(out) > 0:
+                verdict = ""
+                try:
+                    j = json.loads((r.stdout or "").strip().splitlines()[-1])
+                    verdict = j.get("kind", "") + (f" ({j['signer']})" if j.get("signer") else "")
+                except Exception:
+                    pass
+                log(f"   signed PDF verified: {verdict or 'badge stamped'} - printing with signature badge")
+                return out
+            if r.returncode != 3:
+                log(f"   signed-PDF badge failed ({(r.stderr or '').strip()[:120]}) - printing the original")
+        except Exception as e:
+            log(f"   signed-PDF badge failed ({e}) - printing the original")
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+        return None
+    except Exception:
+        return None
+
+
+def print_one(order, path, name, orient, role, printer, log):
+    copies = max(1, int(order.get("copies") or 1))
+    x = ext(name)
+    if x == "pdf" and role in ("bw", "color", "a3") and not name.endswith("-sigbadge.pdf"):
+        # web / P2P / manual document orders: stamp the signature badge on
+        # signed PDFs (WA/Telegram files arrive already stamped and are
+        # skipped by the marker check inside). Fail-open, cash/P2P rules
+        # are decided before print_one is ever called.
+        stamped = sig_stamped_copy(path, log)
+        if stamped:
+            try:
+                return print_one(order, stamped, name[:-4] + "-sigbadge.pdf", orient, role, printer, log)
+            finally:
+                try:
+                    os.unlink(stamped)
+                except OSError:
+                    pass
+    if IS_WIN and role in ("photo", "passport", "id") and (order.get("paper") or "") == "4x6" and x in ("jpg", "jpeg", "png"):
+        return print_photo_gdi(path, copies, printer, log)
+    if x in OFFICE:
+        soffice = shutil.which("soffice") or next((p for p in (r"C:\Program Files\LibreOffice\program\soffice.exe",
+                                                               r"C:\Program Files (x86)\LibreOffice\program\soffice.exe") if os.path.exists(p)), None)
+        if soffice:
+            out = tempfile.mkdtemp(prefix="conv_")
+            try:
+                run([soffice, "--headless", "--convert-to", "pdf", "--outdir", out, path], log)
+                pdf = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + ".pdf")
+                if DRY_RUN and not os.path.exists(pdf):
+                    pdf = path
+                return print_one(order, pdf, os.path.basename(pdf), orient, role, printer, log)
+            finally:
+                shutil.rmtree(out, ignore_errors=True)   # converted customer document never lingers in temp
+        if IS_WIN:
+            log("   (Office file without LibreOffice: printed by its own app, default settings)")
+            for _ in range(copies):
+                if DRY_RUN: log(f"   [dry-run] printto {path} -> {printer}")
+                else: os.startfile(path, "printto", f'"{printer}"'); time.sleep(8)
+            return
+        raise RuntimeError("Install LibreOffice to print Word/Excel/PowerPoint")
+
+    if IS_WIN:
+        # SumatraPDF's copy syntax is "Nx" (e.g. "5x"). The old "copies=5" is not part of its grammar -> it was ignored and ONE copy came out.
+        # copies_mode "loop" (default): N separate 1-copy jobs = exactly N prints on every driver (Canon G-series ignore dmCopies);
+        # copies_mode "driver": one job with "Nx" (faster, only if the driver honours it).
+        jobs, per_job = (1, copies) if (PRINT_OPTS.get("copies_mode") or "loop") == "driver" else (copies, 1)
+        s = ([f"{per_job}x"] if per_job > 1 else []) + ["fit"]
+        if role in ("bw", "color", "passport", "id"):
+            paper = order.get("paper") if role in ("passport", "id") and order.get("paper") in ("A4", "A3") else (PRINT_OPTS.get("paper_" + role) or "A4")
+            if paper == "4x6": paper = "A4"      # 4x6 images go through the photo (GDI) path above
+            s += ["monochrome" if role == "bw" else "color", "paper=" + paper] + sumatra_side(role, order)
+            b = re.sub(r"\D", "", PRINT_OPTS.get("bin_" + role) or "")
+            if b: s.append("bin=" + b)
+        elif role == "photo":
+            s += ["color"]                       # paper size + HIGH quality come from the photo queue's saved preferences
+        elif role == "a3":
+            s += ["color" if order.get("color") else "monochrome", "paper=A3"] + sumatra_side(role, order)
+        if x in IMG and role not in ("photo", "passport", "id") and orient in ("landscape", "portrait"):   # forced orientation distorted 4x6 prints
+            s.append(orient)
+        cmd = ["SumatraPDF.exe" if DRY_RUN else find_sumatra(), "-print-to", printer,
+               "-print-settings", ",".join(s), "-silent", path]
+        for k in range(jobs):
+            run(cmd, log)
+            if jobs > 1:
+                log(f"   copy {k + 1}/{jobs} sent")
+                if k < jobs - 1 and not DRY_RUN: time.sleep(0.4)
+    else:                                         # macOS/Linux (CUPS) - for testing
+        cmd = ["lp", "-d", printer, "-n", str(copies), "-o", "fit-to-page",
+               "-o", "print-color-mode=" + ("monochrome" if role == "bw" else "color")]
+        if role in ("bw", "color", "a3", "id"):
+            cmd += ["-o", "sides=two-sided-long-edge" if is_duplex(role, order) else "sides=one-sided"]
+        if role in ("photo", "passport", "id") and (order.get("paper") or "") == "4x6":
+            cmd += ["-o", "media=4x6", "-o", "print-quality=5"]
+        elif role in ("bw", "color", "passport", "id"):
+            cmd += ["-o", "media=" + (PRINT_OPTS.get("paper_" + role) or "A4")]
+        run(cmd + [path], log)
+
+
+# ------------------------------------------------------------------ P2P first priority (v1.5)
+def p2p_eligible(o):
+    """A P2P order that may print without waiting for the owner: paid / cash already
+    received / free, and still waiting. Cash-pending is NEVER eligible."""
+    return bool(o.get("p2p")) and o.get("status") in ("pending", "approved") and \
+        o.get("pay_status") in ("paid", "cash_received", "free")
+
+def queue_priority_key(o):
+    """Live Queue order: active P2P first, then other active orders, finished last.
+    Inside a group: cash-waiting, then waiting, then printing; oldest first for P2P."""
+    fin = o.get("status") in ("printed", "rejected", "error")
+    rank = {"cash_wait": 0, "pending": 1, "pay_wait": 1, "pay_choose": 1, "wa_wait": 1,
+            "error": 1, "approved": 2, "printing": 2}.get(o.get("status"), 3)
+    created = o.get("created_at") or 0
+    return (1 if fin else 0, 0 if o.get("p2p") else 1, rank,
+            created if o.get("p2p") else -created)
+
+# ------------------------------------------------------------------ the agent (background worker)
+class Agent:
+    def __init__(self, cfg, ui):
+        self.cfg, self.ui = cfg, ui
+        self.stop = threading.Event()
+        self.paused = False
+        self.force = queue.Queue()
+        self.pending = {}
+        self.printers = []
+        self.warned = set()
+        self.last_conn = None
+        self.warned_net = False
+        self.shop = ""
+        self.last_ok = None
+        self.wake = threading.Event()      # set() = poll the website right now
+        self.live_ts = 0.0                 # last time the live-wake watcher got an answer from the website
+        self.on_wake = None                # callback() – also wake the Mirror
+        self.p2p_lock = threading.Lock()   # one P2P job at a time (SumatraPDF / spooler never get two overlapping jobs)
+        self.print_lock = threading.Lock()  # ONE job prints at a time across P2P + server, so P2P priority is real
+        self.autoprint = lambda: True       # website "Auto-print paid online orders" rule (set by run_webview_gui)
+
+    # -- printers refresh thread
+    pwake = threading.Event()        # set() = re-scan the printers right now
+    idle = False                      # True while the window is hidden in the tray -> everything polls more slowly
+    _rescan_ts = 0.0
+
+    def printers_loop(self):
+        """One printer scan at a time (single thread, nothing can pile up). Every 20 s (60 s while hidden) – and at once when asked."""
+        while not self.stop.is_set():
+            try:
+                new = list_printers()
+                if new or not self.printers:
+                    if new != self.printers:
+                        self.printers = new
+                        self.ui.event("printers")
+            except Exception:
+                pass
+            self.pwake.wait(60 if self.idle else 20); self.pwake.clear()
+
+    def pstate(self, name):
+        for p in self.printers:
+            if p["name"] == name:
+                return p["state"]
+        return None
+
+    # -- routing: which printer/profile does this order use?
+    def route(self, o):
+        """Job type -> its saved profile, automatically. No per-job selection."""
+        paper = o.get("paper") or "A4"; kind = order_kind(o)
+        if kind == "passport": role = "passport"
+        elif kind == "id": role = "id"
+        elif paper == "A3": role = "a3"
+        elif paper == "4x6" or kind == "photo": role = "photo"
+        else: role = "color" if o.get("color") else "bw"
+        roles = self.cfg["roles"]
+        chain = {"passport": ("passport", "photo", "color"), "id": ("id", "color", "photo"),
+                 "photo": ("photo", "passport", "color"), "color": ("color", "bw"),
+                 "bw": ("bw", "color"), "a3": ("a3",)}[role]
+        printer = next((roles.get(r) for r in chain if roles.get(r)), "")
+        return role, printer
+
+    def summary(self, o, role):
+        n = len(o.get("files", []))
+        mode = {"passport": "Passport", "id": "ID Card", "photo": "Photo 4×6 HQ", "a3": "A3"}.get(role) or ("Colour" if o.get("color") else "B&W")
+        side = " · 2-sided" if is_duplex(role, o) else " · 1-sided"
+        return f"{n} file(s) · ×{o.get('copies')} · {mode} · {o.get('paper') or 'A4'}{side}"
+
+    def conn(self, state):
+        if state != self.last_conn:
+            self.last_conn = state
+            self.ui.event("conn", state)
+
+    def fail(self, oid, reason):
+        self.ui.log(f"FAILED {oid}: {reason}")
+        try: api(self.cfg, "POST", f"/api/agent/fail/{oid}", {"reason": reason[:180]})
+        except Exception: pass
+
+    def process(self, o):
+        oid = o["id"]; role, printer = self.route(o); summ = self.summary(o, role)
+        if not o.get("files"):
+            self.ui.job(oid, summ, "✖ No files"); return self.fail(oid, "Order has no files - nothing to print")
+        if not printer:
+            self.ui.job(oid, summ, "⚠ No printer chosen - waiting"); return
+        if self.pstate(printer) == "Offline" and time.time() - self._rescan_ts > 10:
+            self._rescan_ts = time.time()            # the cached state may be up to 20 s old: look again before holding the job
+            try: self.printers = list_printers()
+            except Exception: pass
+        if self.pstate(printer) in ("Offline", None):
+            if oid not in self.warned:
+                self.warned.add(oid); self.ui.log(f"{printer} is OFFLINE or not found - order {oid} is waiting. Turn the printer on / check Printers & Rules.")
+            self.ui.job(oid, summ, "⚠ Printer offline - waiting"); return
+        try:
+            if not api(self.cfg, "POST", f"/api/agent/claim/{oid}").get("claimed"):
+                return
+        except Exception as e:
+            self.ui.log(f"Claim failed for {oid}: {e} (will retry)"); return
+        self.warned.discard(oid); self.pending.pop(oid, None)
+        self.ui.job(oid, summ, "🖨 Printing…")
+        self.ui.log(f"PRINTING {oid} on '{printer}': {summ}")
+        tmp = tempfile.mkdtemp(prefix=f"order_{oid}_")
+        try:
+            try: orient = json.loads(o.get("opts") or "{}").get("orient") or []
+            except Exception: orient = []
+            if is_passport(o):                                         # WhatsApp option 3: background removal + 4x6 passport sheet(s)
+                f = o["files"][0]
+                safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in f["name"]) or "photo.jpg"
+                p = os.path.join(tmp, "src_" + safe); download(self.cfg, f["id"], p)
+                self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
+                sheets = passport_sheets(p, max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o))
+                for n, sp in enumerate(sheets, 1):
+                    print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)     # each sheet once; N photos are ON the sheet
+                    self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
+            else:
+              for i, f in enumerate(o["files"]):
+                safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in f["name"]) or f"file{i}"
+                p = os.path.join(tmp, f"{i}_{safe}")
+                download(self.cfg, f["id"], p)
+                print_one(o, p, f["name"], orient[i] if i < len(orient) else None, role, printer, self.ui.log)
+                self.ui.log(f"   sent: {f['name']}")
+            try: api(self.cfg, "POST", f"/api/agent/printed/{oid}")      # customer's tracker: Print done
+            except Exception: pass
+            self.ui.job(oid, summ, "✔ Printed")
+            shutil.rmtree(tmp, ignore_errors=True)                       # 1) wipe the temporary copy from this PC
+            pc_ok = not os.path.exists(tmp)
+            self.ui.log(f"   temporary files wiped from this PC: {'yes' if pc_ok else 'NO - check folder ' + tmp}")
+            try:
+                api(self.cfg, "POST", f"/api/agent/done/{oid}", {"pc_deleted": pc_ok})   # 2) then the server deletes its copy
+                self.ui.log(f"DONE {oid} (files deleted from this PC and from the server)")
+            except Exception as e:
+                self.ui.log(f"Printed {oid}, but the server acknowledgement failed ({e}). NOT marked failed - check the counter before reprinting.")
+        except Exception as e:
+            self.ui.job(oid, summ, "✖ Failed: " + str(e)[:60]); self.fail(oid, str(e))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def print_p2p(self, oid):
+        """Prints an order that arrived through P2P (files are already on this PC; nothing is downloaded, the website is not involved)."""
+        o = P2P.get(oid)
+        if not o: return
+        if self.paused:
+            self.ui.log(f"Printing is paused - P2P order {oid} was not printed.")
+            return P2P.finish(oid, False, "Printing is paused - resume, then press Retry")
+        with self.print_lock, self.p2p_lock:
+            role, printer = self.route(o); summ = self.summary(o, role)
+            if not printer:
+                self.ui.job(oid, summ, "✖ No printer chosen"); self.ui.log(f"FAILED {oid}: No printer chosen for {ROLE_TITLE[role]}")
+                return P2P.finish(oid, False, f"No printer chosen for {ROLE_TITLE[role]} - open Printers & Rules")
+            if self.pstate(printer) == "Offline":
+                try: self.printers = list_printers()
+                except Exception: pass
+            if self.pstate(printer) == "Offline":
+                self.ui.job(oid, summ, "⚠ Printer offline"); self.ui.log(f"{printer} is OFFLINE - P2P order {oid} was not printed. Turn the printer on and press Retry.")
+                return P2P.finish(oid, False, f"{printer} is offline - turn it on, then press Retry")
+            self.ui.job(oid, summ, "🖨 Printing…"); self.ui.log(f"PRINTING {oid} (P2P) on '{printer}': {summ}")
+            tmp = tempfile.mkdtemp(prefix=f"p2p_{oid}_")
+            try:
+                paths = P2P.paths(oid)
+                if not paths or any(not p for p in paths): raise RuntimeError("the file is no longer on this PC")
+                try: orient = json.loads(o.get("opts") or "{}").get("orient") or []
+                except Exception: orient = []
+                if is_passport(o):
+                    self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
+                    sheets = passport_sheets(paths[0], max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o))
+                    for n, sp in enumerate(sheets, 1):
+                        print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)
+                        self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
+                else:
+                    for i, (p, f) in enumerate(zip(paths, o["files"])):
+                        print_one(o, p, f["name"], orient[i] if i < len(orient) else None, role, printer, self.ui.log)
+                        self.ui.log(f"   sent: {f['name']}")
+                self.ui.job(oid, summ, "✔ Printed"); self.ui.log(f"DONE {oid} (P2P)")
+                P2P.finish(oid, True)
+            except Exception as ex:
+                self.ui.job(oid, summ, "✖ Failed: " + str(ex)[:60]); self.ui.log(f"FAILED {oid}: {ex}")
+                P2P.finish(oid, False, str(ex))
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def drain_p2p_priority(self):
+        """Print every eligible P2P order (paid, waiting) BEFORE any server order.
+        Cash-pending P2P is never touched here - it still needs Cash Received."""
+        if self.paused or not self.autoprint():
+            return 0
+        done = 0
+        while not self.paused:
+            ready = sorted([o for o in P2P.list_public() if p2p_eligible(o)],
+                           key=lambda o: o.get("created_at") or 0)
+            if not ready:
+                break
+            ok, _msg = P2P.action("approve", ready[0]["id"])   # sets printing + prints on its thread, under print_lock
+            if not ok:
+                break
+            done += 1
+            # wait for this P2P job to leave "printing" so the next one / server job stays behind it
+            for _ in range(600):
+                cur = P2P.get(ready[0]["id"])
+                if not cur or cur.get("status") != "printing":
+                    break
+                time.sleep(0.5)
+        return done
+
+    def poll_once(self):
+        _resp = api(self.cfg, "GET", "/api/agent/jobs")
+        orders = _resp.get("orders", [])
+        self.fast = bool(_resp.get("fast"))      # a customer is paying right now -> poll quickly so the payment is confirmed in seconds
+        self.conn("ok"); self.warned_net = False; self.last_ok = time.time()
+        if not self.shop:
+            try: self.shop = str(api(self.cfg, "GET", "/api/config").get("shop") or "")
+            except Exception: pass
+        ids = {o["id"] for o in orders}
+        forced = set()
+        while not self.force.empty():
+            forced.add(self.force.get())
+        self.drain_p2p_priority()        # P2P first: eligible direct orders print before Web/WhatsApp/Telegram
+        for o in orders:
+            if self.cfg["auto"] or o["id"] in forced:
+                self.drain_p2p_priority()  # a P2P order that arrived mid-batch still jumps the next server job
+                with self.print_lock:
+                    self.process(o)
+            else:
+                role, _ = self.route(o)
+                self.pending[o["id"]] = o
+                self.ui.job(o["id"], self.summary(o, role), "⏸ Waiting - press Print")
+        for gone in [i for i in self.pending if i not in ids]:
+            self.pending.pop(gone, None); self.ui.job_remove(gone)
+
+    def watch_loop(self):
+        """Live wake: the website holds this request open (<= 20 s) and answers the moment a NEW approved / cash order exists."""
+        known, cash = set(), set()
+        while not self.stop.is_set():
+            if self.paused or not self.cfg.get("key"):
+                self.stop.wait(5); continue
+            try:
+                d = api(self.cfg, "GET", "/api/agent/wait?watch=jobs,cash&known=" + ",".join(sorted(known)) + "&cash=" + ",".join(sorted(cash)), timeout=35)
+                self.live_ts = time.time()
+                known, cash = set(d.get("ids") or []), set(d.get("cash") or [])
+                if d.get("ready"):
+                    self.wake.set()
+                    if self.on_wake:
+                        try: self.on_wake()
+                        except Exception: pass
+            except urllib.error.HTTPError as e:
+                self.stop.wait(60 if e.code == 401 else 15)      # old website without /agent/wait (404) -> normal polling still works
+            except Exception:
+                self.stop.wait(5)
+
+    def loop(self):
+        fails = 0        # v1.9: one missed poll must NOT flip the badge to Offline
+        while not self.stop.is_set():
+            if self.paused:
+                self.conn("paused"); fails = 0
+            else:
+                try:
+                    self.poll_once(); fails = 0
+                except urllib.error.HTTPError as e:
+                    if e.code == 401:
+                        self.conn("badkey"); fails = 0
+                    else:
+                        fails += 1
+                        # Offline only after 3 misses in a row AND nothing heard
+                        # from the website (jobs poll or live-wake) for 60 s.
+                        if fails >= 3 and time.time() - max(self.last_ok or 0, self.live_ts) > 60:
+                            self.conn("offline")
+                except Exception as e:
+                    fails += 1
+                    if fails >= 3 and time.time() - max(self.last_ok or 0, self.live_ts) > 60:
+                        self.conn("offline")
+                    if not self.warned_net and fails >= 3:
+                        self.warned_net = True; self.ui.log(f"Waiting for internet/server… ({e})")
+            if fails:
+                self.wake.wait(3.0)          # quick retry so a brief hiccup heals in seconds
+            elif getattr(self, "fast", False): self.wake.wait(3.0)
+            elif time.time() - self.live_ts < 45: self.wake.wait(15.0)      # live wake is working -> the poll is only a safety net
+            else: self.wake.wait(max(8.0 if self.idle else 5.0, float(self.cfg.get("poll", 5))))
+            self.wake.clear()
+
+
+# ------------------------------------------------------------------ counter (admin page) window
+PROXY_PORT = None          # set when the local counter bridge is running
+KEY_PLACEHOLDER = "__agent__"      # the page only ever sees this; the real agent key is added by the local bridge below
+
+
+def counter_url(cfg):
+    from urllib.parse import quote
+    theme = "dark" if cfg.get("theme") == "dark" else "light"      # the Counter page switches to the same theme as the Agent (?theme=dark|light)
+    if PROXY_PORT:                                       # embedded counter: served by the local bridge below (same origin, agent key added by the agent)
+        return f"http://127.0.0.1:{PROXY_PORT}/counter.html?theme={theme}"
+    u = cfg["site"].rstrip("/") + "/counter.html?theme=" + theme
+    return u + ("#key=" + quote(cfg["key"], safe="") if cfg.get("key") else "")          # the page signs in from this and clears it
+
+
+_PROXY_RETRY_AT = [0.0]
+
+
+def ensure_counter_bridge(cfg, log=None):
+    """Start the local counter bridge if it is not running (retry at most every 30 s). Returns the port or None."""
+    global PROXY_PORT
+    if PROXY_PORT: return PROXY_PORT
+    if time.time() - _PROXY_RETRY_AT[0] < 30: return None
+    _PROXY_RETRY_AT[0] = time.time()
+    try:
+        _srv, PROXY_PORT = start_counter_proxy(cfg, log)
+        if log: log("Counter bridge started (Counter tab + P2P receiver).")
+    except Exception as e:
+        if log: log(f"Counter bridge could not start ({e}); will retry.")
+    return PROXY_PORT
+
+
+def p2p_receiver_url():
+    return f"http://127.0.0.1:{PROXY_PORT}/__agent/p2p-receiver.html" if PROXY_PORT else ""
+
+
+def check_admin(cfg):
+    """Asks the website whether the saved agent key may open the counter -> none / ok / wrong / offline / error"""
+    key = cfg.get("key") or ""
+    if not key: return "none"
+    try:
+        req = urllib.request.Request(cfg["site"].rstrip("/") + "/api/admin/ping",
+                                     headers={"x-agent-key": key, "user-agent": "WindowsAgent/" + APP_VERSION})
+        urllib.request.urlopen(req, timeout=15).read(); return "ok"
+    except urllib.error.HTTPError as e:
+        return "wrong" if e.code in (401, 403) else "error"
+    except urllib.error.URLError:
+        return "offline"
+    except Exception:
+        return "error"
+
+
+# ------------------------------------------------------------------ P2P inbox  (customer -> browser WebRTC -> hidden receiver page -> localhost -> here)
+# Files that customers send through the website's "Direct P2P" never touch Cloudflare. The hidden receiver page (served by the bridge below)
+# owns the PeerJS id, receives the file over WebRTC and posts it to 127.0.0.1; this inbox stores it on disk and shows it in Live Queue.
+P2P_DIR = os.path.join(CONFIG_DIR, "p2p_inbox")
+P2P_ID_RX = re.compile(r"^P2P-[A-Z0-9]{4,12}$")
+P2P_KEEP_S = 24 * 3600            # an order nobody touched is dropped after 24 h (same as the browser counter)
+P2P_REPRINT_S = 60 * 60           # "Keep files 1 hour for Reprint" ON -> files stay this long after printing (v1.5: was 30 min; a saved ON simply holds 60 min now)
+P2P_MAX_FILES = 20                 # same as the website
+P2P_MAX_FILE = 200 * 1024 * 1024   # direct P2P limit on the website (web upload stays 25 MB)
+P2P_MAX_ORDER = 200 * 1024 * 1024  # whole-order P2P limit
+P2P_TYPES = {"pdf": "application/pdf", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
+             "doc": "application/msword", "xls": "application/vnd.ms-excel", "ppt": "application/vnd.ms-powerpoint",
+             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+             "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+
+
+def safe_fname(name, fallback="file"):
+    s = "".join(c if (c.isalnum() or c in "._-") else "_" for c in str(name or ""))[:100].strip("._")
+    return s or fallback
+
+
+class P2PInbox:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.orders = {}                  # oid -> order (same shape as /api/admin/orders rows + p2p:True); keys starting with "_" are private
+        self.enabled = True
+        self.status = {"state": "connecting"}; self.status_ts = 0.0
+        self.on_new = None                # callback(order) -> tray notification
+        self.on_priority = None           # callback() -> drain eligible P2P orders first (v1.5)
+        self.agent = None                 # set by run_webview_gui: Agent.print_p2p(oid)
+        self.keep_files = lambda: False   # "Keep files 1 hour" rule of the website
+        self.log = lambda m: None
+        self._load()
+
+    # ---- persistence (orders survive a restart; the files already live on disk)
+    def _index(self): return os.path.join(P2P_DIR, "index.json")
+
+    def _load(self):
+        try:
+            with open(self._index(), encoding="utf-8") as f: d = json.load(f)
+            for oid, o in d.items():
+                if P2P_ID_RX.match(oid) and isinstance(o, dict):
+                    if o.get("status") == "printing": o["status"] = "error"; o["note"] = "The Agent was closed while printing - press Retry"
+                    self.orders[oid] = o
+        except Exception:
+            pass
+
+    def _save(self):
+        try:
+            os.makedirs(P2P_DIR, exist_ok=True)
+            tmp = self._index() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f: json.dump(self.orders, f)
+            os.replace(tmp, self._index())
+        except Exception:
+            pass
+
+    def _dir(self, oid): return os.path.join(P2P_DIR, oid)
+
+    # ---- receiver status (posted by the hidden receiver page every few seconds)
+    def set_status(self, state):
+        if state in ("online", "connecting", "reconnecting", "offline", "busy", "agent", "standby", "outdated"):
+            self.status = {"state": state}; self.status_ts = time.time()
+
+    def status_state(self):
+        if not self.enabled: return "off"
+        if self.status.get("state") == "outdated": return "outdated"
+        if not self.status_ts: return "connecting"
+        return "offline" if time.time() - self.status_ts > 25 else self.status.get("state", "connecting")
+
+    # ---- files
+    def put_file(self, oid, idx, name, data):
+        import io as _io
+        return self.put_file_stream(oid, idx, name, _io.BytesIO(data or b""), len(data or b""))
+
+    def put_file_stream(self, oid, idx, name, stream, length):
+        """Streams one received file to disk (a 200 MB P2P file is never held whole in RAM)."""
+        if not P2P_ID_RX.match(oid or ""): raise ValueError("bad order id")
+        if not (0 <= idx < P2P_MAX_FILES): raise ValueError("bad file index")
+        if not length or length > P2P_MAX_FILE: raise ValueError("bad file size")
+        d = self._dir(oid); os.makedirs(d, exist_ok=True)
+        existing = 0
+        for fn in os.listdir(d):
+            if not fn.startswith(f"{idx}_") and not fn.endswith(".part"):
+                try: existing += os.path.getsize(os.path.join(d, fn))
+                except OSError: pass
+        if existing + length > P2P_MAX_ORDER: raise ValueError("order is larger than 200 MB (P2P limit)")
+        fn = f"{idx}_{safe_fname(name, 'file')}"
+        tmp = os.path.join(d, fn + ".part")
+        got = 0
+        with open(tmp, "wb") as f:
+            while got < length:
+                chunk = stream.read(min(1024 * 1024, length - got))
+                if not chunk: break
+                f.write(chunk); got += len(chunk)
+        if got != length:
+            try: os.remove(tmp)
+            except OSError: pass
+            raise ValueError("file arrived incomplete")
+        for old in os.listdir(d):                                    # a re-sent file replaces the old one
+            if old.startswith(f"{idx}_") and not old.endswith(".part"):
+                try: os.remove(os.path.join(d, old))
+                except OSError: pass
+        os.replace(tmp, os.path.join(d, fn))
+        return fn
+
+    def path_of(self, oid, idx):
+        d = self._dir(oid)
+        try:
+            for fn in sorted(os.listdir(d)):
+                if fn.startswith(f"{idx}_") and not fn.endswith(".part"): return os.path.join(d, fn)
+        except OSError:
+            pass
+        return None
+
+    def paths(self, oid):
+        with self.lock:
+            o = self.orders.get(oid)
+            return [self.path_of(oid, i) for i in range(len((o or {}).get("files") or []))]
+
+    def file_by_id(self, file_id):
+        m = re.fullmatch(r"(P2P-[A-Z0-9]{4,12})-(\d{1,2})", str(file_id or ""))
+        if not m: return None
+        with self.lock:
+            o = self.orders.get(m.group(1))
+            if not o or int(m.group(2)) >= len(o.get("files") or []): return None
+            p = self.path_of(m.group(1), int(m.group(2)))
+            return (p, o["files"][int(m.group(2))]["name"]) if p else None
+
+    # ---- orders
+    def add_order(self, d):
+        oid = str((d or {}).get("id") or "")
+        if not P2P_ID_RX.match(oid): raise ValueError("bad order id")
+        with self.lock:
+            if oid in self.orders:
+                # Same order sent again = a payment/status update from the receiver page (e.g. customer just paid online).
+                cur = self.orders[oid]
+                if cur.get("status") not in ("printing", "printed"):
+                    if d.get("pay_status") == "paid":
+                        cur["pay_status"] = "paid"; cur["pay_method"] = "pay_now"
+                        cur["paid_at"] = int(d.get("paid_at") or 0) or cur.get("paid_at") or 0
+                        if cur.get("status") == "cash_wait": cur["status"] = "pending"
+                    if d.get("note"): cur["note"] = str(d["note"])[:240]
+                    self._save(); self.log(f"P2P order {oid} updated (payment/status) from the customer page")
+                    if p2p_eligible(cur) and self.on_priority:
+                        threading.Thread(target=self.on_priority, daemon=True).start()
+                return False
+            files = []
+            for i, f in enumerate((d.get("files") or [])[:P2P_MAX_FILES]):
+                p = self.path_of(oid, i)
+                if not p: raise ValueError(f"file {i} was not received")
+                files.append({"id": f"{oid}-{i}", "name": safe_fname(f.get("name"), "file"), "pages": max(1, min(int(f.get("pages") or 1), 2000)), "size": os.path.getsize(p)})
+            if not files: raise ValueError("no files")
+            if sum(f["size"] for f in files) > P2P_MAX_ORDER: raise ValueError("order is larger than 200 MB (P2P limit)")
+            paid = d.get("pay_status") == "paid"
+            paper = d.get("paper") if d.get("paper") in ("A4", "A3", "4x6") else "A4"
+            try: opts = json.loads(d.get("opts") or "{}"); opts = opts if isinstance(opts, dict) else {}
+            except Exception: opts = {}
+            kind = {"passport": "passport", "id": "id", "card": "id", "idcard": "id", "pvc": "id", "photo": "photo"}.get(str(opts.get("kind") or "").lower(), "doc")
+            o = {"id": oid, "token": "", "name": str(d.get("name") or "")[:60], "phone": re.sub(r"[^\d+]", "", str(d.get("phone") or ""))[:15],
+                 "color": 1 if (d.get("color") or paper == "4x6" or kind in ("passport", "id", "photo")) else 0, "copies": max(1, min(int(d.get("copies") or 1), 20 if kind == "passport" else 100)),
+                 "amount": max(0.0, min(float(d.get("amount") or 0), 100000.0)), "status": "pending" if paid else "cash_wait",
+                 "pay_status": "paid" if paid else "", "pay_method": "pay_now" if paid else "pay_at_counter", "pay_ref": re.sub(r"[^A-Za-z0-9]", "", str(d.get("pay_ref") or ""))[:24] if paid else "",
+                 "paid_at": int(d.get("paid_at") or 0) if paid else 0, "created_at": int(time.time() * 1000), "paper": paper,
+                 "opts": json.dumps({"kind": kind, "orient": [x if x in ("landscape", "portrait") else "portrait" for x in (opts.get("orient") or [])][:P2P_MAX_FILES], "info": str(opts.get("info") or "")[:160],
+                                     "duplex": bool(opts.get("duplex") or d.get("duplex") or opts.get("sides") == "duplex" or d.get("sides") == "duplex"),
+                                     "sides": "duplex" if (opts.get("duplex") or d.get("duplex") or opts.get("sides") == "duplex" or d.get("sides") == "duplex") else "single",
+                                     "size": str(opts.get("size") or d.get("size") or "")[:12]}),
+                 "source": "web", "p2p": True, "note": str(d.get("note") or "")[:240], "wa_number": "", "files": files}
+            self.orders[oid] = o; self._save()
+        self.log(f"⚡ P2P order {oid}: {len(files)} file(s) received directly from the customer (no server involved)")
+        if p2p_eligible(o) and self.on_priority:
+            threading.Thread(target=self.on_priority, daemon=True).start()
+        if self.on_new:
+            try: self.on_new(self.public(o))
+            except Exception: pass
+        return True
+
+    @staticmethod
+    def public(o): return {k: v for k, v in o.items() if not k.startswith("_")}
+
+    def get(self, oid):
+        with self.lock:
+            o = self.orders.get(oid); return dict(o) if o else None
+
+    def list_public(self):
+        self.sweep()
+        with self.lock: return [self.public(o) for o in self.orders.values()]
+
+    def set_order(self, oid, **kw):
+        with self.lock:
+            o = self.orders.get(oid)
+            if o: o.update(kw); self._save()
+
+    def _wipe_files(self, oid):
+        shutil.rmtree(self._dir(oid), ignore_errors=True)
+        o = self.orders.get(oid)
+        if o: o["files"] = []; o["_wipe_at"] = 0
+
+    def remove(self, oid):
+        with self.lock:
+            self.orders.pop(oid, None); shutil.rmtree(self._dir(oid), ignore_errors=True); self._save()
+
+    def clear(self):
+        with self.lock:
+            for oid in list(self.orders): shutil.rmtree(self._dir(oid), ignore_errors=True)
+            self.orders.clear(); self._save()
+
+    def sweep(self):
+        now = time.time()
+        with self.lock:
+            changed = False
+            for oid, o in list(self.orders.items()):
+                if o.get("status") == "printing":
+                    continue
+                if now - (o.get("created_at") or 0) / 1000 > P2P_KEEP_S:
+                    self.orders.pop(oid, None); shutil.rmtree(self._dir(oid), ignore_errors=True); changed = True
+                elif o.get("_wipe_at") and now >= o["_wipe_at"]:
+                    self._wipe_files(oid); changed = True
+            if changed: self._save()
+            try:                                                      # folders nobody owns any more (half-received orders)
+                for fn in os.listdir(P2P_DIR):
+                    p = os.path.join(P2P_DIR, fn)
+                    if os.path.isdir(p) and fn not in self.orders and now - os.path.getmtime(p) > 3600: shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+
+    def finish(self, oid, ok, note=""):
+        """Called after a print attempt."""
+        with self.lock:
+            o = self.orders.get(oid)
+            if not o: return
+            if ok:
+                o["status"] = "printed"; o["note"] = o.get("note") if o.get("pay_status") == "paid" else ""
+                if self.keep_files(): o["_wipe_at"] = time.time() + P2P_REPRINT_S
+                else: self._wipe_files(oid)
+            else:
+                o["status"] = "error"; o["note"] = note[:150]
+            self._save()
+
+    # ---- the buttons (Live Queue + Counter tab): approve / cash-approve / start / done / reject / reprint
+    def action(self, a, oid):
+        """-> (ok, message)"""
+        with self.lock:
+            o = self.orders.get(oid)
+            if not o: return False, "Order not found (already deleted?)"
+            st = o.get("status")
+            if a in ("reject", "done") and st == "printing":
+                return False, "This order is printing right now - wait for it to finish."
+            if a == "reject":
+                self.orders.pop(oid, None); shutil.rmtree(self._dir(oid), ignore_errors=True); self._save(); return True, "removed"
+            if a == "done":
+                self.finish(oid, True); return True, "ok"
+            if a in ("approve", "start", "cash-approve", "reprint"):
+                if a == "cash-approve" and st in ("cash_wait", "pending"): o["pay_status"] = "cash_received"
+                if st == "printing": return True, "already printing"
+                if a != "reprint" and st == "printed": return True, "already printed"
+                if a in ("approve", "start") and st == "cash_wait": return False, "Collect the cash first, then press “Cash Received”."
+                if a == "reprint" and st != "printed" and st != "error": return False, "Nothing to reprint yet."
+                if not o.get("files"): return False, "The file is already deleted (privacy) – ask the customer to send it again."
+                o["status"] = "printing"; o["note"] = ""; o["_wipe_at"] = 0; self._save()
+        if self.agent is None: self.finish(oid, False, "Printing is not ready"); return False, "Printing is not ready"
+        threading.Thread(target=self.agent.print_p2p, args=(oid,), daemon=True).start()
+        return True, "printing"
+
+
+P2P = P2PInbox()
+
+RECEIVER_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>P2P receiver</title></head><body>
+<script>
+/* hidden P2P receiver page of the Windows Agent. It never polls the website: PeerJS signalling + WebRTC + localhost only. */
+window.__AGENT_P2P__ = 'receiver';
+(function () {
+  function st(s) { try { fetch('/__agent/p2p/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state: s }) }).catch(function () {}); } catch (e) {} }
+  /* keeps this page 'busy' with a local WebRTC loopback so Chromium never freezes its timers while the Agent window is hidden in the tray */
+  try {
+    var a = new RTCPeerConnection(), b = new RTCPeerConnection(), dc = a.createDataChannel('ka');
+    a.onicecandidate = function (e) { e.candidate && b.addIceCandidate(e.candidate); }; b.onicecandidate = function (e) { e.candidate && a.addIceCandidate(e.candidate); };
+    b.ondatachannel = function (e) { e.channel.onmessage = function () {}; };
+    a.createOffer().then(function (o) { return a.setLocalDescription(o).then(function () { return b.setRemoteDescription(o); }); })
+      .then(function () { return b.createAnswer(); }).then(function (n) { return b.setLocalDescription(n).then(function () { return a.setRemoteDescription(n); }); }).catch(function () {});
+    setInterval(function () { try { if (dc.readyState === 'open') dc.send('.'); } catch (e) {} }, 20000);
+  } catch (e) {}
+  fetch('/p2p-counter.js?v=139agent', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (t) {
+    if (t.indexOf('__AGENT_P2P__') < 0) { st('outdated'); return; }           /* the website still has the old p2p-counter.js */
+    var s = document.createElement('script'); s.src = '/p2p.js?v=139agent';
+    s.onload = function () { var c = document.createElement('script'); c.textContent = t; document.head.appendChild(c); };
+    s.onerror = function () { st('offline'); }; document.head.appendChild(s);
+  }).catch(function () { st('offline'); });
+})();
+</script></body></html>"""
+
+
+# ------------------------------------------------------------------ counter bridge
+SHIM = ("<script>(function(){try{sessionStorage.setItem('__t','1');sessionStorage.removeItem('__t')}catch(e){"
+        "var m={};try{Object.defineProperty(window,'sessionStorage',{configurable:true,value:{getItem:function(k){return k in m?m[k]:null},"
+        "setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}}}})}catch(e2){}}"
+        "%s})();</script>")
+STATIC_RX = re.compile(r"^/[A-Za-z0-9_\-./]+\.(?:css|js|png|ico|svg|webp|jpg|jpeg|mp3|webmanifest)$")
+STATIC_TTL = 600                      # seconds the bridge reuses a static file (css / js / icons / sounds) before asking the website again
+_STATIC = {}
+
+
+def static_ok(base):
+    """Static website files the counter page needs (counter.css, counter.js, p2p.js, p2p-counter.js, voice-alerts.js, site-ui.js, icons, sounds ...).
+    The service worker is NOT served: the embedded counter must never register one."""
+    return bool(STATIC_RX.match(base)) and ".." not in base and base != "/sw.js" and not base.startswith("/api/")
+
+
+def start_counter_proxy(cfg, log=None):
+    """Tiny local web server (127.0.0.1 only). The counter page + its /api calls go through it, so the page is
+    same-origin inside the agent window and the saved AGENT KEY is added here - no Google login or browser storage needed.
+    It also serves the P2P bridge (/__agent/p2p/...): files that customers send over WebRTC are handed to this PC through it."""
+    holder = {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+        def log_message(self, *a): pass
+
+        def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", extra=None):
+            self.send_response(code); self.send_header("content-type", ctype); self.send_header("cache-control", "no-store")
+            self.send_header("content-length", str(len(body)))
+            for k, v in (extra or {}).items(): self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD": self.wfile.write(body)
+
+        def _json(self, code, obj): self._send(code, json.dumps(obj).encode(), "application/json")
+
+        def _agent(self, base, path):
+            """/__agent/...  (loopback only, same-origin subresource requests only)"""
+            if base == "/__agent/p2p-receiver.html":                                   # page navigation from the Agent window: nothing secret in it
+                if not P2P.enabled: return self._send(404, b"disabled")
+                return self._send(200, RECEIVER_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            site = self.headers.get("sec-fetch-site")
+            if site and site != "same-origin": return self._send(403, b"forbidden")    # other websites / tabs cannot read or feed the inbox
+            n = int(self.headers.get("content-length") or 0)
+            if n > P2P_MAX_FILE + 4096: return self._send(413, b"too large")
+            if base == "/__agent/p2p/file" and self.command == "POST":
+                if not P2P.enabled: return self._json(403, {"error": "P2P receiver is off"})
+                q0 = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+                try:
+                    fn = P2P.put_file_stream(q0.get("oid", ""), int(q0.get("idx", "-1")), q0.get("name", ""), self.rfile, n)
+                    return self._json(200, {"ok": True, "file": fn})
+                except (ValueError, KeyError) as e:
+                    return self._json(400, {"error": str(e)[:120]})
+                except OSError as e:
+                    return self._json(507, {"error": "Could not save the file on this PC: " + str(e)[:100]})
+            if n > 1024 * 1024: return self._send(413, b"too large")
+            data = self.rfile.read(n) if n else b""
+            q = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+            if not P2P.enabled: return self._json(200, {"enabled": False, "orders": [], "status": {"state": "off"}})
+            try:
+                if base == "/__agent/p2p/orders" and self.command == "GET":
+                    return self._json(200, {"enabled": True, "orders": P2P.list_public(), "status": {"state": P2P.status_state()}})
+                if base == "/__agent/p2p/status" and self.command == "POST":
+                    P2P.set_status(str((json.loads(data or b"{}") or {}).get("state") or "")); return self._json(200, {"ok": True})
+                if base == "/__agent/p2p/file" and self.command == "POST":
+                    fn = P2P.put_file(q.get("oid", ""), int(q.get("idx", "-1")), q.get("name", ""), data); return self._json(200, {"ok": True, "file": fn})
+                if base == "/__agent/p2p/order" and self.command == "POST":
+                    new = P2P.add_order(json.loads(data or b"{}")); return self._json(200, {"ok": True, "new": new})
+                if base.startswith("/__agent/p2p/file/") and self.command == "GET":
+                    hit = P2P.file_by_id(base.rsplit("/", 1)[1])
+                    if not hit: return self._json(404, {"error": "File unavailable"})
+                    size = os.path.getsize(hit[0])
+                    self.send_response(200); self.send_header("content-type", P2P_TYPES.get(ext(hit[1]), "application/octet-stream"))
+                    self.send_header("cache-control", "no-store"); self.send_header("content-length", str(size))
+                    self.send_header("content-disposition", 'inline; filename="%s"' % safe_fname(hit[1])); self.end_headers()
+                    with open(hit[0], "rb") as f: shutil.copyfileobj(f, self.wfile, 1024 * 1024)   # stream, never whole file in RAM
+                    return
+                if base == "/__agent/p2p/action" and self.command == "POST":
+                    ok, msg = P2P.action(q.get("a", ""), q.get("id", ""))
+                    return self._json(200 if ok else 409, {"ok": True, "msg": msg} if ok else {"error": msg})
+                if base == "/__agent/p2p/clear" and self.command == "POST":
+                    P2P.clear(); return self._json(200, {"ok": True})
+            except (ValueError, KeyError) as e:
+                return self._json(400, {"error": str(e)[:120]})
+            except Exception as e:
+                return self._json(500, {"error": str(e)[:120]})
+            return self._send(404, b"not found")
+
+        def _go(self):
+            me = f"127.0.0.1:{holder['port']}"
+            org = self.headers.get("origin")
+            if self.headers.get("host") != me or (org and org not in (f"http://{me}", "null")):
+                return self._send(403, b"forbidden")                       # other websites can't drive the admin session
+            path = self.path
+            base = path.split("?")[0]
+            if base in ("/", "/counter", "/index.html"):
+                return self._send(302, b"", extra={"location": "/counter.html"})
+            if base.startswith("/__agent/"):
+                return self._agent(base, path)
+            if base != "/counter.html" and not static_ok(base) and not base.startswith("/api/"):
+                return self._send(404, b"not found")
+            n = int(self.headers.get("content-length") or 0)
+            data = self.rfile.read(n) if n else None
+            if base != "/counter.html" and self.command == "GET" and static_ok(base):        # static files: reuse for a few minutes (saves requests + makes the counter open instantly)
+                hit = _STATIC.get(path)
+                if hit and time.time() - hit[0] < STATIC_TTL: return self._send(hit[1], hit[2], hit[3])
+            hd = {"user-agent": "WindowsAgent/" + APP_VERSION, "accept": self.headers.get("accept", "*/*")}
+            if self.headers.get("content-type"): hd["content-type"] = self.headers["content-type"]
+            if base.startswith("/api/admin/"):
+                if cfg.get("key"): hd["x-agent-key"] = cfg["key"]          # always the real key; whatever the page sent is ignored
+            up = "/counter" + path[len("/counter.html"):] if base == "/counter.html" else path   # clean URL: /counter.html 308-redirects, avoid the hop
+            req = urllib.request.Request(cfg["site"].rstrip("/") + up, data=data, method=self.command, headers=hd)
+            try:
+                r = urllib.request.urlopen(req, timeout=120); code = r.status
+            except urllib.error.HTTPError as e:
+                r = e; code = e.code
+            except Exception as e:
+                if log: log(f"Counter page could not load ({e}) - check internet, then Reload.")
+                if base == "/counter.html":
+                    err = ("<!doctype html><meta charset=utf-8><body style='font-family:sans-serif;background:#FAFAF8;color:#111110;padding:48px'>"
+                           "<h2>Counter could not load</h2><p>Cannot reach " + cfg["site"] + " (" + str(e)[:120] + ").</p>"
+                           "<p>Check the internet connection, then press <b>Reload</b> above - or <b>Open in browser</b>.</p>"
+                           "<script>try{parent.postMessage({type:'agent-counter-error',msg:'Cannot reach " + cfg["site"] + ". Check the internet connection, then Retry.'},'*')}catch(e){}</script></body>")
+                    return self._send(502, err.encode(), "text/html; charset=utf-8")
+                return self._send(502, ("Cannot reach " + cfg["site"] + ": " + str(e)).encode())
+            body = r.read(); ct = r.headers.get("content-type") or "application/octet-stream"
+            extra = {"content-disposition": r.headers["content-disposition"]} if r.headers.get("content-disposition") else None
+            if base == "/counter.html" and code == 200:
+                # handshake: the Agent window is an opaque-origin (NavigateToString) page, so it can NEVER read this
+                # iframe's document (contentDocument is null cross-origin) - v1.7 mistook that for a blank page and
+                # covered a working counter. The page itself now tells the Agent "I loaded" via postMessage.
+                hs = ("(function(){function r(){try{parent.postMessage({type:'agent-counter-ready'},'*')}catch(e){}}"
+                      "addEventListener('DOMContentLoaded',r);addEventListener('load',r);r();"
+                      "addEventListener('message',function(e){if(e.data&&e.data.type==='agent-counter-ping')r()})})();")
+                pre = hs + ("window.__AGENT_P2P__='view';" if P2P.enabled else "") + ("try{sessionStorage.setItem('agentkey','%s')}catch(e){}" % KEY_PLACEHOLDER if cfg.get("key") else "")
+                html = body.decode("utf-8", "replace")
+                html = html.replace("<head>", "<head>" + SHIM % pre, 1) if "<head>" in html else SHIM % pre + html
+                body = html.encode("utf-8")
+            elif code == 200 and static_ok(base) and self.command == "GET" and len(body) < 4 * 1024 * 1024:
+                if len(_STATIC) > 80: _STATIC.clear()
+                _STATIC[path] = (time.time(), code, body, ct)
+            self._send(code, body, ct, extra)
+
+        do_GET = do_POST = do_HEAD = _go
+
+    class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = Srv(("127.0.0.1", 0), H)
+    holder["port"] = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, holder["port"]
+
+
+def find_edge():
+    for p in (shutil.which("msedge"), r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def run_counter():
+    """Runs in its own process (python printer_agent_gui.py --counter): the admin page in a plain app window."""
+    cfg = load_cfg(); url = counter_url(cfg)
+    try:
+        import webview                                   # pip install pywebview  (uses Edge WebView2 on Windows)
+        webview.create_window("Windows Agent  ·  Counter", url, width=1320, height=860, min_size=(900, 600))
+        webview.start(private_mode=False, storage_path=os.path.join(CONFIG_DIR, "webview"))
+        return
+    except ImportError:
+        pass
+    edge = find_edge()
+    if edge:                                              # Edge/Chrome "app mode" = a window with no tabs or address bar
+        prof = os.path.join(CONFIG_DIR, "counter_profile"); os.makedirs(prof, exist_ok=True)
+        subprocess.call([edge, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1320,860"])
+    else:
+        import webbrowser; webbrowser.open(url)
+
+
+# ------------------------------------------------------------------ GUI
+BG, CARD, BORDER = "#FAFAF8", "#ffffff", "#E7E2DA"
+NAVY, INK, MUTE = "#111110", "#111110", "#5F5B54"
+GREEN, GREEN_BG, RED, RED_BG = "#16a34a", "#ecfdf3", "#dc2626", "#fef2f2"
+BLUE, BLUE_BG, AMBER, AMBER_BG, GREY_BG = "#EA580C", "#FFF1E7", "#B45309", "#FFFBEB", "#F3EFE8"
+FONT = "Figtree"   # website font; Windows falls back cleanly when it is not installed
+CARDS = [  # role, number, icon, title, subtitle — one profile per job type
+    ("bw", "1", "🖨", "Document B&W", "A4 black & white"),
+    ("color", "2", "🎨", "Document Colour", "A4 colour prints"),
+    ("photo", "3", "🖼", "Photo 4×6", "Photo prints, high quality"),
+    ("passport", "4", "🪪", "Passport", "Passport photo sheets"),
+    ("id", "5", "💳", "ID Card", "ID / PVC card sheets"),
+    ("a3", "6", "📄", "A3", "Large A3 prints"),
+]
+
+
+def ago(ts):
+    if not ts:
+        return "—"
+    d = int(time.time() - ts)
+    return "Now" if d < 6 else f"{d}s ago" if d < 90 else f"{d // 60} min ago" if d < 7200 else f"{d // 3600} h ago"
+
+
+def run_gui():
+    global PHOTO_FIT
+    counter_proc = [None]
+    import tkinter as tk
+    import webbrowser
+    from tkinter import ttk, messagebox, scrolledtext
+
+    class UI:  # thread-safe bridge: worker threads -> main thread
+        def __init__(self): self.q = queue.Queue()
+        def log(self, m): self.q.put(("log", m))
+        def job(self, oid, summ, status): self.q.put(("job", oid, summ, status))
+        def job_remove(self, oid): self.q.put(("jobdel", oid))
+        def event(self, name, arg=None): self.q.put((name, arg))
+
+    cfg = load_cfg()
+    PHOTO_FIT = cfg.get("photo_fit") or PHOTO_FIT
+    ui = UI()
+    agent = Agent(cfg, ui)
+    root = tk.Tk()
+    root.title(APP_NAME + "  ·  therajesh.shop")
+    try:
+        if icon_path(): root.iconbitmap(icon_path())
+    except Exception:
+        pass
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{min(1200, sw - 40)}x{min(880, sh - 80)}+{max(0, (sw - 1200) // 2)}+10")
+    root.minsize(980, 640); root.configure(bg=BG)
+
+    style = ttk.Style()
+    try: style.theme_use("clam")
+    except Exception: pass
+    style.configure("TCombobox", fieldbackground="#ffffff", background="#ffffff", foreground=INK, padding=8, arrowsize=16)
+    style.configure("Treeview", font=(FONT, 10), rowheight=26, background="#ffffff", fieldbackground="#ffffff")
+    style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background="#F3EFE8")
+    style.configure("TNotebook", background=BG)
+    style.configure("TNotebook.Tab", font=(FONT, 10, "bold"), padding=(14, 6))
+    root.option_add("*TCombobox*Listbox.font", (FONT, 10))
+
+    # ---------- small widget helpers
+    def card(parent, **kw):
+        return tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, **kw)
+
+    def lab(parent, text, size=10, bold=False, fg=INK, bg=CARD, **kw):
+        return tk.Label(parent, text=text, font=(FONT, size, "bold" if bold else "normal"), fg=fg, bg=bg, **kw)
+
+    def clickable(frame, cmd, hover=None):
+        base = frame.cget("bg")
+        def paint_all(c):
+            frame.configure(bg=c)
+            for w in frame.winfo_children():
+                try: w.configure(bg=c)
+                except Exception: pass
+        def inside(w):
+            while w is not None:
+                if w is frame: return True
+                w = getattr(w, "master", None)
+            return False
+        def leave(_=None):
+            def chk():
+                try:
+                    x, y = frame.winfo_pointerxy()
+                    if not inside(frame.winfo_containing(x, y)): paint_all(base)
+                except Exception: pass
+            frame.after(15, chk)
+        for w in [frame] + list(frame.winfo_children()):
+            w.bind("<Button-1>", lambda e: cmd()); w.configure(cursor="hand2")
+            if hover:
+                w.bind("<Enter>", lambda e: paint_all(hover)); w.bind("<Leave>", leave)
+
+    def big_button(parent, title, sub, cmd, bg, hover, fg="#ffffff", subfg=None):
+        f = tk.Frame(parent, bg=bg, padx=18, pady=12)
+        t = tk.Label(f, text=title, font=(FONT, 12, "bold"), fg=fg, bg=bg, anchor="w")
+        t.pack(fill="x")
+        s = tk.Label(f, text=sub, font=(FONT, 9), fg=subfg or fg, bg=bg, anchor="w") if sub else None
+        if s: s.pack(fill="x")
+        clickable(f, cmd, hover)
+        f.title_label = t
+        return f
+
+    def pill(parent, text, fg, bg):
+        return tk.Label(parent, text=text, font=(FONT, 9, "bold"), fg=fg, bg=bg, padx=10, pady=3)
+
+    def toast(msg):
+        ui.log(msg)
+
+    # =====================================================  HEADER
+    wrap = tk.Frame(root, bg=BG); wrap.pack(fill="both", expand=True, padx=14, pady=10)
+    head = card(wrap); head.pack(fill="x")
+    hl = tk.Frame(head, bg=CARD); hl.pack(side="left", padx=20, pady=14)
+    logo = tk.Canvas(hl, width=62, height=62, bg=CARD, highlightthickness=0); logo.pack(side="left")
+    logo.create_oval(2, 2, 60, 60, fill="#EA580C", outline="")
+    logo.create_text(31, 31, text="🖨", font=(FONT, 24), fill="#ffffff")
+    tt = tk.Frame(hl, bg=CARD); tt.pack(side="left", padx=14)
+    lab(tt, "Windows Agent", 22, True, NAVY).pack(anchor="w")
+    lab(tt, "therajesh.shop  ·  Reliable  •  Secure  •  Instant", 9, False, MUTE).pack(anchor="w")
+
+    hr = tk.Frame(head, bg=CARD); hr.pack(side="right", padx=18, pady=14)
+    counter_b = tk.Button(hr, text="🖥  Open Counter", font=(FONT, 10, "bold"), bg=BLUE, fg="#ffffff", bd=0, padx=14, pady=8, cursor="hand2",
+                          activebackground="#1d4ed8", activeforeground="#ffffff")
+    counter_b.pack(side="right", padx=(14, 0))
+    settings_b = tk.Button(hr, text="⚙  Settings", font=(FONT, 10, "bold"), bg="#e2e8f0", fg=INK, bd=0, padx=14, pady=8, cursor="hand2")
+    settings_b.pack(side="right", padx=(14, 0))
+    sync_box = tk.Frame(hr, bg=CARD); sync_box.pack(side="right", padx=14)
+    lab(sync_box, "Last Sync", 9, False, MUTE).pack(anchor="w")
+    sync_v = lab(sync_box, "—", 13, True, INK); sync_v.pack(anchor="w")
+    status_box = tk.Frame(hr, bg=GREY_BG, padx=16, pady=8); status_box.pack(side="right", padx=10)
+    status_t = tk.Label(status_box, text="●  Starting…", font=(FONT, 12, "bold"), fg=MUTE, bg=GREY_BG); status_t.pack(anchor="w")
+    status_s = tk.Label(status_box, text="Please wait", font=(FONT, 9), fg=MUTE, bg=GREY_BG); status_s.pack(anchor="w")
+    qr_box = tk.Frame(hr, bg=CARD); qr_box.pack(side="right", padx=16)
+    lab(qr_box, "Your Shop QR Poster", 11, True, INK).pack(anchor="w")
+    lab(qr_box, "Customers scan it to send files", 9, False, MUTE).pack(anchor="w")
+    poster_b = tk.Button(qr_box, text="⬇  Open QR Poster", font=(FONT, 10, "bold"), bg="#e11d48", fg="#ffffff", bd=0, padx=14, pady=6, cursor="hand2",
+                         activebackground="#be123c", activeforeground="#ffffff")
+    poster_b.pack(anchor="w", pady=(4, 0))
+    poster_b.config(command=lambda: webbrowser.open(cfg["site"].rstrip("/") + "/poster.html"))
+
+    # =====================================================  INFO ROW
+    info = card(wrap); info.pack(fill="x", pady=(10, 0))
+    def info_cell(title):
+        f = tk.Frame(info, bg=CARD); f.pack(side="left", padx=22, pady=10)
+        lab(f, title, 9, False, MUTE).pack(anchor="w")
+        return f
+    c1 = info_cell("Shop"); shop_v = lab(c1, "—", 12, True); shop_v.pack(anchor="w")
+    c2 = info_cell("Website"); site_v_l = lab(c2, cfg["site"].replace("https://", ""), 12, True); site_v_l.pack(anchor="w")
+    c3 = info_cell("Connected to server"); conn_v = lab(c3, "● No", 12, True, RED); conn_v.pack(anchor="w")
+
+    c4 = tk.Frame(info, bg=GREEN_BG, highlightbackground="#bbf7d0", highlightthickness=1, padx=14, pady=6); c4.pack(side="right", padx=14, pady=10)
+    auto_txt = tk.Frame(c4, bg=GREEN_BG); auto_txt.pack(side="left", padx=(0, 12))
+    lab(auto_txt, "Auto Print", 9, False, MUTE, GREEN_BG).pack(anchor="w")
+    auto_state = lab(auto_txt, "ON", 12, True, GREEN, GREEN_BG); auto_state.pack(anchor="w")
+    sw_cv = tk.Canvas(c4, width=56, height=28, bg=GREEN_BG, highlightthickness=0, cursor="hand2"); sw_cv.pack(side="left")
+    def draw_switch():
+        on = cfg["auto"]
+        col = GREEN if on else "#94a3b8"
+        c4.configure(bg=GREEN_BG if on else GREY_BG); auto_txt.configure(bg=GREEN_BG if on else GREY_BG)
+        for w in auto_txt.winfo_children(): w.configure(bg=GREEN_BG if on else GREY_BG)
+        sw_cv.configure(bg=GREEN_BG if on else GREY_BG); sw_cv.delete("all")
+        sw_cv.create_oval(2, 2, 28, 26, fill=col, outline=col); sw_cv.create_oval(28, 2, 54, 26, fill=col, outline=col); sw_cv.create_rectangle(15, 2, 41, 26, fill=col, outline=col)
+        x = 41 if on else 15
+        sw_cv.create_oval(x - 11, 4, x + 11, 24, fill="#ffffff", outline="")
+        auto_state.config(text="ON" if on else "OFF", fg=GREEN if on else MUTE)
+    def toggle_auto(_=None):
+        cfg["auto"] = not cfg["auto"]; save_cfg(cfg); draw_switch()
+        toast("Auto Print ON – prints the moment an order is approved / paid." if cfg["auto"] else "Auto Print OFF – approved jobs wait; select them in Jobs and press Print.")
+    sw_cv.bind("<Button-1>", toggle_auto)
+
+    # =====================================================  PRINTER SETUP
+    ps = card(wrap); ps.pack(fill="x", pady=(10, 0))
+    ph_ = tk.Frame(ps, bg=CARD); ph_.pack(fill="x", padx=18, pady=(14, 6))
+    lab(ph_, "🖨", 20).pack(side="left")
+    pt_ = tk.Frame(ph_, bg=CARD); pt_.pack(side="left", padx=10)
+    lab(pt_, "Printer Setup", 15, True, NAVY).pack(anchor="w")
+    lab(pt_, "Choose which printer is used for each type of job", 9, False, MUTE).pack(anchor="w")
+
+    grid = tk.Frame(ps, bg=CARD); grid.pack(fill="x", padx=12, pady=(4, 14))
+    for i in range(3): grid.columnconfigure(i, weight=1, uniform="c")
+    role_v, role_status, role_cb = {}, {}, {}
+    fit_v = tk.StringVar(value=cfg.get("photo_fit") or PHOTO_FIT)
+
+    def on_role(k):
+        cfg["roles"][k] = role_v[k].get(); save_cfg(cfg); paint()
+
+    def prefs(k):
+        n = role_v[k].get()
+        if not n: return messagebox.showinfo(APP_NAME, "Choose a printer first.")
+        if IS_WIN: subprocess.Popen(["rundll32", "printui.dll,PrintUIEntry", "/e", "/n", n], creationflags=CNW)
+
+    def make_queue():
+        src = role_v["color"].get() or role_v["bw"].get()
+        if not src or not IS_WIN: return messagebox.showinfo(APP_NAME, "Choose the A4 printer first (Windows only).")
+        new = f"{src} (Photo 4x6)"
+        script = ("$p=Get-Printer -Name '%s'; Add-Printer -Name '%s' -DriverName $p.DriverName -PortName $p.PortName" % (src.replace("'", "''"), new.replace("'", "''")))
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        subprocess.Popen(["powershell", "-NoProfile", "-Command",
+                          f"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-EncodedCommand','{enc}'"], creationflags=CNW)
+        messagebox.showinfo(APP_NAME, f"Windows will ask for permission (Yes). It creates a second queue:\n{new}\n\n"
+                                      "Then choose it for 4×6 Photos and click ‘Photo quality settings’.")
+
+    def on_fit():
+        global PHOTO_FIT
+        PHOTO_FIT = fit_v.get(); cfg["photo_fit"] = PHOTO_FIT; save_cfg(cfg)
+
+    for col, (k, num, icon, title, sub) in enumerate(CARDS):
+        c = tk.Frame(grid, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        c.grid(row=col // 3, column=col % 3, sticky="nsew", padx=6, pady=4)
+        top = tk.Frame(c, bg=CARD); top.pack(fill="x", padx=10, pady=(10, 0))
+        badge = tk.Canvas(top, width=28, height=28, bg=CARD, highlightthickness=0); badge.pack(side="left")
+        badge.create_oval(1, 1, 27, 27, fill=NAVY, outline=""); badge.create_text(14, 14, text=num, fill="#ffffff", font=(FONT, 10, "bold"))
+        lab(c, icon, 26).pack(pady=(0, 2))
+        lab(c, title, 13, True).pack()
+        lab(c, sub, 9, False, MUTE).pack(pady=(0, 8))
+        role_v[k] = tk.StringVar(value=cfg["roles"].get(k, ""))
+        cb = ttk.Combobox(c, textvariable=role_v[k], state="readonly", font=(FONT, 10)); cb.pack(fill="x", padx=12, pady=(0, 8))
+        cb.bind("<<ComboboxSelected>>", lambda e, k=k: on_role(k)); role_cb[k] = cb
+        tk.Frame(c, bg=BORDER, height=1).pack(fill="x", padx=12, pady=4)
+        body = tk.Frame(c, bg=CARD); body.pack(fill="both", expand=True, padx=12, pady=4)
+        if k == "photo":
+            lab(body, "Photo fit", 10, True).pack(anchor="w")
+            for val, txt in (("contain", "Whole photo (no crop)"), ("cover", "Fill 4×6 (crop edges)")):
+                tk.Radiobutton(body, text=txt, value=val, variable=fit_v, command=on_fit, font=(FONT, 10), bg=CARD, activebackground=CARD,
+                               anchor="w", selectcolor="#ffffff").pack(fill="x")
+            tk.Button(body, text="⚙  Photo quality settings…", font=(FONT, 9, "bold"), bg=GREY_BG, fg=INK, bd=0, pady=5, cursor="hand2",
+                      command=lambda: prefs("photo")).pack(fill="x", pady=(6, 2))
+            tk.Button(body, text="＋  Create photo queue (admin)", font=(FONT, 9, "bold"), bg=GREY_BG, fg=INK, bd=0, pady=5, cursor="hand2",
+                      command=make_queue).pack(fill="x", pady=2)
+        else:
+            lab(body, "Paper & quality", 10, True).pack(anchor="w")
+            lab(body, "Uses the settings saved in the Windows printer preferences.", 9, False, MUTE, wraplength=200, justify="left").pack(anchor="w", pady=(2, 6))
+            tk.Button(body, text="⚙  Printer preferences…", font=(FONT, 9, "bold"), bg=GREY_BG, fg=INK, bd=0, pady=5, cursor="hand2",
+                      command=lambda k=k: prefs(k)).pack(fill="x")
+        role_status[k] = tk.Label(c, text="Select a printer", font=(FONT, 10, "bold"), fg=MUTE, bg=GREY_BG, pady=7)
+        role_status[k].pack(fill="x", padx=12, pady=(6, 12))
+
+    # =====================================================  ACTION BAR
+    bar = tk.Frame(wrap, bg=BG); bar.pack(fill="x", pady=(10, 0))
+    for i in range(3): bar.columnconfigure(i, weight=1, uniform="b")
+    def save_all():
+        save_cfg(cfg); toast("Settings saved.")
+        save_btn.title_label.config(text="✔  Saved"); root.after(1500, lambda: save_btn.title_label.config(text="💾  Save Settings"))
+    def sync_now():
+        agent.wake.set(); toast("Checking for new print jobs…")
+    def refresh_printers():
+        threading.Thread(target=lambda: (setattr(agent, "printers", list_printers()), ui.event("printers")), daemon=True).start()
+        toast("Printer list refreshed.")
+    save_btn = big_button(bar, "💾  Save Settings", "Save all printer choices", save_all, NAVY, "#162c55")
+    save_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+    sync_btn = big_button(bar, "🔄  Sync Now", "Check for new print jobs right now", sync_now, GREEN, "#15803d")
+    sync_btn.grid(row=0, column=1, sticky="ew", padx=6)
+    ref_btn = big_button(bar, "📋  Refresh Printer List", "Detect newly connected printers", refresh_printers, "#e2e8f0", "#cbd5e1", fg=INK, subfg=MUTE)
+    ref_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+    pause_btn = big_button(wrap, "⏸  Pause Printing", "", lambda: toggle_pause(), "#f59e0b", "#d97706")
+    pause_btn.pack(fill="x", pady=(8, 0))
+    def toggle_pause():
+        agent.paused = not agent.paused
+        pause_btn.title_label.config(text="▶  Resume Printing" if agent.paused else "⏸  Pause Printing")
+        if not agent.paused: agent.wake.set()
+        else: conn_event("paused")
+
+    # =====================================================  JOBS + LOG
+    nb = ttk.Notebook(wrap); nb.pack(fill="both", expand=True, pady=(10, 0))
+    jf, lf = tk.Frame(nb, bg=CARD), tk.Frame(nb, bg=CARD); nb.add(jf, text="  Jobs  "); nb.add(lf, text="  Log  ")
+    jtree = ttk.Treeview(jf, columns=("id", "what", "st"), show="headings", height=4)
+    for cname, t, w in (("id", "Order", 90), ("what", "Details", 420), ("st", "Status", 300)):
+        jtree.heading(cname, text=t); jtree.column(cname, width=w)
+    jtree.pack(fill="both", expand=True, padx=6, pady=(6, 2))
+    def print_sel():
+        for it in jtree.selection():
+            agent.force.put(str(it)); agent.wake.set()   # row id == order id
+    tk.Button(jf, text="🖨  Print selected (when Auto Print is OFF)", font=(FONT, 10, "bold"), bg=BLUE, fg="#ffffff", bd=0, padx=14, pady=6,
+              cursor="hand2", command=print_sel).pack(anchor="e", padx=6, pady=4)
+    logbox = scrolledtext.ScrolledText(lf, height=4, state="disabled", font=("Consolas", 9)); logbox.pack(fill="both", expand=True, padx=6, pady=6)
+
+    foot = tk.Frame(root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+    wrap.pack_forget(); foot.pack(fill="x", side="bottom"); wrap.pack(fill="both", expand=True, padx=14, pady=10)   # footer always visible
+    lab(foot, "🔒  PRIVACY BY DESIGN", 9, True, GREEN).pack(side="left", padx=(16, 8), pady=6)
+    lab(foot, "Files are deleted automatically right after printing", 9, False, MUTE).pack(side="left")
+    lab(foot, "🌐  therajesh.shop   ·   Made with ❤ by Rajesh Das", 9, True, NAVY).pack(side="right", padx=16)
+
+    # =====================================================  SETTINGS DIALOG
+    def open_settings(first=False):
+        d = tk.Toplevel(root); d.title("Connection settings"); d.configure(bg=CARD); d.resizable(False, False)
+        d.transient(root); d.geometry(f"520x360+{root.winfo_x() + 200}+{root.winfo_y() + 120}")
+        lab(d, "Connection settings", 15, True, NAVY).pack(anchor="w", padx=22, pady=(18, 4))
+        lab(d, "The agent key must match AGENT_KEY in Cloudflare.", 9, False, MUTE).pack(anchor="w", padx=22)
+        sv, kv, stv = tk.StringVar(value=cfg["site"]), tk.StringVar(value=cfg["key"]), tk.BooleanVar(value=cfg["startup"])
+        lab(d, "Website", 10, True).pack(anchor="w", padx=22, pady=(12, 2))
+        tk.Entry(d, textvariable=sv, font=(FONT, 11), relief="solid", bd=1).pack(fill="x", padx=22, ipady=5)
+        lab(d, "Agent key", 10, True).pack(anchor="w", padx=22, pady=(10, 2))
+        ke = tk.Entry(d, textvariable=kv, font=(FONT, 11), show="•", relief="solid", bd=1); ke.pack(fill="x", padx=22, ipady=5)
+        ocv = tk.BooleanVar(value=cfg.get("open_counter", False))
+        tk.Checkbutton(d, text="Open the counter window when this agent starts", variable=ocv, font=(FONT, 10), bg=CARD, activebackground=CARD).pack(anchor="w", padx=20, pady=(8, 0))
+        tk.Checkbutton(d, text="Start automatically with Windows", variable=stv, font=(FONT, 10), bg=CARD, activebackground=CARD).pack(anchor="w", padx=20, pady=(10, 0))
+        def save():
+            cfg["site"], cfg["key"] = sv.get().strip(), kv.get().strip()
+            cfg["open_counter"] = bool(ocv.get())
+            if stv.get() != cfg["startup"]: cfg["startup"] = stv.get(); apply_startup()
+            save_cfg(cfg); site_v_l.config(text=cfg["site"].replace("https://", "")); agent.shop = ""; agent.wake.set()
+            toast("Connection saved."); d.destroy()
+        tk.Button(d, text="Save", font=(FONT, 11, "bold"), bg=NAVY, fg="#ffffff", bd=0, padx=26, pady=8, cursor="hand2", command=save).pack(anchor="e", padx=22, pady=14)
+        ke.focus_set()
+    settings_b.config(command=open_settings)
+
+    def open_counter():
+        if counter_proc[0] is not None and counter_proc[0].poll() is None:
+            return messagebox.showinfo(APP_NAME, "The counter window is already open (check your taskbar).")
+        cmd = ([sys.executable, "--counter"] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__), "--counter"])
+        counter_proc[0] = subprocess.Popen(cmd)
+        ui.log("Counter opened." + ("" if cfg.get("key") else "  (Save your Agent key in Settings so the counter can sign in.)"))
+    counter_b.config(command=open_counter)
+
+    def apply_startup():
+        lnk = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup", "RajeshPrintAgent.lnk")
+        if not IS_WIN: return
+        if cfg["startup"] and getattr(sys, "frozen", False):
+            ps_ = ("$s=(New-Object -COM WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Save()" % (lnk, sys.executable, app_dir()))
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps_], creationflags=CNW)
+            ui.log("Will start automatically with Windows.")
+        elif cfg["startup"]:
+            ui.log("Start-with-Windows works from the .exe version only (or put START_PRINT_AGENT.bat in the Startup folder).")
+        elif os.path.exists(lnk):
+            os.remove(lnk); ui.log("Will NOT start with Windows.")
+
+    # =====================================================  LIVE UPDATES
+    def add_log(m):
+        logbox.config(state="normal"); logbox.insert("end", time.strftime("%H:%M:%S ") + m + "\n"); logbox.see("end"); logbox.config(state="disabled")
+
+    STATE_UI = {"Online": ("●  Printer Ready", GREEN, GREEN_BG), "Printing": ("●  Printing…", BLUE, BLUE_BG),
+                "Offline": ("●  Printer Offline", RED, RED_BG), "Error": ("●  Printer Error", AMBER, AMBER_BG)}
+    def paint():
+        by = {p["name"]: p["state"] for p in agent.printers}
+        for k in role_status:
+            name = role_v[k].get(); st = by.get(name)
+            if not name: txt, fg, bg = "Select a printer", MUTE, GREY_BG
+            elif st is None: txt, fg, bg = "●  Printer not found", RED, RED_BG
+            else: txt, fg, bg = STATE_UI.get(st, ("●  " + st, MUTE, GREY_BG))
+            role_status[k].config(text=txt, fg=fg, bg=bg)
+
+    def printers_event():
+        names = [p["name"] for p in agent.printers]
+        sug = suggest_profiles(agent.printers) if names else {}
+        for k, *_ in CARDS:
+            role_cb[k]["values"] = [""] + names
+            if not role_v[k].get() and sug.get(k):   # auto-detected from Windows capabilities
+                role_v[k].set(sug[k]); cfg["roles"][k] = sug[k]
+                cfg.setdefault("profiles_auto", {})[k] = True; save_cfg(cfg)
+        paint()
+
+    def conn_event(s):
+        chip = {"ok": ("●  Agent Online", "Connected & Ready", GREEN, GREEN_BG),
+                "badkey": ("●  Wrong Agent Key", "Open Settings and fix the key", RED, RED_BG),
+                "offline": ("●  Offline", "No internet / website unreachable", RED, RED_BG),
+                "paused": ("●  Paused", "Printing is on hold", AMBER, AMBER_BG)}.get(s, ("●  …", "", MUTE, GREY_BG))
+        status_box.config(bg=chip[3]); status_t.config(text=chip[0], fg=chip[2], bg=chip[3]); status_s.config(text=chip[1], fg=chip[2], bg=chip[3])
+        conn_v.config(text="● Yes" if s == "ok" else "● No", fg=GREEN if s == "ok" else RED)
+
+    def job_event(oid, summ, st):
+        if jtree.exists(oid):
+            jtree.item(oid, values=(oid, summ, st)); return
+        jtree.insert("", 0, iid=oid, values=(oid, summ, st))
+        for it in jtree.get_children()[60:]: jtree.delete(it)
+
+    def drain():
+        try:
+            while True:
+                m = ui.q.get_nowait()
+                if m[0] == "log": add_log(m[1])
+                elif m[0] == "job": job_event(m[1], m[2], m[3])
+                elif m[0] == "jobdel":
+                    if jtree.exists(m[1]) and "Waiting" in str(jtree.item(m[1])["values"][2]): jtree.delete(m[1])
+                elif m[0] == "printers": printers_event()
+                elif m[0] == "conn": conn_event(m[1])
+        except queue.Empty:
+            pass
+        root.after(250, drain)
+
+    def tick():
+        sync_v.config(text=ago(agent.last_ok))
+        shop_v.config(text=agent.shop or "—")
+        root.after(1000, tick)
+
+    def on_close():
+        if messagebox.askyesno(APP_NAME, "Close the agent?\nPrinting will STOP until you open it again."):
+            agent.stop.set(); agent.wake.set(); root.destroy()
+    root.protocol("WM_DELETE_WINDOW", on_close)
+
+    draw_switch()
+    threading.Thread(target=agent.printers_loop, daemon=True).start()
+    threading.Thread(target=agent.loop, daemon=True).start()
+    threading.Thread(target=agent.watch_loop, daemon=True).start()
+    drain(); tick()
+    if cfg.get("open_counter") and cfg["key"]: root.after(1500, open_counter)
+    if not cfg["key"]:
+        add_log("Enter your Agent key (same as AGENT_KEY in Cloudflare) in Settings.")
+        root.after(400, lambda: open_settings(True))
+    root.mainloop()
+
+
+
+# ------------------------------------------------------------------ built-in web window (Agent + Counter tabs in ONE window)
+from collections import deque
+
+
+def apply_startup(cfg, log):
+    lnk = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup", "RajeshPrintAgent.lnk")
+    if not IS_WIN:
+        return
+    if cfg["startup"]:
+        if getattr(sys, "frozen", False):
+            target, args = sys.executable, "--background"
+        else:
+            pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            target, args = (pyw if os.path.exists(pyw) else sys.executable), f'"{os.path.abspath(__file__)}" --background'
+        ps_ = ("$s=(New-Object -COM WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.Arguments='%s';$s.WorkingDirectory='%s';$s.Save()"
+               % (lnk, target, args.replace("'", "''"), app_dir()))
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps_], creationflags=CNW)
+        log("Will start automatically with Windows.")
+    elif os.path.exists(lnk):
+        os.remove(lnk); log("Will NOT start with Windows.")
+
+
+def open_printer_prefs(name):
+    if IS_WIN and name:
+        subprocess.Popen(["rundll32", "printui.dll,PrintUIEntry", "/e", "/n", name], creationflags=CNW)
+
+
+def create_photo_queue(src):
+    new = f"{src} (Photo 4x6)"
+    script = ("$p=Get-Printer -Name '%s'; Add-Printer -Name '%s' -DriverName $p.DriverName -PortName $p.PortName" % (src.replace("'", "''"), new.replace("'", "''")))
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()
+    subprocess.Popen(["powershell", "-NoProfile", "-Command",
+                      f"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-EncodedCommand','{enc}'"], creationflags=CNW)
+    return new
+
+
+
+
+# ------------------------------------------------------------------ shop switch + custom customer messages (sent to the Node bot as "cfg {json}")
+def _money(n):
+    try: n = round(float(n), 2)
+    except Exception: return ""
+    return "₹" + (str(int(n)) if n == int(n) else str(n))
+
+
+def wa_payload(cfg, prices, shop):
+    """Shop open/closed + the shop's own messages. {shop} {bw} {color} {passport} {photo} are filled here; {token} {amount} are filled by the bot."""
+    P = prices or {}
+    vals = {"shop": shop or "Digital Seva Kendra"}
+    for k, key in (("bw", "bw"), ("color", "color"), ("passport", "passport4x6"), ("photo", "photo4x6")):
+        if key in P and _money(P[key]): vals[k] = _money(P[key])
+
+    def fill(t): return re.sub(r"\{(\w+)\}", lambda m: vals.get(m.group(1), m.group(0)), str(t or ""))
+    price = fill(cfg.get("wa_msg_price") or DEFAULT_PRICE_MSG)
+    if re.search(r"\{(bw|color|passport|photo)\}", price): price = ""      # prices not loaded yet -> the website answers instead
+    return {"closed": bool(cfg.get("wa_closed")), "msgClosed": fill(cfg.get("wa_msg_closed") or DEFAULT_CLOSED_MSG),
+            "welcome": fill(cfg.get("wa_msg_welcome")), "price": price, "ready": fill(cfg.get("wa_msg_ready"))}
+
+
+# ------------------------------------------------------------------ WhatsApp bridge (local-print-server.js --wa-only) run as a child process
+CHROME_LOCKS = ("SingletonLock", "SingletonSocket", "SingletonCookie")     # the ONLY files the bot's cleanup ever deletes - and only inside <app>\\.wa-session
+
+# The installed Google Chrome / Edge (program files AND the user's own profile) must NEVER be touched by this program.
+_PROTECTED = ("google\\chrome", "\\chrome\\user data", "microsoft\\edge", "\\edge\\user data", "/google-chrome", "/.config/google-chrome", "/.config/chromium")
+
+
+def is_protected_path(p):
+    q = os.path.normcase(os.path.abspath(str(p))).replace("/", "\\").lower()
+    return any(x.replace("/", "\\") in q for x in _PROTECTED)
+
+
+def inside(path, root):
+    try:
+        a, b = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
+        return a == b or a.startswith(b + os.sep)
+    except Exception:
+        return False
+
+
+def safe_remove_lock(path, session_root):
+    """Deletes ONE lock file - refuses anything that is not a Chromium lock inside our own .wa-session folder."""
+    if os.path.basename(path) not in CHROME_LOCKS or not inside(path, session_root) or is_protected_path(path):
+        return False
+    if os.path.lexists(path):
+        os.remove(path); return True
+    return False
+
+
+def read_config_env(key):
+    """Value of KEY in config.env (same file local-print-server.js reads), or ''."""
+    try:
+        for line in open(os.path.join(app_dir(), "config.env"), encoding="utf-8", errors="replace"):
+            m = re.match(r"\s*" + re.escape(key) + r"\s*=\s*(.*?)\s*$", line)
+            if m and not line.strip().startswith("#"): return m.group(1).strip("\"'")
+    except Exception:
+        pass
+    return ""
+
+
+def find_browser():
+    """chrome.exe / msedge.exe: CHROME_PATH (config.env or environment) first, then the usual install folders and the Windows registry."""
+    la, pf, pf86 = os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    cands = [os.environ.get("CHROME_PATH", "").strip(), read_config_env("CHROME_PATH"),
+             os.path.join(pf, r"Google\Chrome\Application\chrome.exe"), os.path.join(pf86, r"Google\Chrome\Application\chrome.exe"), os.path.join(la, r"Google\Chrome\Application\chrome.exe"),
+             os.path.join(pf86, r"Microsoft\Edge\Application\msedge.exe"), os.path.join(pf, r"Microsoft\Edge\Application\msedge.exe"), os.path.join(la, r"Microsoft\Edge\Application\msedge.exe")]
+    if IS_WIN:
+        try:
+            import winreg
+            for exe in ("chrome.exe", "msedge.exe"):
+                for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                    try:
+                        with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths" + "\\" + exe) as k: cands.append(winreg.QueryValue(k, None))
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+    else:
+        cands += [shutil.which(x) or "" for x in ("google-chrome", "chromium", "chromium-browser")]
+    return next((c for c in cands if c and os.path.isfile(c)), "")
+
+
+def write_config_env(key, value):
+    """Sets KEY=value in config.env (replaces the line, or appends it; creates the file if missing). Keeps the file's own line endings."""
+    f = os.path.join(app_dir(), "config.env")
+    try: raw = open(f, encoding="utf-8", errors="replace", newline="").read()
+    except OSError: raw = ""
+    nl = "\r\n" if "\r\n" in raw else "\n"
+    lines, done = raw.split(nl) if raw else [], False
+    for i, line in enumerate(lines):
+        if re.match(r"\s*" + re.escape(key) + r"\s*=", line) and not line.lstrip().startswith("#"):
+            lines[i] = f"{key}={value}"; done = True; break
+    while lines and lines[-1] == "": lines.pop()
+    if not done:
+        lines.append(f"{key}={value}")
+    open(f, "w", encoding="utf-8", newline="").write(nl.join(lines) + nl)
+
+
+def ensure_chrome_path(log=print):
+    """Before the bot starts: if CHROME_PATH in config.env is empty / points to a missing file, find Chrome or Edge and write the real path into config.env."""
+    cur = read_config_env("CHROME_PATH")
+    if cur and os.path.isfile(cur):
+        return cur
+    found = find_browser()                      # Chrome (Program Files, Program Files x86, LocalAppData) then Edge; a missing configured path is skipped
+    if not found:
+        log("No Chrome / Edge found - install Google Chrome or Microsoft Edge, then restart the bot.")
+        return ""
+    try:
+        write_config_env("CHROME_PATH", found)
+        log(("CHROME_PATH in config.env was %s - " % ("wrong (" + cur + ")" if cur else "empty")) + "set to " + found)
+    except Exception as e:
+        log(f"Found {found} but could not write config.env ({e}); using it for this run only.")
+    return found
+
+
+def node_exe():
+    p = shutil.which("node")
+    if p:
+        return p
+    for c in (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files (x86)\nodejs\node.exe", os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe")):
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def kill_tree(proc):
+    try:
+        if IS_WIN:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=CNW, timeout=15)
+        else:
+            proc.kill()
+    except Exception:
+        pass
+
+
+class WaBridge:
+    """Starts / stops the Node WhatsApp bot and keeps its live status (QR code, connected number) for the window."""
+    SCRIPT = "local-print-server.js"
+
+    def __init__(self, cfg, st):
+        self.cfg, self.st = cfg, st
+        self.proc = None
+        self.want = False
+        self.state = "stopped"          # stopped starting qr authenticated ready disconnected error | missing problems: no_script no_node no_modules no_key
+        self.qr = ""; self.qr_img = ""; self.number = ""
+        self.lines = deque(maxlen=400)
+        self.tg_fn = None; self.on_tgcmd = None; self.on_tgowner = None
+        self.tg_state = "off"; self.tg_user = ""; self.tg_err = ""       # Telegram runs inside the same bot process
+        self.payload_fn = None          # set by Api: returns the shop switch + custom messages for the bot
+        self.lock = threading.Lock()
+        self.installing = False
+        self.quick_crashes = 0
+        self._env_cache = (0.0, None)   # (time, problem) - node/modules checks are cached so the 1-second UI poll never touches the disk/PATH
+        self._start_lock = threading.Lock()
+
+    def session_dir(self):
+        return os.path.join(app_dir(), ".wa-session")
+
+    def pid_file(self):
+        return os.path.join(app_dir(), ".wa-bot.pid")
+
+    def script(self):
+        return os.path.join(app_dir(), self.SCRIPT)
+
+    def problem(self):
+        t, v = self._env_cache
+        if time.time() - t > 5:                                  # cached 5 s
+            v = ("no_script" if not os.path.exists(self.script()) else "no_node" if not node_exe()
+                 else "no_modules" if not os.path.isdir(os.path.join(app_dir(), "node_modules", "@whiskeysockets", "baileys")) else None)
+            self._env_cache = (time.time(), v)
+        if v: return v
+        return None if self.cfg.get("key") else "no_key"
+
+    # ---- leftovers of an earlier run: orphan bot / Chrome that still hold .wa-session, and Chromium lock files
+    def kill_orphans(self):
+        """Ends every process of an earlier run: the bot (node ... --wa-only) and any Chrome/Edge using our .wa-session profile. Whole trees (taskkill /F /T)."""
+        pids = set()          # found ONLY by command line (our .wa-session folder / our bot script) - never by a stored PID, which Windows may have given to another program
+        if is_protected_path(self.session_dir()):
+            self.log("Refusing to clean up: the WhatsApp profile folder points into a Chrome/Edge folder."); return
+        if IS_WIN:
+            sd, sc = self.session_dir().replace("'", "''"), self.script().replace("'", "''")
+            ps_ = ("$sd='%s';$sc='%s';Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.ProcessId -ne %d -and $_.ProcessId -ne $PID -and "
+                   "( $_.CommandLine.IndexOf($sd,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or "
+                   "($_.CommandLine.IndexOf($sc,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.CommandLine.Contains('--wa-only')) ) } | ForEach-Object { $_.ProcessId }") % (sd, sc, os.getpid())
+            try:
+                r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_], capture_output=True, text=True, creationflags=CNW, timeout=25)
+                pids.update(int(x) for x in r.stdout.split() if x.strip().isdigit())
+            except Exception as e:
+                self.log(f"Could not scan for leftover processes: {e}")
+            for pid in pids:
+                try: subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=CNW, timeout=15)
+                except Exception: pass
+        else:
+            try: subprocess.run(["pkill", "-f", self.session_dir()], capture_output=True, timeout=10)
+            except Exception: pass
+        if pids: self.log(f"Closed {len(pids)} leftover process(es) from an earlier run.")
+
+    def clear_locks(self):
+        """Deletes Chromium's stale SingletonLock / SingletonSocket / SingletonCookie in .wa-session (our own folder only) so the bot's browser can open its profile."""
+        root, n = self.session_dir(), 0
+        if is_protected_path(root): return 0
+        try: dirs = [root] + [os.path.join(root, d) for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))]
+        except OSError: return 0
+        for d in dirs:
+            for name in CHROME_LOCKS:
+                f = os.path.join(d, name)
+                for attempt in range(3):                       # Windows may release the handle a moment after the process died
+                    try:
+                        if safe_remove_lock(f, root): n += 1
+                        break
+                    except OSError:
+                        time.sleep(0.4)
+        if n: self.log(f"Removed {n} stale browser lock file(s).")
+        return n
+
+    def running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def log(self, m):
+        with self.lock: self.lines.append(time.strftime("%H:%M:%S ") + str(m))
+
+    def send_cmd(self, name, obj):
+        """One command line to the bot (stdin):  cfg {json}  |  send {json}"""
+        p = self.proc
+        if not (p and p.poll() is None and p.stdin): return False
+        try:
+            p.stdin.write(name + " " + json.dumps(obj, ensure_ascii=True) + "\n"); p.stdin.flush(); return True
+        except Exception:
+            return False
+
+    def push_cfg(self):
+        ok = False
+        try:
+            if self.payload_fn: ok = self.send_cmd("cfg", self.payload_fn())
+            if self.tg_fn: self.send_cmd("tgcfg", self.tg_fn())
+        except Exception: pass
+        return ok
+
+    def start(self):
+        """Blocking (cleanup + launch): ALWAYS call from a worker thread - see start_async()."""
+        if self.running(): return True
+        pr = self.problem()
+        if pr:
+            self.state = pr; return False
+        if not self._start_lock.acquire(blocking=False): return True        # another thread is already starting it
+        try:
+            self.state = "starting"; self.want = True
+            self.kill_orphans(); self.clear_locks()                         # leftovers of a crashed/previous run would lock .wa-session
+            return self._launch()
+        finally:
+            self._start_lock.release()
+
+    def start_async(self):
+        threading.Thread(target=self.start, daemon=True).start()
+
+    def _launch(self):
+        env = dict(os.environ, SITE_URL=self.cfg["site"], AGENT_KEY=self.cfg["key"], WHATSAPP="on", DUPLEX_BW=self.cfg.get("duplex_bw", "single"), DUPLEX_COLOR=self.cfg.get("duplex_color", "single"), DUPLEX_A3=self.cfg.get("duplex_a3", "single"), PUPPETEER_SKIP_DOWNLOAD="true", PYTHONIOENCODING="utf-8", NODE_OPTIONS="--max-old-space-size=192")
+        try:
+            self.proc = subprocess.Popen([node_exe(), self.script(), "--wa-only"], cwd=app_dir(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, creationflags=CNW | (0x4000 if IS_WIN else 0), text=True, encoding="utf-8", errors="replace", bufsize=1)   # 0x4000 = BELOW_NORMAL priority: the bot (and its Chrome) never slows the PC or printing
+        except Exception as e:
+            self.state = "error"; self.log(f"Could not start WhatsApp bot: {e}"); return False
+        self.want = True; self.state = "starting"; self.qr = self.qr_img = ""
+        self.tg_state = "off"; self.tg_user = ""; self.tg_err = ""
+        self.t0 = time.time()
+        self.push_cfg()                                 # shop open/closed + messages are known to the bot from its first second
+        self.log("WhatsApp bot starting…")
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        return True
+
+    def _read(self, proc):
+        try:
+            for raw in proc.stdout:
+                line = raw.rstrip()
+                if line.startswith("@@WA "):
+                    try: self._event(json.loads(line[5:]))
+                    except Exception: pass
+                elif line.strip():
+                    self.log(re.sub(r"^\d{2}:\d{2}:\d{2}\s+", "", line)[:200])     # the bot's own clock prefix would double the one we add
+        except Exception:
+            pass
+        proc.wait()
+        if self.want and proc is self.proc:            # it stopped by itself -> bring it back (a few times)
+            self.state = "disconnected"
+            self.quick_crashes = self.quick_crashes + 1 if time.time() - self.t0 < 30 else 0
+            if self.quick_crashes >= 4:
+                self.state = "error"; self.log("WhatsApp bot keeps stopping – check the log above (Chrome/Edge installed? run INSTALL_WHATSAPP.bat).")
+                return
+            self.log("WhatsApp bot stopped – restarting in 8 s…")
+            time.sleep(8)
+            if self.want and proc is self.proc:
+                self.proc = None; self.start()
+
+    def _tg_event(self, t):
+        st = t.get("state")
+        if st == "ready": self.tg_state, self.tg_user, self.tg_err = "ready", t.get("user") or "", ""
+        elif st == "badtoken": self.tg_state, self.tg_err = "badtoken", "Wrong token"
+        elif st == "error": self.tg_state, self.tg_err = "error", t.get("msg") or ""
+        elif st == "off": self.tg_state, self.tg_user, self.tg_err = "off", "", ""
+        if t.get("owner") and self.on_tgowner:
+            try: self.on_tgowner(t["owner"], t.get("name") or "")
+            except Exception: pass
+
+    def _event(self, d):
+        if "tg" in d: return self._tg_event(d["tg"])
+        if "tgcmd" in d:                                  # the owner typed a command in Telegram
+            if self.on_tgcmd: threading.Thread(target=self.on_tgcmd, args=(d["tgcmd"],), daemon=True).start()
+            return
+        s = d.get("state")
+        if s == "qr":
+            self.qr, self.qr_img, self.state = d.get("qr", ""), d.get("qrImg", ""), "qr"
+        elif s in ("authenticated", "ready", "disconnected", "error", "starting"):
+            was = self.state
+            self.state = s; self.qr = self.qr_img = ""
+            if s == "ready":
+                self.number = d.get("number", ""); self.quick_crashes = 0
+                if was != "ready":                                    # the bot repeats "ready" every 30 s as a heartbeat - log / push only the real change
+                    self.log("WhatsApp connected +" + self.number); self.push_cfg()
+        elif s == "loggedout":
+            self.state = "stopped"; self.number = ""
+
+    def stop(self):
+        self.want = False
+        p = self.proc
+        if p and p.poll() is None:
+            try: p.stdin.write("quit\n"); p.stdin.flush()                 # polite: the bot closes its own browser
+            except Exception: pass
+            try: p.wait(2)
+            except Exception: pass
+        if p: kill_tree(p)                                                  # taskkill /F /T /PID: the whole tree, even if node already exited
+        self.proc = None
+        self.kill_orphans(); self.clear_locks()                             # nothing is left holding .wa-session
+        if self.state not in ("no_node", "no_modules", "no_script", "no_key"): self.state = "stopped"
+        self.qr = self.qr_img = ""
+
+    def reconnect(self):
+        self.stop(); time.sleep(1); return self.start()
+
+    def logout(self):
+        """Unlink the shop's WhatsApp (phone side too) and show a fresh QR."""
+        p = self.proc
+        if p and p.poll() is None:
+            try: p.stdin.write("logout\n"); p.stdin.flush()
+            except Exception: pass
+            try: p.wait(12)
+            except Exception: pass
+        self.stop()
+        sess = os.path.join(app_dir(), ".wa-session")
+        if os.path.basename(sess) == ".wa-session" and not is_protected_path(sess):      # only our own isolated profile, never a browser folder
+            shutil.rmtree(sess, ignore_errors=True)
+        self.number = ""; self.log("WhatsApp unlinked. Starting again for a new QR code…")
+        time.sleep(1); return self.start()
+
+    def install(self):
+        if self.installing: return False
+        npm = shutil.which("npm")
+        if not npm or not node_exe():
+            self.state = "no_node"; return False
+        self.installing = True; self.log("Installing WhatsApp parts (npm install) – this takes a few minutes…")
+
+        def go():
+            try:
+                pr = subprocess.Popen([npm, "install", "--no-audit", "--no-fund"], cwd=app_dir(), env=dict(os.environ, PUPPETEER_SKIP_DOWNLOAD="true"),
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=CNW, text=True, encoding="utf-8", errors="replace")
+                for line in pr.stdout:
+                    if line.strip(): self.log("npm: " + line.strip()[:160])
+                pr.wait()
+                self.log("Install finished." if pr.returncode == 0 else f"Install FAILED (code {pr.returncode}) – see lines above.")
+            except Exception as e:
+                self.log(f"Install failed: {e}")
+            self.installing = False
+            if self.problem() is None and self.cfg.get("wa_auto", True): self.start()
+        threading.Thread(target=go, daemon=True).start()
+        return True
+
+    def view(self):
+        with self.lock: lines = list(self.lines)[-250:]
+        return {"state": self.state, "qr": self.qr, "qr_img": self.qr_img, "number": self.number, "running": self.running(),
+                "problem": self.problem(), "installing": self.installing, "log": lines}
+
+
+# ------------------------------------------------------------------ mirror of the counter queue (Live Queue tab)
+class Mirror:
+    """Reads the same queue the counter shows (website + WhatsApp + cash) so this window can show / act on every job."""
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.orders = []; self.flags = {}; self.wa_site = {}; self.stats = {}
+        self.prices = {}; self._pr_ts = 0; self.on_prices = None      # shop prices: used for the WhatsApp price message
+        self.ok = False; self.err = ""; self.last_ok = None
+        self.stop = threading.Event(); self.wake = threading.Event(); self._st_ts = 0
+        self.idle = False                 # window hidden -> poll slowly, skip the revenue stats
+        self.on_cash = None               # callback(list_of_new_cash_orders) – used for the tray notification
+        self.on_approved = None           # callback() – a job became printable: wake the print agent at once
+        self.live = lambda: False         # set by main(): True while the live-wake watcher is working
+        self._cash_seen = None; self._appr_seen = None
+
+    def _watch(self):
+        cash = {o["id"]: o for o in self.orders if o.get("status") == "cash_wait"}
+        appr = {o["id"] for o in self.orders if o.get("status") == "approved"}
+        if self._cash_seen is not None:
+            new = [o for i, o in cash.items() if i not in self._cash_seen]
+            if new and self.on_cash:
+                try: self.on_cash(new)
+                except Exception: pass
+            if (appr - self._appr_seen) and self.on_approved:
+                try: self.on_approved()
+                except Exception: pass
+        self._cash_seen = set(cash); self._appr_seen = appr
+
+    def loop(self):
+        while not self.stop.is_set():
+            try:
+                if self.cfg.get("key"):
+                    d = api(self.cfg, "GET", "/api/admin/orders", timeout=20)
+                    self.orders, self.flags, self.wa_site = d.get("orders", []), d.get("flags", {}), d.get("wa", {})
+                    self._watch()
+                    if not self.idle and time.time() - self._st_ts > 15:
+                        self.stats = api(self.cfg, "GET", "/api/admin/stats", timeout=20); self._st_ts = time.time()
+                    if time.time() - self._pr_ts > 300:                  # every 5 min
+                        self._pr_ts = time.time()
+                        try:
+                            pr = api(self.cfg, "GET", "/api/admin/prices", timeout=20).get("prices") or {}
+                            if pr != self.prices:
+                                self.prices = pr
+                                if self.on_prices: self.on_prices()
+                        except Exception: pass
+                    self.ok = True; self.err = ""; self.last_ok = time.time()
+            except urllib.error.HTTPError as e:
+                self.ok = False; self.err = "Wrong agent key" if e.code in (401, 403) else f"Server error {e.code}"
+            except Exception as e:
+                self.ok = False; self.err = "No internet / website unreachable"
+            self.wake.wait(15 if self.live() else (12 if self.idle else 5)); self.wake.clear()
+
+
+class WebState:
+    """What the agent threads report; the web window polls it through Api.get_state()."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lines = deque(maxlen=300)
+        self.jobs = {}
+        self.conn = ""
+        self.on_printers = None
+
+    def log(self, m):
+        with self.lock: self.lines.append(time.strftime("%H:%M:%S ") + str(m))
+
+    def job(self, oid, summ, status):
+        with self.lock:
+            self.jobs[oid] = (summ, status)
+            while len(self.jobs) > 60: self.jobs.pop(next(iter(self.jobs)))
+
+    def job_remove(self, oid):
+        with self.lock:
+            if oid in self.jobs and "Waiting" in self.jobs[oid][1]: del self.jobs[oid]
+
+    def event(self, name, arg=None):
+        if name == "conn": self.conn = arg
+        elif name == "printers" and self.on_printers: self.on_printers()
+
+
+ORDER_ACTIONS = {"approve": "approve", "cash": "cash-approve", "reject": "reject", "reprint": "reprint"}
+PREFS = {"sound": bool, "theme": ("light", "dark"), "wa_auto": bool,
+         "paper_bw": ("A4", "A3", "A5", "letter", "legal"), "paper_color": ("A4", "A3", "A5", "letter", "legal"),
+         "paper_passport": ("4x6", "A4"), "paper_id": ("A4", "4x6"),
+         "bin_bw": str, "bin_color": str, "bin_passport": str, "bin_id": str,
+         "duplex_bw": ("single", "duplex"), "duplex_color": ("single", "duplex"), "duplex_a3": ("single", "duplex"),
+         "duplex_passport": ("single", "duplex"), "duplex_id": ("single", "duplex"),
+         "p2p_receiver": bool}
+
+
+# ------------------------------------------------------------------ Tools / Dependencies check (v2.1)
+# Real detection only: every item below is something the agent code actually
+# calls (see requirements.txt, package.json, BUILD_EXE.bat, local-print-server.js,
+# passport_sheet.py). Checking runs on a background thread and never touches
+# printing / P2P / WhatsApp. Install actions either open the official download
+# page, run an existing bundled install script, or run pip/npm with fixed
+# package names - always after an explicit in-app confirmation.
+TOOL_URLS = {
+    "node": "https://nodejs.org/en/download",
+    "sumatra": "https://www.sumatrapdfreader.org/download-free-pdf-viewer",
+    "qpdf": "https://github.com/qpdf/qpdf/releases",
+    "python": "https://www.python.org/downloads/",
+    "webview2": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+    "libreoffice": "https://www.libreoffice.org/download/download-libreoffice/",
+}
+WA_PACKAGES = ["@whiskeysockets/baileys", "@napi-rs/canvas", "pdf-lib", "pdf-to-printer", "qrcode", "qrcode-terminal"]
+
+
+def _tool(tid, name, purpose, level, ok, detail="", action="", action_label="", confirm=""):
+    return {"id": tid, "name": name, "purpose": purpose, "level": level,
+            "status": "installed" if ok else "missing", "detail": detail,
+            "action": "" if ok else action, "action_label": "" if ok else action_label,
+            "confirm": "" if ok else confirm}
+
+
+def _ver_line(cmd, timeout=15):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, creationflags=CNW)
+        out = (r.stdout or r.stderr or "").strip().splitlines()
+        return out[0].strip()[:80] if out else ""
+    except Exception:
+        return ""
+
+
+def _find_qpdf():
+    """Same places local-print-server.js looks: QPDF_PATH, bundled qpdf folder/file, Program Files, PATH."""
+    cands = []
+    p = read_config_env("QPDF_PATH") or os.environ.get("QPDF_PATH", "")
+    if p: cands.append(p)
+    qdir = os.path.join(app_dir(), "qpdf")
+    for root, dirs, files in os.walk(qdir):
+        if root[len(qdir):].count(os.sep) > 3: dirs[:] = []
+        for f in files:
+            if f.lower() in ("qpdf.exe", "qpdf"): cands.append(os.path.join(root, f))
+    cands += [os.path.join(app_dir(), "qpdf.exe"), r"C:\Program Files\qpdf\bin\qpdf.exe",
+              r"C:\Program Files (x86)\qpdf\bin\qpdf.exe", shutil.which("qpdf") or ""]
+    for c in cands:
+        if c and (os.path.exists(c) or os.sep not in c):
+            v = _ver_line([c, "--version"], timeout=8)
+            if v: return c, v
+    return "", ""
+
+
+def _webview2_version():
+    if not IS_WIN: return "not-needed"
+    try:
+        import winreg
+        for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+                          (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}")):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    pv = winreg.QueryValueEx(k, "pv")[0]
+                    if pv and pv != "0.0.0.0": return str(pv)
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return ""
+
+
+def _system_python_cmd():
+    """[cmd...] for a real Python (for rembg/pip), or None. The frozen .exe is not one."""
+    if not getattr(sys, "frozen", False):
+        return [sys.executable]
+    try:
+        import passport_sheet
+        py = passport_sheet._system_python()
+        return list(py) if isinstance(py, (list, tuple)) else ([py] if py else None)
+    except Exception:
+        return None
+
+
+def _py_pkg_versions(py, names):
+    """{package: version} from a Python's installed metadata (no heavy imports)."""
+    if not py: return {}
+    code = ("from importlib.metadata import version,PackageNotFoundError\n"
+            "for n in %r:\n"
+            "    try: print(n+'='+version(n))\n"
+            "    except PackageNotFoundError: pass\n" % (names,))
+    try:
+        r = subprocess.run(py + ["-c", code], capture_output=True, text=True, timeout=30, creationflags=CNW)
+        return dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    except Exception:
+        return {}
+
+
+def check_tools(printers=None):
+    """-> [tool dicts]. Pure detection; safe to run on a background thread."""
+    import importlib.util
+    items = []
+    frozen = bool(getattr(sys, "frozen", False))
+
+    # Agent window runtime (pywebview uses Edge WebView2 on Windows)
+    wv = _webview2_version()
+    items.append(_tool("webview2", "Microsoft Edge WebView2 Runtime",
+                       "Shows this Agent window on Windows.", "Required",
+                       bool(wv), ("Version " + wv) if wv and wv != "not-needed" else ("Not needed on this system" if wv else "Not found on this PC"),
+                       "open_url", "Download / Install",
+                       "This opens Microsoft's official WebView2 download page in your browser. Install the Evergreen Runtime there, then press Recheck here."))
+    # Agent app parts (bundled in the .exe; pip packages when running from Python)
+    parts = [n for n, m in (("pywebview", "webview"), ("Pillow", "PIL"), ("pystray", "pystray")) if importlib.util.find_spec(m)]
+    items.append(_tool("app_parts", "Agent app parts (pywebview, Pillow, pystray)",
+                       "The Agent window, images and tray icon.", "Required",
+                       len(parts) == 3,
+                       ("Bundled inside WindowsAgent.exe" if frozen else "Installed: " + ", ".join(parts)) if len(parts) == 3
+                       else "Missing: " + ", ".join(n for n in ("pywebview", "Pillow", "pystray") if n not in parts),
+                       "pip", "Install now",
+                       "This runs pip install for pywebview, Pillow and pystray in your Python. Internet is needed. Printing is not interrupted."))
+    # SumatraPDF - silent PDF/image printing
+    try:
+        sp = find_sumatra()
+    except Exception:
+        sp = ""
+    bundled = bool(sp) and os.path.dirname(os.path.abspath(sp)) in (os.path.abspath(app_dir()), os.path.abspath(getattr(sys, "_MEIPASS", app_dir())))
+    items.append(_tool("sumatra", "SumatraPDF",
+                       "Silent printing of PDFs and documents.", "Required",
+                       bool(sp), ("Bundled with the agent: " if bundled else "") + sp if sp else "SumatraPDF.exe not found",
+                       "open_url", "Download / Install",
+                       "This opens the official SumatraPDF download page. Download the portable version, rename it to SumatraPDF.exe, put it in the print-agent folder, then press Recheck here."))
+    # Printers
+    pr = printers if printers is not None else list_printers()
+    names = [p.get("name", "") for p in pr if p.get("name")]
+    items.append(_tool("printers", "Printer(s) on this PC",
+                       "At least one printer must be installed in Windows.", "Required",
+                       bool(names), (str(len(names)) + " found: " + ", ".join(names[:3]) + ("…" if len(names) > 3 else "")) if names else "No printer found in Windows",
+                       "printer_settings", "Open printer settings",
+                       "This opens Windows printer settings. Install your printer there (USB or Wi-Fi), then press Recheck here."))
+    # Node.js - WhatsApp/Telegram bot process
+    node = node_exe()
+    nv = _ver_line([node, "--version"]) if node else ""
+    items.append(_tool("node", "Node.js",
+                       "Runs the WhatsApp + Telegram bot (local-print-server.js).", "Required",
+                       bool(node), (nv + " · " + node) if node else "Node.js not found (version 18 or newer is needed)",
+                       "open_url", "Download / Install",
+                       "This opens the official Node.js download page. Install the LTS version, then press Recheck here."))
+    # WhatsApp parts (Baileys + the other npm packages in package.json)
+    missing_pkg, baileys_v = [], ""
+    for pkg in WA_PACKAGES:
+        pj = os.path.join(app_dir(), "node_modules", *pkg.split("/"), "package.json")
+        if not os.path.exists(pj):
+            missing_pkg.append(pkg)
+        elif pkg.endswith("baileys"):
+            try: baileys_v = json.load(open(pj, encoding="utf-8")).get("version", "")
+            except Exception: pass
+    items.append(_tool("wa_parts", "WhatsApp parts (Baileys + packages)",
+                       "WhatsApp login and bot, QR codes, PDF making for the bot.", "Required",
+                       not missing_pkg,
+                       ("Baileys " + baileys_v + " · all packages in node_modules") if not missing_pkg
+                       else "Missing in node_modules: " + ", ".join(missing_pkg),
+                       "npm", "Install now",
+                       "This runs npm install in the print-agent folder (the same as INSTALL_WHATSAPP.bat). It needs Node.js and internet, and takes a few minutes. Printing is not interrupted."))
+    # QPDF - password-protected PDFs (optional feature)
+    qp, qv = _find_qpdf()
+    qbundled = bool(qp) and os.path.abspath(qp).startswith(os.path.abspath(app_dir()))
+    items.append(_tool("qpdf", "QPDF",
+                       "Opens customers' password-protected PDFs (bot asks for the password).", "Optional",
+                       bool(qp), ((qv + " · ") if qv else "") + ("bundled in the agent folder" if qbundled else qp) if qp else "Not installed - password PDFs are refused",
+                       "qpdf", "Download / Install",
+                       "If INSTALL_QPDF.bat is in the print-agent folder it will open in a window - follow it there. Otherwise the official QPDF download page opens. Then press Recheck here."))
+    # System Python (needed for rembg when the agent runs as .exe, and to rebuild the .exe)
+    py = _system_python_cmd()
+    pyv = _ver_line(py + ["--version"]) if py else ""
+    items.append(_tool("python", "Python (system)",
+                       "Needed for passport background removal (rembg) and to rebuild the .exe.", "Optional",
+                       bool(py), (pyv + " · " + " ".join(py)) if py else "No system Python found",
+                       "open_url", "Download / Install",
+                       "This opens the official Python download page. Install Python 3.12 and tick \"Add python.exe to PATH\", then press Recheck here."))
+    # rembg + onnxruntime - passport background removal (the owner's "background" tool)
+    rv = {}
+    if importlib.util.find_spec("rembg") and importlib.util.find_spec("onnxruntime"):
+        rv = _py_pkg_versions([sys.executable], ["rembg", "onnxruntime"]) if not frozen else {"rembg": "installed", "onnxruntime": "installed"}
+    if not rv:
+        rv = _py_pkg_versions(py, ["rembg", "onnxruntime"])
+    rembg_ok = "rembg" in rv and "onnxruntime" in rv
+    items.append(_tool("rembg", "rembg + onnxruntime (background removal)",
+                       "Removes the background from passport photos on this PC.", "Optional",
+                       rembg_ok,
+                       ("rembg " + rv.get("rembg", "") + " · onnxruntime " + rv.get("onnxruntime", "")) if rembg_ok
+                       else "Not installed - passport photos keep their original background",
+                       "pip", "Install now",
+                       "This runs pip install rembg onnxruntime pillow in your Python (needs Python + internet, a few minutes; the ~170 MB model downloads on first use). Printing is not interrupted."))
+    # LibreOffice - Word/Excel/PowerPoint printing (fallback: the file's own app)
+    soffice = shutil.which("soffice") or next((p for p in (r"C:\Program Files\LibreOffice\program\soffice.exe",
+                                                           r"C:\Program Files (x86)\LibreOffice\program\soffice.exe") if os.path.exists(p)), "")
+    lv = _ver_line([soffice, "--version"], timeout=20) if soffice else ""
+    items.append(_tool("libreoffice", "LibreOffice",
+                       "Better printing of Word / Excel / PowerPoint files.", "Optional",
+                       bool(soffice), (lv + " · " if lv else "") + soffice if soffice else "Not installed - Office files print through their own app",
+                       "open_url", "Download / Install",
+                       "This opens the official LibreOffice download page. Install it there, then press Recheck here."))
+    # Optional Python extras used only when present
+    for tid, name, purpose, mod, pkg in (
+            ("pymupdf", "PyMuPDF", "PDF first-page thumbnails in the Live Queue.", "fitz", "PyMuPDF"),
+            ("opencv", "OpenCV", "More accurate face-centred passport crop.", "cv2", "opencv-python-headless")):
+        ok = bool(importlib.util.find_spec(mod)) or pkg in _py_pkg_versions(py, [pkg])
+        items.append(_tool(tid, name, purpose, "Optional", ok,
+                           "Installed" if ok else "Not installed - the agent works without it",
+                           "pip", "Install now",
+                           "This runs pip install " + pkg + " in your Python (internet needed). Note: the .exe only picks it up after the next BUILD_EXE.bat rebuild."))
+    return items
+
+
+class Api:
+    """Methods the page can call (window.pywebview.api.*). Attributes start with _ so pywebview does not expose them."""
+    def __init__(self, cfg, agent, st, wa, mirror):
+        self._cfg, self._agent, self._st, self._wa, self._mirror = cfg, agent, st, wa, mirror
+        self._on_quit = None
+        wa.payload_fn = self._wa_payload; mirror.on_prices = wa.push_cfg
+        self._sync_lock = threading.Lock(); self._syncing = False; self._sync_err = ""
+        self._tools = {"checking": False, "installing": "", "items": [], "msg": "", "error": ""}
+        self._tools_lock = threading.Lock()
+        threading.Thread(target=self._report_loop, daemon=True).start()          # nightly report to the owner's number
+        wa.tg_fn = self._tg_payload; wa.on_tgcmd = self._tg_command; wa.on_tgowner = self._tg_owner_linked
+        if not self._cfg.get("tg_pin"): self._cfg["tg_pin"] = self._new_pin(); save_cfg(self._cfg)
+        threading.Thread(target=self._tg_alert_loop, daemon=True).start()        # alerts to the owner's Telegram
+
+    def quit_app(self):
+        if self._on_quit: self._on_quit()
+        return True
+
+    def _on_printers(self):
+        a, c = self._agent, self._cfg
+        if not a.printers: return
+        names = {p["name"] for p in a.printers}
+        missing = [k for k in c["roles"] if not c["roles"].get(k) or c["roles"][k] not in names]
+        if not missing: return
+        def go():
+            sug = suggest_profiles(a.printers)
+            changed = False
+            for k in missing:
+                if sug.get(k) and c["roles"].get(k) != sug[k]:
+                    c["roles"][k] = sug[k]; c.setdefault("profiles_auto", {})[k] = True; changed = True
+            if changed:
+                save_cfg(c); self._st.log("Printer profiles auto-detected from Windows capabilities - check Printers & Rules, change any once if needed.")
+        threading.Thread(target=go, daemon=True).start()
+
+    def auto_detect(self):
+        """Re-run capability detection; fills empty/missing profiles only (owner choices stay)."""
+        a, c = self._agent, self._cfg
+        if not a.printers: a.printers = list_printers()
+        caps = printer_capabilities(force=True)
+        sug = suggest_profiles(a.printers, caps)
+        names = {p["name"] for p in a.printers}; filled = []
+        for k, v in sug.items():
+            if v and (not c["roles"].get(k) or c["roles"][k] not in names):
+                c["roles"][k] = v; c.setdefault("profiles_auto", {})[k] = True; filled.append(ROLE_TITLE[k])
+        save_cfg(c)
+        if not caps:
+            return {"msg": "Could not read printer capabilities from Windows - your saved choices are unchanged."}
+        return {"msg": ("Auto-detected: " + ", ".join(filled)) if filled else "Profiles already set - nothing changed. Your choices stay."}
+
+    def _thumb_for(self, o):
+        files = o.get("files") or []
+        if not files or o.get("status") in ("rejected",): return ""
+        oid, name = o["id"], files[0].get("name") or ""
+        with _THUMB_LOCK:
+            if oid in _THUMB_CACHE: return _THUMB_CACHE[oid]
+            if oid in _THUMB_BUSY: return ""
+            _THUMB_BUSY.add(oid)
+        def store(v):
+            with _THUMB_LOCK:
+                if len(_THUMB_CACHE) > 80: _THUMB_CACHE.clear()
+                _THUMB_CACHE[oid] = v; _THUMB_BUSY.discard(oid)
+        if o.get("p2p"):
+            paths = [p for p in P2P.paths(oid) if p]
+            v = make_thumb(paths[0], name) if paths else ""
+            store(v); return v
+        def fetch():
+            tmp = tempfile.mkdtemp(prefix="thumb_")
+            try:
+                dest = os.path.join(tmp, "f"); download(self._cfg, files[0]["id"], dest)
+                store(make_thumb(dest, name))
+            except Exception:
+                store("")
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)   # preview copy never lingers
+        threading.Thread(target=fetch, daemon=True).start()
+        return ""
+
+    def _queue(self):
+        with self._st.lock: local = dict(self._st.jobs)
+        out = []
+        for o in sorted(list(self._mirror.orders) + P2P.list_public(), key=queue_priority_key):   # P2P first, then website/WhatsApp/Telegram
+            files = o.get("files") or []
+            out.append({"id": o["id"], "source": o.get("source") or "web", "token": o.get("token") or "", "name": o.get("name") or "",
+                        "phone": o.get("wa_number") or o.get("phone") or "", "status": o.get("status") or "", "color": int(o.get("color") or 0),
+                        "copies": int(o.get("copies") or 1), "amount": o.get("amount") or 0, "paper": o.get("paper") or "A4",
+                        "pages": sum(int(f.get("pages") or 0) for f in files), "pay_status": o.get("pay_status") or "", "pay_method": o.get("pay_method") or "",
+                        "created_at": o.get("created_at") or 0, "note": o.get("note") or "", "has_files": bool(files), "p2p": bool(o.get("p2p")),
+                        "pay_ref": o.get("pay_ref") or "", "local": (local.get(o["id"]) or ("", ""))[1],
+                        "kind": order_kind(o), "file_count": len(files), "photos": passport_counts(o)[0] if order_kind(o) == "passport" else 0, "sheets": passport_counts(o)[1] if order_kind(o) == "passport" else 0,
+                        "file_name": (files[0].get("name") or "") if files else "", "thumb": self._thumb_for(o)})
+        return out
+
+    def get_state(self):
+        a, c, st, m = self._agent, self._cfg, self._st, self._mirror
+        ensure_counter_bridge(c, st.log)          # bridge down at start must not leave the Counter tab dead
+        with st.lock:
+            log = list(st.lines)[-100:]
+        return {"conn": st.conn, "sync_text": ago(a.last_ok), "syncing": self._syncing, "sync_err": self._sync_err, "shop": a.shop, "site": c["site"].replace("https://", "").replace("http://", "").rstrip("/"),
+                "site_full": c["site"], "key": c["key"], "startup": bool(c["startup"]), "open_counter": bool(c.get("open_counter")),
+                "has_key": bool(c["key"]), "paused": a.paused, "photo_fit": c.get("photo_fit") or PHOTO_FIT,
+                "counter_url": counter_url(c), "printers": a.printers, "roles": c["roles"], "profiles_auto": c.get("profiles_auto") or {}, "log": log,
+                "queue": self._queue(), "flags": m.flags, "stats": m.stats, "server_ok": m.ok, "server_err": m.err,
+                "wa": self._wa.view(), "wa_site": m.wa_site, "wa_cfg": self._wa_cfg_view(), "tg": self._tg_view(),
+                "p2p": {"enabled": P2P.enabled, "state": P2P.status_state(), "url": p2p_receiver_url() if P2P.enabled else ""},
+                "prefs": {k: c.get(k, DEFAULTS.get(k)) for k in PREFS}}
+
+    # ---- printers / rules (unchanged behaviour)
+    def set_role(self, role, name):
+        if role in self._cfg["roles"]:
+            self._cfg["roles"][role] = name or ""
+            self._cfg.setdefault("profiles_auto", {}).pop(role, None)   # owner's choice wins over auto-detect
+            save_cfg(self._cfg)
+        return True
+
+    def toggle_pause(self):
+        a = self._agent; a.paused = not a.paused
+        if a.paused: self._st.conn = "paused"
+        else: a.wake.set()
+        return a.paused
+
+    def set_photo_fit(self, v):
+        global PHOTO_FIT
+        if v in ("contain", "cover"):
+            PHOTO_FIT = v; self._cfg["photo_fit"] = v; save_cfg(self._cfg)
+        return True
+
+    def save_all(self):
+        save_cfg(self._cfg); self._st.log("Settings saved."); return True
+
+    def set_pref(self, key, value):
+        rule = PREFS.get(key)
+        if rule is None: return False
+        if rule is bool: value = bool(value)
+        elif rule is str: value = str(value or "").strip()[:3]
+        elif value not in rule: return False
+        self._cfg[key] = value; save_cfg(self._cfg)
+        PRINT_OPTS.update({k: self._cfg.get(k, "") for k in PRINT_KEYS})
+        if key == "p2p_receiver": P2P.enabled = bool(value); self._st.log("P2P receiver: " + ("ON (customer files go straight to this PC)" if value else "OFF"))
+        if key.startswith("duplex_"): self._st.log({"duplex_bw": "B&W printer", "duplex_color": "Color printer", "duplex_a3": "A3 printer", "duplex_passport": "Passport printer", "duplex_id": "ID Card printer"}.get(key, key) + " print side: " + ("DUPLEX (both sides)" if value == "duplex" else "single-sided"))
+        return True
+
+    def set_flag(self, name, value):
+        """Rules that live on the website (shared with counter.html): auto-print of paid orders, WhatsApp bot mode, keep files for reprint."""
+        if name not in ("autoprint", "wabot", "keepfiles"): return {"ok": False}
+        try:
+            d = api(self._cfg, "POST", "/api/admin/settings", {name: value})
+            self._mirror.flags = d.get("flags", self._mirror.flags)
+            self._st.log({"autoprint": "Auto-print of ONLINE-PAID orders: " + ("ON" if value else "OFF (they wait for your approval)"),
+                          "wabot": "WhatsApp bot: " + ("instant B&W (skips the B&W/Color question)" if value == "instant" else "asks B&W / Color first"),
+                          "keepfiles": "Keep files for reprint: " + ("ON (1 hour)" if value else "OFF")}[name])
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:80]}
+
+    def save_settings(self, d):
+        c = self._cfg
+        old = (c["site"], c["key"])
+        site = (d.get("site") or "").strip().rstrip("/")
+        if site and not site.lower().startswith("http"): site = "https://" + site
+        c["site"] = site or c["site"]; c["key"] = (d.get("key") or "").strip()
+        c["open_counter"] = bool(d.get("open_counter"))
+        c["wa_auto"] = bool(d.get("wa_auto", c.get("wa_auto", True)))
+        want = bool(d.get("startup"))
+        if want != c["startup"]:
+            c["startup"] = want
+            try: apply_startup(c, self._st.log)
+            except Exception as e: self._st.log(f"Start-with-Windows failed: {e}")
+        save_cfg(c); self._agent.shop = ""; self._agent.wake.set(); self._mirror.wake.set(); self._st.log("Connection saved.")
+        if (c["site"], c["key"]) != old and self._wa.running():
+            threading.Thread(target=self._wa.reconnect, daemon=True).start()
+        elif c["wa_auto"] and c["key"] and not self._wa.running() and self._wa.problem() is None:
+            threading.Thread(target=self._wa.start, daemon=True).start()
+        chk = check_admin(c)
+        if chk == "ok": self._st.log("Agent key is accepted by the website (counter + printing).")
+        elif chk == "wrong": self._st.log("Agent key was REJECTED by the website - it must equal AGENT_KEY in Cloudflare.")
+        return {"ok": True, "pin": chk}
+
+    def sync_now(self):
+        """Manual Sync (sidebar button): wake the jobs poll + counter mirror now.
+        Never interrupts printing/P2P - it only wakes the pollers. One at a time."""
+        if not self._sync_lock.acquire(blocking=False):
+            return {"ok": False, "syncing": True}
+        self._syncing = True; self._sync_err = ""
+        def go():
+            try:
+                before = max(self._agent.last_ok or 0, self._mirror.last_ok or 0)
+                self._mirror._st_ts = 0; self._mirror._pr_ts = 0   # stats + prices refresh too
+                self._agent.wake.set(); self._mirror.wake.set()
+                self._st.log("Syncing now (manual)...")
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    if max(self._agent.last_ok or 0, self._mirror.last_ok or 0) > before:
+                        self._st.log("Sync done."); return
+                    time.sleep(0.25)
+                self._sync_err = self._mirror.err or "No internet / website unreachable"
+                self._st.log("Sync failed: " + self._sync_err)
+            finally:
+                self._syncing = False; self._sync_lock.release()
+        threading.Thread(target=go, daemon=True).start()
+        return {"ok": True, "syncing": True}
+
+    def refresh_printers(self):
+        def go():
+            self._agent.printers = list_printers(); self._agent.pwake.set(); self._on_printers()
+        threading.Thread(target=go, daemon=True).start(); self._st.log("Printer list refreshed."); return True
+
+    def printer_prefs(self, role):
+        name = self._cfg["roles"].get(role, "")
+        if not name: return {"msg": "Choose a printer first."}
+        open_printer_prefs(name); return {"msg": "Opening printer preferences..."}
+
+    def make_queue(self, role=None):
+        c = self._cfg
+        src = c["roles"].get("color") or c["roles"].get("bw")
+        if not src or not IS_WIN: return {"msg": "Choose the A4 printer first (Windows only)."}
+        new = create_photo_queue(src)
+        self._st.log(f"Creating photo queue: {new}")
+        return {"msg": f"Click Yes in the Windows prompt. Then choose '{new}' for 4x6 Photos."}
+
+    def open_poster(self):
+        import webbrowser; webbrowser.open(self._cfg["site"].rstrip("/") + "/poster.html"); return True
+
+    def open_counter_browser(self):
+        import webbrowser; webbrowser.open(counter_url(self._cfg)); return True
+
+    # ---- Tools / Dependencies check (v2.1): background thread, never blocks printing/P2P/WhatsApp
+    def tools_state(self):
+        with self._tools_lock:
+            return json.loads(json.dumps(self._tools))
+
+    def tools_check(self):
+        with self._tools_lock:
+            if self._tools["checking"] or self._tools["installing"]:
+                return json.loads(json.dumps(self._tools))
+            self._tools["checking"] = True; self._tools["msg"] = ""; self._tools["error"] = ""
+        def go():
+            try:
+                items = check_tools(self._agent.printers or None)
+                with self._tools_lock: self._tools["items"] = items
+            except Exception as e:
+                with self._tools_lock: self._tools["error"] = "Check failed: " + str(e)[:120]
+            finally:
+                with self._tools_lock: self._tools["checking"] = False
+        threading.Thread(target=go, daemon=True).start()
+        return self.tools_state()
+
+    def tools_install(self, tid):
+        """Only called after the in-app confirmation. One install at a time."""
+        with self._tools_lock:
+            if self._tools["installing"] or self._tools["checking"]:
+                return json.loads(json.dumps(self._tools))
+            item = next((i for i in self._tools["items"] if i["id"] == tid), None)
+            if not item or not item.get("action"):
+                return json.loads(json.dumps(self._tools))
+            self._tools["installing"] = tid; self._tools["msg"] = "Working on " + item["name"] + "…"; self._tools["error"] = ""
+        threading.Thread(target=self._tools_install_work, args=(item,), daemon=True).start()
+        return self.tools_state()
+
+    def _tools_msg(self, msg, error=""):
+        with self._tools_lock:
+            self._tools["msg"] = msg; self._tools["error"] = error
+        self._st.log("Tools: " + (error or msg))
+
+    def _tools_install_work(self, item):
+        tid, action = item["id"], item["action"]
+        try:
+            if action == "open_url":
+                import webbrowser; webbrowser.open(TOOL_URLS[tid])
+                self._tools_msg("Official download page opened for " + item["name"] + ". Install it there, then press Recheck.")
+            elif action == "printer_settings":
+                if IS_WIN: os.startfile("ms-settings:printers")
+                self._tools_msg("Windows printer settings opened. Install the printer, then press Recheck.")
+            elif action == "qpdf":
+                bat = os.path.join(app_dir(), "INSTALL_QPDF.bat")
+                if IS_WIN and os.path.exists(bat):
+                    os.startfile(bat)
+                    self._tools_msg("INSTALL_QPDF.bat opened in a window. Finish it there, then press Recheck.")
+                else:
+                    import webbrowser; webbrowser.open(TOOL_URLS["qpdf"])
+                    self._tools_msg("Official QPDF download page opened. Install it, then press Recheck.")
+            elif action == "npm":
+                if not node_exe():
+                    self._tools_msg("", "Node.js is missing - install Node.js first (button above), then try again.")
+                elif not self._wa.install():
+                    self._tools_msg("", "Could not start npm install - is Node.js installed? See the WhatsApp tab log.")
+                else:
+                    self._tools_msg("Installing WhatsApp parts (npm install) - a few minutes…")
+                    deadline = time.time() + 900
+                    while self._wa.installing and time.time() < deadline: time.sleep(1)
+                    ok = os.path.isdir(os.path.join(app_dir(), "node_modules", "@whiskeysockets", "baileys"))
+                    self._tools_msg("WhatsApp parts installed." if ok else "", "" if ok else "Install did not finish - see the WhatsApp tab log, check internet, try again.")
+            elif action == "pip":
+                pkgs = {"app_parts": ["pywebview>=5,<6", "pystray>=0.19,<1", "pillow>=10,<12"],
+                        "rembg": ["rembg", "onnxruntime", "pillow"],
+                        "pymupdf": ["PyMuPDF>=1.24,<2"], "opencv": ["opencv-python-headless>=4.8"]}[tid]
+                py = _system_python_cmd()
+                if not py:
+                    import webbrowser; webbrowser.open(TOOL_URLS["python"])
+                    self._tools_msg("", "Python is missing, so this cannot install yet. The official Python download page is open - install Python 3.12 (tick \"Add python.exe to PATH\"), then Recheck and try again.")
+                else:
+                    self._tools_msg("Installing " + item["name"] + " (pip) - a few minutes…")
+                    pr = subprocess.Popen(py + ["-m", "pip", "install", "--upgrade"] + pkgs,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=CNW,
+                                          text=True, encoding="utf-8", errors="replace")
+                    last = ""
+                    for line in pr.stdout:
+                        if line.strip(): last = line.strip()[:140]
+                    pr.wait()
+                    if pr.returncode == 0:
+                        self._tools_msg(item["name"] + " installed.")
+                    else:
+                        self._tools_msg("", "Install failed: " + (last or ("pip exit code " + str(pr.returncode))))
+            else:
+                self._tools_msg("", "Unknown action for " + item["name"] + ".")
+        except Exception as e:
+            self._tools_msg("", "Could not install " + item["name"] + ": " + str(e)[:140])
+        finally:
+            with self._tools_lock:
+                self._tools["installing"] = ""
+            self.tools_check()          # recheck status afterwards
+
+    # ---- the Live Queue buttons
+    def order_action(self, oid, action):
+        ep = ORDER_ACTIONS.get(action)
+        if not ep or not re.fullmatch(r"[A-Z0-9]+", str(oid or "")): return {"ok": False, "error": "bad request"}
+        try:
+            api(self._cfg, "POST", f"/api/admin/{ep}/{oid}")
+            self._st.log({"approve": "Approved & sent to printer", "cash": "💵 Cash received – printing", "reject": "Cancelled", "reprint": "Reprint started"}[action] + f": {oid}")
+            self._mirror.wake.set(); self._agent.wake.set()
+            return {"ok": True}
+        except urllib.error.HTTPError as e:
+            try: msg = json.loads(e.read().decode() or "{}").get("error")
+            except Exception: msg = None
+            return {"ok": False, "error": msg or f"Website said {e.code}"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:80]}
+
+    def p2p_action(self, oid, action):
+        """Live Queue buttons for orders that arrived through P2P (handled entirely on this PC)."""
+        ep = {"approve": "approve", "cash": "cash-approve", "reject": "reject", "reprint": "reprint"}.get(action)
+        if not ep or not P2P_ID_RX.match(str(oid or "")): return {"ok": False, "error": "bad request"}
+        ok, msg = P2P.action(ep, oid)
+        if ok: self._st.log({"approve": "Approved & sent to printer", "cash": "💵 Cash received – printing", "reject": "Cancelled", "reprint": "Reprint started"}[action] + f": {oid} (P2P)")
+        return {"ok": True} if ok else {"ok": False, "error": msg}
+
+    def p2p_preview(self, oid):
+        o = P2P.get(oid); paths = [p for p in P2P.paths(oid) if p] if o else []
+        if not paths: return {"ok": False, "error": "The file is already deleted (privacy) – nothing to preview."}
+        try:
+            tmp = tempfile.mkdtemp(prefix="preview_"); dest = os.path.join(tmp, os.path.basename(paths[0]).split("_", 1)[-1] or "file")
+            shutil.copyfile(paths[0], dest)
+            tm = threading.Timer(600, shutil.rmtree, args=(tmp,), kwargs={"ignore_errors": True}); tm.daemon = True; tm.start()
+            if IS_WIN: os.startfile(dest)
+            elif shutil.which("xdg-open"): subprocess.Popen(["xdg-open", dest])
+            return {"ok": True}
+        except Exception as ex:
+            return {"ok": False, "error": str(ex)[:80]}
+
+    def preview(self, oid):
+        o = next((x for x in self._mirror.orders if x.get("id") == oid), None)
+        files = (o or {}).get("files") or []
+        if not files: return {"ok": False, "error": "The file is already deleted (privacy) – nothing to preview."}
+        try:
+            tmp = tempfile.mkdtemp(prefix="preview_")
+            safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in files[0]["name"]) or "file"
+            dest = os.path.join(tmp, safe); download(self._cfg, files[0]["id"], dest)
+            tm = threading.Timer(600, shutil.rmtree, args=(tmp,), kwargs={"ignore_errors": True}); tm.daemon = True; tm.start()      # customer file: not left on the PC
+            if IS_WIN: os.startfile(dest)
+            elif shutil.which("xdg-open"): subprocess.Popen(["xdg-open", dest])
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:80]}
+
+    # ---- WhatsApp bot
+    def wa_start(self):
+        self._cfg["wa_auto"] = True; save_cfg(self._cfg); threading.Thread(target=self._wa.start, daemon=True).start(); return True
+
+    def wa_stop(self):
+        self._cfg["wa_auto"] = False; save_cfg(self._cfg); threading.Thread(target=self._wa.stop, daemon=True).start(); return True
+
+    def wa_reconnect(self):
+        threading.Thread(target=self._wa.reconnect, daemon=True).start(); return True
+
+    def wa_logout(self):
+        threading.Thread(target=self._wa.logout, daemon=True).start(); return True
+
+    def wa_install(self):
+        return self._wa.install()
+
+    def wa_folder(self):
+        if IS_WIN: os.startfile(app_dir())
+        return True
+
+    # ---- shop switch / customer messages / daily report (WhatsApp tab)
+    def _wa_payload(self):
+        return wa_payload(self._cfg, self._mirror.prices, self._agent.shop)
+
+    def _wa_cfg_view(self):
+        c = self._cfg
+        return {"closed": bool(c.get("wa_closed")), "msg_closed": c.get("wa_msg_closed") or DEFAULT_CLOSED_MSG, "msg_welcome": c.get("wa_msg_welcome") or "",
+                "msg_price": c.get("wa_msg_price") or DEFAULT_PRICE_MSG, "msg_ready": c.get("wa_msg_ready") or "",
+                "report_on": bool(c.get("wa_report_on")), "report_time": c.get("wa_report_time") or "21:30", "report_to": c.get("wa_report_to") or "",
+                "report_last": c.get("wa_report_last") or "", "default_closed": DEFAULT_CLOSED_MSG, "default_price": DEFAULT_PRICE_MSG}
+
+    def wa_set_closed(self, v):
+        c = self._cfg; c["wa_closed"] = bool(v); save_cfg(c); self._wa.push_cfg()
+        self._wa.log("🌙 Shop CLOSED - customers now get the 'closed' message" if v else "🏪 Shop OPEN - the bot answers normally")
+        return True
+
+    def wa_save_msgs(self, d):
+        c = self._cfg
+        for k, key in (("closed", "wa_msg_closed"), ("welcome", "wa_msg_welcome"), ("price", "wa_msg_price"), ("ready", "wa_msg_ready")):
+            c[key] = str((d or {}).get(k) or "").strip()[:900]
+        save_cfg(c); self._wa.push_cfg(); self._wa.log("✅ Customer messages saved")
+        return {"ok": True}
+
+    def wa_save_report(self, d):
+        c, d = self._cfg, d or {}
+        t = str(d.get("time") or "21:30").strip()
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t): return {"ok": False, "msg": "Time must look like 21:30"}
+        to = re.sub(r"\D", "", str(d.get("to") or ""))
+        if len(to) == 10: to = "91" + to                          # a plain Indian mobile number
+        if to and not 8 <= len(to) <= 15: return {"ok": False, "msg": "Enter the number with country code, e.g. 919876543210"}
+        c["wa_report_on"] = bool(d.get("on")); c["wa_report_time"] = t; c["wa_report_to"] = to; save_cfg(c)
+        self._wa.log("✅ Daily report: " + (f"ON at {t}" if c["wa_report_on"] else "OFF"))
+        return {"ok": True, "msg": "Report settings saved"}
+
+    def wa_report_now(self):
+        ok, msg = self._send_report(); return {"ok": ok, "msg": msg}
+
+    def wa_log_clear(self):
+        with self._wa.lock: self._wa.lines.clear()
+        return True
+
+    def _build_report(self):
+        c = self._cfg
+        s = api(c, "GET", "/api/admin/stats", timeout=20)                       # today's ledger: UPI, cash, pages, orders
+        upi, cash = s.get("upi") or {}, s.get("cash") or {}
+        IST, DAY = 19800000, 86400000
+        start = (int(time.time() * 1000) + IST) // DAY * DAY - IST             # today 00:00 India time
+        orders = list(self._mirror.orders)
+        wa_n = sum(1 for o in orders if o.get("source") == "whatsapp" and int(o.get("created_at") or 0) >= start)
+        tg_n = sum(1 for o in orders if o.get("source") == "telegram" and int(o.get("created_at") or 0) >= start)
+        pend = [o for o in orders if o.get("status") == "cash_wait"]
+        total = float(upi.get("amount") or 0) + float(cash.get("amount") or 0)
+        lines = [f"📊 *Today's report* · {time.strftime('%d-%m-%Y')}", f"🏪 {self._agent.shop or 'Digital Seva Kendra'}", "",
+                 f"🧾 Total orders: *{int(s.get('orders') or 0)}*", f"💬 WhatsApp orders: *{wa_n}*", f"✈️ Telegram orders: *{tg_n}*", f"📄 Total pages printed: *{int(s.get('pages') or 0)}*", "",
+                 f"📲 UPI: *{_money(upi.get('amount') or 0)}* ({int(upi.get('orders') or 0)} orders)",
+                 f"💵 Cash: *{_money(cash.get('amount') or 0)}* ({int(cash.get('orders') or 0)} orders)",
+                 "━━━━━━━━━━", f"💰 *Total income: {_money(total)}*"]
+        if pend: lines += ["", f"⏳ Cash still pending: *{len(pend)}* orders ({_money(sum(float(o.get('amount') or 0) for o in pend))})"]
+        return "\n".join(lines)
+
+    def _send_report(self):
+        c = self._cfg
+        to = re.sub(r"\D", "", c.get("wa_report_to") or "") or re.sub(r"\D", "", self._wa.number or "")
+        wa_ok = bool(to) and self._wa.state == "ready"
+        tg_ok = self._tg_ready()
+        if not wa_ok and not tg_ok:
+            if not to and not c.get("tg_owner"): return False, "Enter the number that should receive the report."
+            return False, "No bot is connected right now (WhatsApp or Telegram)."
+        try: text = self._build_report()
+        except Exception as e: return False, "Could not read today's numbers (" + str(e)[:60] + ")"
+        sent = []
+        if wa_ok and self._wa.send_cmd("send", {"to": to, "text": text}): sent.append("WhatsApp +" + to[-4:].rjust(len(to), "•"))
+        if tg_ok and self._wa.send_cmd("tgsend", {"chat": "owner", "text": text}): sent.append("Telegram")
+        if not sent: return False, "The bot is not running."
+        self._wa.log("📊 Daily report sent to " + " & ".join(sent))
+        return True, "✔ Report sent to " + " & ".join(sent)
+
+    def _report_loop(self):
+        # Once a day, at the chosen time (or at the first moment after it when the PC / bot was off): the day's numbers go to the owner (WhatsApp and/or Telegram).
+        while True:
+            time.sleep(30)
+            try:
+                c = self._cfg
+                if not c.get("wa_report_on"): continue
+                now = time.localtime(); today = time.strftime("%Y-%m-%d", now)
+                if c.get("wa_report_last") == today: continue
+                hh, mm = (int(x) for x in (c.get("wa_report_time") or "21:30").split(":"))
+                if (now.tm_hour, now.tm_min) < (hh, mm) or not (self._wa.state == "ready" or self._tg_ready()): continue
+                ok, _ = self._send_report()
+                if ok: c["wa_report_last"] = today; save_cfg(c)
+            except Exception:
+                pass
+
+    # ---- Telegram: settings, owner commands, alerts
+    def _new_pin(self):
+        return "%08d" % (int.from_bytes(os.urandom(4), "big") % 10**8)
+
+    def _tg_payload(self):
+        c = self._cfg; tok = (c.get("tg_token") or "").strip()
+        return {"enabled": bool(c.get("tg_on") and tok), "token": tok, "owner": c.get("tg_owner") or 0, "pin": c.get("tg_pin") or ""}
+
+    def _tg_view(self):
+        c, w = self._cfg, self._wa
+        run = bool(w.proc and w.proc.poll() is None); owner = str(c.get("tg_owner") or "")
+        return {"on": bool(c.get("tg_on")), "token_set": bool(c.get("tg_token")), "run": run, "state": w.tg_state if run else "off", "user": w.tg_user if run else "",
+                "err": w.tg_err, "owner_set": bool(owner), "owner_tail": owner[-4:], "pin": c.get("tg_pin") or "", "alerts": bool(c.get("tg_alerts", True))}
+
+    def _tg_ready(self):
+        w = self._wa
+        return bool(w.proc and w.proc.poll() is None and w.tg_state == "ready" and self._cfg.get("tg_owner"))
+
+    def tg_save(self, d):
+        c, d = self._cfg, d or {}
+        tok = str(d.get("token") or "").strip()
+        if tok:
+            if not re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,60}", tok): return {"ok": False, "msg": "That token does not look right - copy the whole token from @BotFather"}
+            c["tg_token"] = tok
+        on = bool(d.get("on"))
+        if on and not c.get("tg_token"): return {"ok": False, "msg": "Paste the bot token first"}
+        c["tg_on"] = on
+        if "alerts" in d: c["tg_alerts"] = bool(d["alerts"])
+        if not c.get("tg_pin"): c["tg_pin"] = self._new_pin()
+        save_cfg(c); self._wa.push_cfg()
+        msg = "✔ Telegram bot is connecting…" if on else "Telegram bot turned off"
+        if on and not (self._wa.proc and self._wa.proc.poll() is None): msg += " (start the bot process from the WhatsApp tab first)"
+        return {"ok": True, "msg": msg}
+
+    def tg_set_alerts(self, v):
+        c = self._cfg; c["tg_alerts"] = bool(v); save_cfg(c); return True
+
+    def tg_new_pin(self):
+        c = self._cfg; c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg(); return True
+
+    def tg_unlink(self):
+        c = self._cfg; c["tg_owner"] = ""; c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg(); self._wa.log("👑 Telegram owner unlinked"); return True
+
+    def tg_test(self):
+        if not self._tg_ready(): return {"ok": False, "msg": "Telegram is not online, or no owner is linked yet"}
+        ok = self._wa.send_cmd("tgsend", {"chat": "owner", "text": "✅ *Test message* — the Telegram bot is working."})
+        return {"ok": ok, "msg": "📨 Test message sent" if ok else "The bot is not running"}
+
+    def _tg_owner_linked(self, uid, name):                 # the owner sent the right PIN to the bot
+        c = self._cfg; c["tg_owner"] = str(uid); c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg()
+
+    def _tg_command(self, d):
+        cmd, arg, chat = d.get("cmd") or "", (d.get("arg") or "").strip(), d.get("chat")
+        try:
+            if cmd in ("start", "help"): txt = TG_HELP
+            elif cmd == "status": txt = self._tg_status()
+            elif cmd == "cash": txt = self._tg_cash()
+            elif cmd == "cashok": txt = self._tg_cashok(arg)
+            elif cmd == "open": self.wa_set_closed(False); txt = "🏪 *Shop open* — the bot is taking orders normally."
+            elif cmd == "close": self.wa_set_closed(True); txt = "🌙 *Shop closed* — customers will get the closed message. Send /open to reopen."
+            elif cmd == "report": txt = self._build_report()
+            else: return
+        except Exception as e:
+            txt = "⚠️ " + str(e)[:150]
+        self._wa.send_cmd("tgsend", {"chat": chat, "text": txt})
+
+    def _tg_status(self):
+        m = self._mirror; s = m.stats or {}; upi, cash = s.get("upi") or {}, s.get("cash") or {}
+        pend = [o for o in m.orders if o.get("status") == "cash_wait"]
+        busy = [o for o in m.orders if o.get("status") in ("approved", "printing")]
+        total = float(upi.get("amount") or 0) + float(cash.get("amount") or 0)
+        wa = "Connected ✅" if self._wa.state == "ready" else "Disconnected ⚠️"
+        return "\n".join(["📊 *Current status*", "🏪 Shop: " + ("*Closed* 🌙" if self._cfg.get("wa_closed") else "*Open*"), "💬 WhatsApp: " + wa,
+                          f"🖨 In print queue: *{len(busy)}*", f"💵 Cash pending: *{len(pend)}* ({_money(sum(float(o.get('amount') or 0) for o in pend))})", "",
+                          f"📲 Today UPI: *{_money(upi.get('amount') or 0)}*", f"💵 Today cash: *{_money(cash.get('amount') or 0)}*", f"💰 Total: *{_money(total)}*"])
+
+    def _tg_cash(self):
+        pend = [o for o in self._mirror.orders if o.get("status") == "cash_wait"]
+        if not pend: return "✅ No cash pending."
+        now = int(time.time() * 1000); rows = ["💵 *Cash pending: %d*" % len(pend)]
+        for o in pend[:12]:
+            mins = max(0, (now - int(o.get("created_at") or now)) // 60000)
+            rows.append(f"#{o.get('token') or o.get('id')} · {_money(o.get('amount') or 0)} · {mins} minutes ago")
+        return "\n".join(rows + ["", "When paid: /cashok TOKEN"])
+
+    def _tg_cashok(self, arg):
+        key = re.sub(r"[^A-Za-z0-9]", "", arg or "").upper()
+        if not key: return "Usage: /cashok TOKEN  (e.g. /cashok AB12) — send /cash to see tokens."
+        o = next((x for x in self._mirror.orders if x.get("status") == "cash_wait" and key in (str(x.get("token") or "").upper(), str(x.get("id") or "").upper())), None)
+        if not o: return f"⚠️ No cash-pending order found for #{key}. Send /cash to check."
+        r = self.order_action(o["id"], "cash")
+        return f"✅ #{o.get('token') or o['id']} — cash received, printing started." if r.get("ok") else "⚠️ Failed: " + str(r.get("error") or "")
+
+    def _tg_alert_text(self, kind, o):
+        tok = o.get("token") or o.get("id"); amt = _money(o.get("amount") or 0)
+        src = "Telegram" if str(o.get("wa_chat") or "").startswith("tg:") else ("WhatsApp" if o.get("source") == "whatsapp" else "Website")
+        nm = re.sub(r"[*_`]", "", str(o.get("name") or "")).strip(); who = src + (" · " + nm if nm else "")
+        if kind == "cash": return f"💵 *Cash pending* · #{tok}\n{who}\nAmount: *{amt}*\n\nWhen paid: /cashok {tok}"
+        if kind == "paid": return f"✅ *Payment received* · #{tok}\n{who}\n*{amt}* (UPI)"
+        if kind == "error": return f"⚠️ *Print problem* · #{tok}\n{who}\nCheck the Live Queue in the app."
+        return f"🆕 *New web order* · #{tok}\n{who}\n*{amt}* — waiting for approval"
+
+    def _tg_alert_loop(self):
+        # New things in the shop queue -> a Telegram message to the owner. The first look after start-up only memorises what already exists (no flood).
+        primed, done = False, set()
+        while True:
+            time.sleep(4)
+            try:
+                m = self._mirror
+                if not m.ok: continue
+                ev = []
+                for o in list(m.orders):
+                    st, oid = o.get("status") or "", o.get("id")
+                    if not oid: continue
+                    if st == "cash_wait": ev.append((oid, "cash", o))
+                    elif st in ("approved", "printing", "printed") and o.get("pay_status") == "paid": ev.append((oid, "paid", o))
+                    elif st == "error": ev.append((oid, "error", o))
+                    elif st == "pending" and (o.get("source") or "web") == "web": ev.append((oid, "new", o))
+                if not primed:
+                    done.update((i, k) for i, k, _ in ev); primed = True; continue
+                for oid, kind, o in ev:
+                    if (oid, kind) in done: continue
+                    done.add((oid, kind))
+                    if self._cfg.get("tg_alerts", True) and self._tg_ready():
+                        self._wa.send_cmd("tgsend", {"chat": "owner", "text": self._tg_alert_text(kind, o)})
+                if len(done) > 5000: done = set(list(done)[-2000:])
+            except Exception:
+                pass
+
+    def open_url(self, url):
+        import webbrowser
+        if str(url).startswith("https://nodejs.org/"): webbrowser.open(url)
+        return True
+
+
+UI_HTML = r'''<!doctype html>
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Windows Agent</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+/* ============================================================
+   therajesh.shop Windows Agent v1.3 — fresh dashboard design
+   Cream canvas · ink sidebar · one orange accent · flat cards
+   ============================================================ */
+:root{
+  --orange:#EA580C; --orange-d:#C2410C; --orange-soft:#FFF1E7;
+  --ink:#171410; --ink2:#3E382F; --mute:#71685C; --faint:#9A9184;
+  --bg:#F6F3ED; --card:#FFFFFF; --card2:#FBF9F5; --line:#E8E1D5; --line2:#EFE9DE;
+  --side:#161310; --side2:#211C16; --side-line:#322B21; --side-mute:#A79C8C;
+  --green:#15803D; --green-soft:#E7F6EC; --amber:#B45309; --amber-soft:#FEF3D9;
+  --red:#C81E1E; --red-soft:#FDECEC; --teal:#0F766E; --teal-soft:#E6F4F1;
+  --shadow:0 1px 2px rgba(23,20,16,.05),0 10px 28px -18px rgba(23,20,16,.28);
+  --shadow-lg:0 2px 4px rgba(23,20,16,.06),0 24px 48px -24px rgba(23,20,16,.35);
+  --r:18px;
+}
+[data-theme=dark]{
+  --orange:#F97316; --orange-d:#FB923C; --orange-soft:#33200F;
+  --ink:#F7F2EA; --ink2:#E4DCCF; --mute:#B4AA9B; --faint:#8B8172;
+  --bg:#14110E; --card:#1E1A16; --card2:#24201B; --line:#342E26; --line2:#2B261F;
+  --side:#0E0C0A; --side2:#1A1712; --side-line:#2B261F; --side-mute:#9C9282;
+  --green:#4ADE80; --green-soft:#12291A; --amber:#FBBF24; --amber-soft:#2E230C;
+  --red:#F87171; --red-soft:#331414; --teal:#2DD4BF; --teal-soft:#0C2A27;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 30px -18px rgba(0,0,0,.7);
+  --shadow-lg:0 2px 4px rgba(0,0,0,.5),0 26px 52px -24px rgba(0,0,0,.85);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  font-family:"Figtree","Segoe UI Variable Text","Segoe UI","Noto Sans Bengali",system-ui,sans-serif;
+  background:var(--bg);color:var(--ink);font-size:14.5px;line-height:1.45;
+  -webkit-font-smoothing:antialiased;overflow:hidden;
+}
+button{font-family:inherit;cursor:pointer}
+.hidden{display:none!important}
+::selection{background:#FED7AA}
+.page::-webkit-scrollbar,#waLog::-webkit-scrollbar,#log::-webkit-scrollbar{width:10px;height:10px}
+.page::-webkit-scrollbar-thumb,#waLog::-webkit-scrollbar-thumb,#log::-webkit-scrollbar-thumb{background:var(--line);border-radius:6px;border:2px solid var(--bg)}
+.page::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- shell: ink sidebar + cream content ---------- */
+.shell{display:flex;height:100vh}
+.side{
+  width:264px;flex:none;background:var(--side);color:#F7F2EA;
+  display:flex;flex-direction:column;padding:22px 16px 16px;gap:6px;
+}
+.brand{display:flex;align-items:center;gap:13px;padding:2px 8px 16px;border-bottom:1px solid var(--side-line);margin-bottom:12px}
+.logo{width:52px;height:52px;flex:none;border-radius:15px;overflow:hidden;box-shadow:0 8px 20px -8px rgba(234,88,12,.65)}
+.logo svg{width:52px;height:52px;display:block}
+.brand h1{margin:0;font-size:17.5px;white-space:nowrap;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:#FFF9F1}
+.brand h1 .ver{display:inline-block;vertical-align:2px;margin-left:6px;font-size:10.5px;font-weight:800;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:var(--side2);color:var(--side-mute);border:1px solid var(--side-line)}
+.brand>div{min-width:0}.brand small{display:block;margin-top:3px;font-size:11.5px;line-height:1.45;color:var(--side-mute)}
+.brand small b{color:#FB923C;font-weight:700}
+.navlabel{font-size:10.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);padding:4px 12px 8px}
+.tabs{display:flex;flex-direction:column;gap:4px}
+.tab{
+  white-space:nowrap;display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  padding:12px 13px;border:0;border-radius:13px;background:transparent;
+  color:#D8D0C2;font-size:14.5px;font-weight:600;position:relative;
+  transition:background .15s,color .15s;
+}
+.tab .vi{width:20px;height:20px;flex:none;opacity:.85}
+.tab small{margin-left:auto;font-size:11.5px;color:var(--side-mute);font-weight:600}
+.tab:hover{background:var(--side2);color:#FFF9F1}
+.tab.on{background:var(--orange);color:#fff;box-shadow:0 10px 22px -12px rgba(234,88,12,.9)}
+.tab.on small{color:rgba(255,255,255,.82)}
+.tab .bd{min-width:22px;height:22px;border-radius:999px;background:#F59E0B;color:#1A1206;font-size:12px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;padding:0 7px;margin-left:auto}
+.tab .dot{width:9px;height:9px;border-radius:50%;background:#6B6255;margin-left:auto;flex:none}
+.tab .dot.ok{background:#22C55E;box-shadow:0 0 0 4px rgba(34,197,94,.18)}
+.tab .dot.warn{background:#F59E0B;box-shadow:0 0 0 4px rgba(245,158,11,.18)}
+.tab .dot.bad{background:#EF4444;box-shadow:0 0 0 4px rgba(239,68,68,.16)}
+.side .sp{flex:1}
+.sidecard{background:var(--side2);border:1px solid var(--side-line);border-radius:16px;padding:14px 15px}
+.chip b{display:block;font-size:14.5px;font-weight:800;color:#FFF9F1}
+.chip span{display:block;font-size:12px;color:var(--side-mute);margin-top:2px}
+.chip.ok b{color:#4ADE80}.chip.bad b{color:#F87171}.chip.warn b{color:#FBBF24}
+.kv{display:flex;justify-content:space-between;align-items:baseline;margin-top:11px;padding-top:11px;border-top:1px solid var(--side-line)}
+.kv small{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.kv b{font-size:13px;color:#EDE6DA;font-variant-numeric:tabular-nums}
+.siderow{display:flex;gap:8px;margin-top:12px}
+.ib{
+  flex:1;height:42px;border:1px solid var(--side-line);border-radius:12px;
+  background:var(--side2);color:#EDE6DA;font-size:16px;display:flex;align-items:center;justify-content:center;gap:7px;
+  transition:background .15s,border-color .15s;
+}
+.ib:hover{background:#2B251D;border-color:#453B2D}
+.ib .vi{width:19px;height:19px}
+#bSettings{flex:1.7;font-size:13.5px;font-weight:700}
+
+.content{flex:1;min-width:0;display:flex;flex-direction:column}
+main{flex:1;min-height:0;display:flex;flex-direction:column}
+.page{flex:1;overflow:auto;padding:22px 26px 24px}
+.pagehead{margin:0 0 20px}
+.pagehead h2{margin:0;font-size:27px;font-weight:850;letter-spacing:-.025em}
+.pagehead p{margin:5px 0 0;color:var(--mute);font-size:14px}
+.pagehead p b{color:var(--orange-d)}
+footer{
+  flex:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:11px 30px;border-top:1px solid var(--line);background:var(--card2);
+  color:var(--mute);font-size:12.5px;
+}
+footer b{color:var(--ink2);letter-spacing:.05em;font-size:11.5px}
+footer .r{margin-left:auto;font-weight:700;color:var(--orange-d)}
+footer .vi{color:var(--orange)}
+
+/* ---------- shared cards & controls ---------- */
+.glass,.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.card{padding:20px}
+.ch{display:flex;gap:15px;align-items:flex-start;margin-bottom:18px}
+.ch .ci{
+  width:48px;height:48px;flex:none;border-radius:15px;display:grid;place-items:center;
+  background:var(--orange-soft);color:var(--orange-d);font-size:22px;
+}
+.ch .ci .vi{width:24px;height:24px}
+.ch h2{margin:1px 0 0;font-size:18px;font-weight:800;letter-spacing:-.015em}
+.ch p{margin:3px 0 0;color:var(--mute);font-size:13px;line-height:1.5}
+.ch p code{background:var(--card2);border:1px solid var(--line2);padding:0 6px;border-radius:6px;font-size:12px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;
+  padding:11px 18px;border:1px solid var(--line);border-radius:13px;
+  background:var(--card);color:var(--ink);font-size:13.5px;font-weight:700;
+  transition:background .15s,border-color .15s,transform .1s;
+}
+.btn:hover{border-color:#D8CDB8;background:var(--card2)}
+[data-theme=dark] .btn:hover{border-color:#4A4234}
+.btn:active{transform:scale(.98)}
+.btn:disabled{opacity:.55;cursor:wait}
+.btn.pri{background:var(--orange);border-color:var(--orange);color:#fff;box-shadow:0 10px 22px -12px rgba(234,88,12,.85)}
+.btn.pri:hover{background:var(--orange-d);border-color:var(--orange-d)}
+.btn.go{background:var(--green);border-color:var(--green);color:#fff;box-shadow:0 10px 22px -12px rgba(21,128,61,.8)}
+[data-theme=dark] .btn.go{color:#0B1F12}
+.btn.warn{background:var(--amber);border-color:var(--amber);color:#fff}
+[data-theme=dark] .btn.warn{color:#241A04}
+.btn.red{background:var(--red-soft);border-color:transparent;color:var(--red)}
+.btn.red:hover{background:var(--red);color:#fff}
+.btn.sm{padding:8px 13px;font-size:12.5px;border-radius:11px}
+.btn .vi{width:17px;height:17px}
+input[type=text],input[type=password],input[type=time],select,textarea{
+  width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:13px;
+  background:var(--card);color:var(--ink);font-family:inherit;font-size:14px;outline:none;
+  transition:border-color .15s,box-shadow .15s;
+}
+input:focus,select:focus,textarea:focus{border-color:var(--orange);box-shadow:0 0 0 4px rgba(234,88,12,.14)}
+textarea{resize:vertical;line-height:1.55;min-height:64px}
+.ml{display:block;font-weight:700;font-size:13.5px;margin:0 0 7px}
+.ml small{display:block;color:var(--mute);font-weight:500;font-size:12px;margin-top:2px;line-height:1.45}
+.fld{margin-bottom:16px}
+.hint{color:var(--mute);font-size:12.5px;line-height:1.6;margin:8px 0 0}
+.hint code{background:var(--card2);border:1px solid var(--line2);padding:0 6px;border-radius:6px}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.btnrow,.btnbar{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.lbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
+.sw{
+  width:56px;height:32px;flex:none;border-radius:999px;background:#D9D0BF;position:relative;cursor:pointer;
+  transition:background .2s;
+}
+[data-theme=dark] .sw{background:#453D30}
+.sw:after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:left .2s}
+.sw.on{background:var(--green)}
+.sw.on:after{left:28px}
+.seg{display:inline-flex;gap:4px;padding:4px;background:var(--card2);border:1px solid var(--line);border-radius:14px}
+.seg button{border:0;background:transparent;color:var(--mute);font-weight:700;font-size:13px;padding:9px 16px;border-radius:10px}
+.seg button.on{background:var(--ink);color:var(--bg);box-shadow:var(--shadow)}
+[data-theme=dark] .seg button.on{background:var(--orange);color:#fff}
+.stat{
+  display:flex;align-items:center;gap:14px;padding:16px 18px;border-radius:16px;
+  background:var(--card2);border:1px solid var(--line2);margin:0 0 14px;
+}
+.stat b{font-size:15.5px}
+.led{width:14px;height:14px;flex:none;border-radius:50%;background:#B8AE9C}
+.led.ok{background:#22C55E;box-shadow:0 0 0 5px rgba(34,197,94,.16)}
+.led.warn{background:#F59E0B;box-shadow:0 0 0 5px rgba(245,158,11,.16)}
+.led.bad{background:#EF4444;box-shadow:0 0 0 5px rgba(239,68,68,.14)}
+
+/* ---------- live queue ---------- */
+.statusstrip{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}
+.statusstrip .b{
+  display:flex;align-items:center;gap:10px;padding:15px 18px;border-radius:16px;
+  background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);
+  font-size:14px;font-weight:750;line-height:1.35;
+}
+.statusstrip .b:before{content:"";width:11px;height:11px;flex:none;border-radius:50%;background:#B8AE9C}
+.statusstrip .b.ok:before{background:#22C55E;box-shadow:0 0 0 5px rgba(34,197,94,.16)}
+.statusstrip .b.warn:before{background:#F59E0B;box-shadow:0 0 0 5px rgba(245,158,11,.16)}
+.statusstrip .b.bad:before{background:#EF4444;box-shadow:0 0 0 5px rgba(239,68,68,.14)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.kpi{padding:20px 22px;position:relative}
+.kpi small{display:block;color:var(--mute);font-weight:750;font-size:11px;letter-spacing:.06em;padding-right:52px;line-height:1.5;min-height:33px;text-transform:uppercase}
+.kpi b{display:block;font-size:34px;font-weight:850;letter-spacing:-.03em;margin-top:7px;font-variant-numeric:tabular-nums;line-height:1}
+.kpi em{display:block;font-style:normal;color:var(--faint);font-size:12.5px;margin-top:7px}
+.kpi i{
+  position:absolute;right:18px;top:18px;width:40px;height:40px;border-radius:13px;
+  display:grid;place-items:center;font-style:normal;font-size:21px;
+  background:var(--orange-soft);color:var(--orange-d);
+}
+.kpi i .vi{width:22px;height:22px}
+.kpi.k2 i{background:var(--green-soft);color:var(--green)}
+.kpi.k3 i{background:var(--card2);color:var(--ink2)}
+.kpi.k4 i{background:var(--amber-soft);color:var(--amber)}
+.kpi.amber{border-color:#F0D9A8}
+[data-theme=dark] .kpi.amber{border-color:#5C4712}
+.kpi.hot{border-color:var(--amber);box-shadow:0 0 0 4px rgba(245,158,11,.16),var(--shadow)}
+.p2pbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:11px 0 0;color:var(--mute);font-size:13px}
+.filters{display:flex;gap:8px;margin:14px 0 12px;flex-wrap:wrap;align-items:center}
+.fl{
+  padding:9px 17px;border:1px solid var(--line);border-radius:999px;background:var(--card);
+  color:var(--ink2);font-weight:700;font-size:13px;display:inline-flex;align-items:center;gap:7px;
+  transition:background .15s,color .15s,border-color .15s;
+}
+.fl:hover{border-color:#D8CDB8}
+.fl.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+[data-theme=dark] .fl.on{background:var(--orange);border-color:var(--orange);color:#fff}
+.fl.clr{order:99;margin-left:auto;color:var(--red);border-color:transparent;background:transparent}
+.fl.clr:hover{background:var(--red-soft)}
+.fl .vi{width:16px;height:16px}
+
+/* order cards */
+.job{
+  position:relative;display:grid;grid-template-columns:1fr auto;column-gap:20px;
+  padding:20px 22px 18px 28px;margin-bottom:14px;overflow:hidden;
+}
+.job:before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:var(--ac,var(--orange))}
+.job.a-wa{--ac:#22C55E}.job.a-tg{--ac:#0F766E}.job.a-ct{--ac:#57504A}.job.a-p2p{--ac:#F59E0B}.job.a-web{--ac:var(--orange)}
+.job.cash{--ac:#F59E0B;border-color:#F0D9A8;background:linear-gradient(180deg,#FFFBF0,var(--card) 55%)}
+[data-theme=dark] .job.cash{border-color:#5C4712;background:linear-gradient(180deg,#2A2110,var(--card) 55%)}
+.jh{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.amt{font-size:30px;font-weight:850;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1}
+.tok{grid-column:1;font-size:25px;font-weight:850;letter-spacing:.01em;line-height:1.1}
+.who{grid-column:1;color:var(--mute);font-size:13.5px;margin-top:4px}
+.meta{grid-column:1;display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:13px}
+.acts{grid-column:1/-1;display:flex;gap:9px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line2);margin-top:16px;padding-top:15px}
+.acts .btn{padding:12px 20px;font-size:14px}
+.cashbtn{flex:1 1 300px;max-width:460px;font-size:15.5px!important;padding:14px 22px!important}
+.src{padding:6px 13px;border-radius:999px;font-size:12px;font-weight:800;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.src .vi{width:15px;height:15px}
+.src.web{background:var(--orange-soft);color:var(--orange-d)}
+.src.wa{background:var(--green-soft);color:var(--green)}
+.src.tg{background:var(--teal-soft);color:var(--teal)}
+.src.ct{background:var(--card2);color:var(--ink2);border:1px solid var(--line2)}
+.src.p2p{background:var(--amber-soft);color:var(--amber)}
+.b{padding:6px 12px;border-radius:999px;font-size:12.5px;font-weight:750;background:var(--card2);border:1px solid var(--line2);color:var(--ink2);white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.b .vi{width:15px;height:15px}
+.b.bw{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.b.col{background:var(--orange);border-color:var(--orange);color:#fff}
+.b.ok{background:var(--green-soft);border-color:transparent;color:var(--green)}
+.b.amber{background:var(--amber-soft);border-color:transparent;color:var(--amber)}
+.b.info,.b.blue{background:var(--orange-soft);border-color:transparent;color:var(--orange-d)}
+.b.bad{background:var(--red-soft);border-color:transparent;color:var(--red)}
+.b.mute{color:var(--mute)}
+.pulse{animation:pulse 1.8s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(245,158,11,.45)}70%{box-shadow:0 0 0 10px rgba(245,158,11,0)}100%{box-shadow:0 0 0 0 rgba(245,158,11,0)}}
+.empty{text-align:center;padding:64px 20px;color:var(--mute);font-size:15px}
+.empty big{display:grid;place-items:center;width:84px;height:84px;margin:0 auto 18px;border-radius:26px;background:var(--orange-soft);color:var(--orange-d);font-size:40px}
+.empty big .vi{width:42px;height:42px}
+
+/* ---------- whatsapp / telegram grids ---------- */
+.wa-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:stretch}
+.wa-grid>.card{display:flex;flex-direction:column;min-width:0}
+.s7{grid-column:span 7}.s5{grid-column:span 5}.s8{grid-column:span 8}.s4{grid-column:span 4}.s12{grid-column:span 12}
+@media(max-width:1180px){.s7,.s5,.s8,.s4{grid-column:span 12}}
+.wkpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+@media(max-width:1180px){.wkpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.wkpis .kpi{box-shadow:none;background:var(--card2)}
+.mgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px}
+@media(max-width:1180px){.mgrid{grid-template-columns:1fr}}
+.mgrid .f{min-width:0}
+.mgrid textarea{min-height:104px}
+.qrbox{display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px;border-radius:16px;background:#fff;color:#171410;border:1px solid var(--line);margin:4px 0 14px}
+#qrDraw img,#qrDraw canvas{display:block;border-radius:8px}
+.steps{margin:2px 0 0;padding-left:22px;line-height:1.85;color:var(--mute);font-size:13.5px}
+.steps b{color:var(--ink)}
+.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;counter-reset:st}
+@media(max-width:1180px){.flow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.flow li{counter-increment:st;position:relative;padding:52px 16px 16px;border-radius:16px;background:var(--card2);border:1px solid var(--line2);font-size:13px;line-height:1.6;color:var(--mute)}
+.flow li::before{content:counter(st);position:absolute;left:16px;top:15px;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:850;font-size:14px;color:#fff;background:var(--orange)}
+.flow li b{color:var(--ink)}
+.cmds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:1180px){.cmds{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cmds div{background:var(--card2);border:1px solid var(--line2);border-radius:14px;padding:14px 16px;font-size:13px;line-height:1.6;color:var(--mute)}
+.cmds code{font-weight:850;color:var(--orange-d);font-size:14px}
+.pinbox{font-family:Consolas,"Courier New",monospace;font-size:20px;font-weight:800;letter-spacing:.04em;padding:15px 18px;border-radius:14px;background:var(--ink);color:#FDE68A;user-select:all;word-break:break-all;text-align:center}
+#waLog,#log{
+  font-family:Consolas,"Courier New",monospace;font-size:12.5px;line-height:1.65;
+  background:#171310;color:#D8D0C2;border:1px solid var(--side-line);border-radius:16px;
+  padding:16px 18px;height:300px;overflow:auto;white-space:pre-wrap;
+}
+#log{height:190px}
+.ll .lt{color:#7D7362}.ll.ok{color:#4ADE80}.ll.bad{color:#F87171;font-weight:700}
+.ll.msg{color:#5EEAD4}.ll.warn{color:#FBBF24}.ll.dim{color:#A79C8C}
+
+/* ---------- printers & rules ---------- */
+.rules-wrap{max-width:1180px}
+.rgroup{font-size:11.5px;font-weight:850;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);margin:16px 0 10px}
+.rgroup:first-of-type{margin-top:4px}
+.rgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media(max-width:1180px){.rgrid{grid-template-columns:1fr}}
+.rl{background:var(--card2);border:1px solid var(--line2);border-radius:16px;padding:18px;display:flex;flex-direction:column}
+.rh{display:flex;align-items:flex-start;gap:12px}
+.ri{width:42px;height:42px;flex:none;border-radius:13px;display:grid;place-items:center;background:var(--orange-soft);color:var(--orange-d);font-size:19px}
+.ri .vi{width:21px;height:21px}
+.rt{flex:1;min-width:0}
+.rt b{display:block;font-size:15px;line-height:1.3}
+.tg{display:inline-block;margin-top:5px;font-size:10.5px;font-weight:850;letter-spacing:.08em;padding:3px 9px;border-radius:999px;background:var(--line2);color:var(--mute)}
+.tg.on{background:var(--green-soft);color:var(--green)}
+.rl p{color:var(--mute);font-size:13px;line-height:1.6;margin:12px 0}
+.rl .seg{margin-bottom:12px;align-self:flex-start}
+.ex{margin-top:auto;border-top:1px dashed var(--line);padding-top:12px;display:flex;flex-direction:column;gap:7px}
+.ex div{display:flex;gap:10px;align-items:flex-start;font-size:12.5px;color:var(--mute);line-height:1.5}
+.ex em{flex:none;font-style:normal;font-weight:850;font-size:10.5px;letter-spacing:.05em;padding:3px 8px;border-radius:7px;margin-top:1px}
+.ex em.y{background:var(--green-soft);color:var(--green)}
+.ex em.n{background:var(--line2);color:var(--mute)}
+.ex em.a{background:var(--amber-soft);color:var(--amber)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:1180px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.pc{background:var(--card2);border:1px solid var(--line2);border-radius:16px;padding:20px;display:flex;flex-direction:column}
+.pc .ic{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:var(--orange-soft);color:var(--orange-d);font-size:22px;margin-bottom:14px}
+.pc .ic .vi{width:24px;height:24px}
+.pc h3{margin:0;font-size:16.5px;font-weight:800}
+.pc .sub{color:var(--mute);font-size:12.5px;margin:3px 0 16px}
+.pc .pl{font-size:11px;font-weight:850;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:12px 0 7px}
+.pc hr{border:0;border-top:1px solid var(--line2);margin:16px 0 4px;width:100%}
+.pc label{display:flex;gap:9px;align-items:center;font-size:13px;color:var(--ink2);padding:5px 0;cursor:pointer}
+.pc .two{display:grid;grid-template-columns:1fr 76px;gap:8px}
+.pc .dup{margin-top:6px}
+.pc .dup label{display:block;font-size:12px;color:var(--mute);line-height:1.45;margin-bottom:7px;cursor:default}
+.mini{
+  margin-top:10px;padding:10px 13px;border:1px solid var(--line);border-radius:11px;
+  background:var(--card);color:var(--ink2);font-size:12.5px;font-weight:700;text-align:left;
+  display:flex;align-items:center;gap:8px;
+}
+.mini:hover{border-color:#D8CDB8;background:var(--card)}
+.pill{margin-top:auto;padding-top:16px;font-size:13px;font-weight:800;color:var(--mute);display:flex;align-items:center;gap:8px}
+.pill.ok{color:var(--green)}.pill.bad{color:var(--red)}.pill.warn{color:var(--amber)}.pill.info{color:var(--orange-d)}
+.pause{
+  width:100%;margin-top:16px;padding:16px;border:0;border-radius:15px;
+  background:var(--amber);color:#fff;font-size:15.5px;font-weight:850;
+  display:flex;align-items:center;justify-content:center;gap:10px;
+}
+[data-theme=dark] .pause{color:#241A04}
+.pause.on{background:var(--green);color:#fff}
+[data-theme=dark] .pause.on{color:#0B1F12}
+
+/* premium polish v1.5: calmer hierarchy, softer depth (Printers & Rules) */
+#pRules .card{padding:22px;border-radius:20px}
+#pRules .ch{margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--line2)}
+#pRules .ch .ci{box-shadow:inset 0 0 0 1px rgba(234,88,12,.14),0 6px 14px -10px rgba(234,88,12,.55)}
+#pRules .ch h2{font-size:18.5px;letter-spacing:-.02em}
+.rgroup{display:flex;align-items:center;gap:14px}
+.rgroup::after{content:"";flex:1;height:1px;background:var(--line2)}
+.rl,.pc{border-radius:18px;transition:border-color .18s,box-shadow .18s,transform .18s}
+.rl{padding:17px 18px}
+.pc{padding:18px}
+.rl:hover,.pc:hover{border-color:var(--line);box-shadow:0 14px 30px -22px rgba(23,20,16,.35);transform:translateY(-1px)}
+[data-theme=dark] .rl:hover,[data-theme=dark] .pc:hover{box-shadow:0 14px 30px -20px rgba(0,0,0,.8)}
+#pRules .btnbar{margin-top:20px}
+.side .pause{margin-top:10px;padding:13px 12px;font-size:14.5px;border-radius:13px;letter-spacing:.01em;white-space:nowrap}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+
+/* card arrangement v1.5: one rhythm — 16px gaps, 20px radius, aligned baselines */
+:root{--r:20px}
+.pagehead{margin-bottom:16px}
+.statusstrip,.kpis,.rgrid,.grid,.wkpis{gap:12px}
+.statusstrip{margin-bottom:12px}
+.statusstrip .b{min-height:50px;padding:12px 16px;border-radius:16px}
+.kpi{padding:18px 20px;border-radius:18px}
+.kpi small{letter-spacing:.07em}
+.kpi b{margin-top:9px}
+.kpi em{margin-top:8px}
+.kpi i{right:16px;top:16px;width:42px;height:42px;border-radius:14px;box-shadow:inset 0 0 0 1px rgba(23,20,16,.05)}
+.job{padding:18px 20px 16px 26px;margin-bottom:12px;border-radius:18px;transition:border-color .18s,box-shadow .18s}
+.job:hover{border-color:var(--line);box-shadow:0 16px 34px -24px rgba(23,20,16,.4)}
+[data-theme=dark] .job:hover{box-shadow:0 16px 34px -22px rgba(0,0,0,.85)}
+.tok{font-size:26px}.amt{font-size:31px}
+.meta{margin-top:11px}
+.acts{margin-top:13px;padding-top:12px}
+.pc select,.pc input[type=text]{padding:11px 13px;font-size:13px}
+.pc .pill{border-top:1px dashed var(--line2)}
+.mini{padding:11px 12px;font-size:12px;white-space:nowrap}
+.wa-grid{gap:12px}
+
+/* v1.6: queue thumbnails + profile badges */
+.job{grid-template-columns:84px 1fr auto}
+.jthumb{grid-column:1;grid-row:1/4;position:relative;width:84px;height:104px;border-radius:14px;overflow:hidden;background:var(--card2);border:1px solid var(--line2);cursor:pointer;padding:0}
+.jthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.jthumb .tile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--mute);font-size:11px;font-weight:850;letter-spacing:.06em}
+.jthumb .tile b{font-size:15px;color:var(--orange-d)}
+.jthumb .cnt{position:absolute;right:6px;bottom:6px;background:rgba(17,17,16,.82);color:#fff;font-size:11px;font-weight:850;padding:3px 8px;border-radius:999px}
+.jthumb:hover{border-color:var(--orange)}
+.tok,.who,.meta{grid-column:2}.jh{grid-column:3}
+.autob{display:inline-block;margin-left:7px;background:var(--green-soft);color:var(--green);font-size:10px;font-weight:850;letter-spacing:.05em;padding:3px 8px;border-radius:999px;vertical-align:2px}
+@media(max-width:900px){.job{grid-template-columns:64px 1fr auto}.jthumb{width:64px;height:84px}}
+/* ---------- counter tab ---------- */
+#pCounter{padding:0;display:flex;flex-direction:column;overflow:hidden}
+.cbar{display:flex;gap:10px;align-items:center;padding:14px 30px 12px;color:var(--mute);font-size:13.5px;font-weight:650}
+.cbar .sp{flex:1}
+#cwrap{flex:1;position:relative;display:flex;min-height:0}
+#frame{flex:1;border:0;border-top:1px solid var(--line);width:100%;background:#fff}
+#cover{position:absolute;inset:0;display:grid;place-items:center;background:var(--bg);z-index:5}
+#cover.off{display:none}
+.cbox{text-align:center;max-width:420px;padding:30px}
+.cbox h3{margin:14px 0 6px;font-size:20px}
+.cbox p{color:var(--mute);margin:0 0 18px;line-height:1.6}
+.cspin{width:42px;height:42px;margin:0 auto;border-radius:50%;border:4px solid var(--line);border-top-color:var(--orange);animation:cspin 1s linear infinite}
+#cover.err .cspin{display:none}
+@keyframes cspin{to{transform:rotate(360deg)}}
+[data-theme=dark] #frame{background:#14110E;color-scheme:dark}
+#p2pRx{position:fixed;left:-20px;bottom:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none}
+
+/* ---------- modal / toast / alerts ---------- */
+.ov{position:fixed;inset:0;background:rgba(23,20,16,.55);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:60;padding:24px}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow-lg);padding:30px;width:min(520px,100%);max-height:calc(100vh - 48px);overflow:auto}
+.modal h3{margin:0;font-size:21px;font-weight:850;letter-spacing:-.02em}
+.modal>p{color:var(--mute);margin:6px 0 20px;font-size:13.5px}
+.modal .l{display:block;font-weight:750;font-size:13px;margin:16px 0 7px}
+.modal .chk{display:flex;gap:11px;align-items:flex-start;margin-top:15px;font-size:13.5px;color:var(--ink2);cursor:pointer;line-height:1.5}
+.modal .chk input{width:19px;height:19px;flex:none;accent-color:var(--orange);margin-top:1px}
+/* shop poster with scannable QR in the sidebar empty space (v2.0, dark card v2.1) */
+.poster{margin-top:12px;background:var(--side2);border:1px solid var(--side-line);border-top:3px solid var(--orange);border-radius:16px;padding:14px 12px 12px;text-align:center;cursor:pointer;width:100%;font:inherit;flex:none;color:#F7F2EA;transition:border-color .18s,background .18s}
+.poster:hover{border-color:var(--orange)}
+.poster h4{margin:0 0 2px;font-size:15px;font-weight:850;color:#FB923C;letter-spacing:-.01em}
+.poster p{margin:0 0 10px;font-size:11.5px;color:var(--side-mute);font-weight:600;line-height:1.35}
+/* white pad stays only immediately around the QR modules (quiet zone) so it scans off the dark card */
+.poster img{width:min(128px,12.5vh);height:auto;display:block;margin:0 auto;image-rendering:pixelated;background:#fff;padding:7px;border-radius:12px}
+.poster b{display:block;margin-top:9px;font-size:14px;color:#FFF9F1}
+.poster small{display:block;font-size:11px;color:var(--side-mute);font-weight:600;margin-top:1px}
+@media (max-height:920px){.poster{padding:10px}.poster p,.poster small{display:none}.poster b{margin-top:6px}}
+@media (max-height:840px){.brand{padding-bottom:12px;margin-bottom:10px}.tab{padding-top:9px;padding-bottom:9px}.poster img{width:96px}.sidecard{padding:11px 13px}.pause{padding:12px;margin-top:10px}}
+@media (max-height:815px){.poster{display:none}}
+.posterbig{text-align:center}
+.posterbig img{width:min(330px,60vh);height:auto;image-rendering:pixelated;margin:6px auto 4px;display:block}
+.syncbtn{display:inline-flex;align-items:center;gap:6px;border:0;cursor:pointer;font:inherit;font-weight:800;font-size:12.5px;padding:5px 12px;border-radius:999px;background:var(--orange);color:#fff}
+.syncbtn:disabled{opacity:.55;cursor:default}
+.syncbtn .vi{width:15px;height:15px}
+.syncbtn.spin .vi{animation:spin 1s linear infinite}
+/* Tools / Dependencies check (v2.1) */
+.toolsbtn{width:100%;height:38px;margin-top:8px;border:1px solid var(--side-line);border-radius:12px;background:var(--side2);color:#EDE6DA;font-size:13.5px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;transition:background .15s,border-color .15s}
+.toolsbtn:hover{background:#2B251D;border-color:var(--orange)}
+.toolsbtn .vi{width:18px;height:18px;color:#FB923C}
+.toolsmodal{width:min(660px,100%)}
+.toolrow{display:flex;gap:14px;align-items:flex-start;padding:13px 15px;border:1px solid var(--line);border-radius:14px;margin-top:10px;background:var(--card2)}
+.toolrow .tm{flex:1;min-width:0}
+.toolrow b{font-size:14.5px}
+.toolrow .lvl{font-size:10.5px;font-weight:850;letter-spacing:.06em;text-transform:uppercase;color:var(--orange-d);margin-left:8px}
+.toolrow .lvl.opt{color:var(--faint)}
+.toolrow p{margin:2px 0 0;font-size:12.5px;color:var(--mute);line-height:1.45}
+.toolrow .det{margin-top:4px;font-size:12px;color:var(--ink2);font-weight:650;word-break:break-all}
+.toolrow .tr{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
+.tstat{font-size:11.5px;font-weight:850;padding:4px 11px;border-radius:999px;white-space:nowrap}
+.tstat.ok{background:var(--green-soft);color:var(--green)}
+.tstat.bad{background:var(--red-soft);color:var(--red)}
+.tstat.chk{background:var(--amber-soft);color:var(--amber)}
+.toolsmsg{margin-top:14px;font-size:13px;font-weight:650;color:var(--ink2);line-height:1.55}
+.toolsmsg.err{color:var(--red)}
+.toolconfirm{margin-top:14px;padding:15px;border:1px solid var(--orange);border-radius:14px;background:var(--orange-soft);font-size:13.5px;line-height:1.55;color:var(--ink2)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.toast{
+  position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:80;
+  background:var(--ink);color:var(--bg);font-weight:700;font-size:14px;
+  padding:14px 24px;border-radius:999px;box-shadow:var(--shadow-lg);max-width:88vw;text-align:center;
+}
+#alerts{position:fixed;right:22px;bottom:22px;z-index:70;display:flex;flex-direction:column;gap:10px}
+.alert{
+  background:var(--ink);color:var(--bg);border-left:6px solid var(--orange);
+  border-radius:16px;padding:16px 20px;font-weight:800;font-size:15px;box-shadow:var(--shadow-lg);
+  animation:slidein .35s cubic-bezier(.16,1,.3,1);max-width:360px;
+}
+.alert small{display:block;font-weight:600;opacity:.75;margin-top:3px;font-size:13px}
+@keyframes slidein{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+.fade{animation:up .45s cubic-bezier(.16,1,.3,1)}
+@keyframes up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+html.paused .fade,html.paused .pulse{animation:none}
+
+/* vector icons (emoji in text is swapped for these by script) */
+.vi{width:1.12em;height:1.12em;vertical-align:-.2em;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.vi.dotc{stroke:none;width:.85em;height:.85em;vertical-align:-.08em}
+
+@media(max-width:1120px){
+  .side{width:216px;padding:18px 12px 14px}
+  .page{padding:20px 20px 24px}
+  .statusstrip,.kpis{grid-template-columns:repeat(2,1fr)}
+  .tab small{display:none}
+}
+
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol></defs></svg>
+<div class="shell">
+<aside class="side">
+  <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>therajesh.shop</b></small></div></div>
+  <div class="navlabel">Menu</div>
+  <nav class="tabs">
+    <button class="tab on" data-t="queue"><svg class="vi"><use href="#i-clip"/></svg> Live Queue <span class="bd hidden" id="bdCash">0</span></button>
+    <button class="tab" data-t="wa"><svg class="vi"><use href="#i-chat"/></svg> WhatsApp <span class="dot" id="waDot"></span></button>
+    <button class="tab" data-t="tg"><svg class="vi"><use href="#i-send"/></svg> Telegram <span class="dot hidden" id="tgDot"></span></button>
+    <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules</button>
+    <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter</button>
+  </nav>
+  <button class="poster" id="sidePoster" title="Click for a bigger poster">
+    <h4>Scan to Print</h4>
+    <p>Upload from your phone &middot; Pay UPI or cash<br>Collect your print at the counter</p>
+    <img alt="QR code for therajesh.shop" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUoAAAFKAQMAAABB54RGAAAABlBMVEUcGRf///9x88foAAABs0lEQVR42u2bQY6EMAwEreUBeVK+zpN4QKQMuO3E3GalXakPzQEFxqe02i7sjM1vr9MUqlCF/ir0srj6/SKWbTz3Ix/v1Tx/7OtLof8T+qh1QDlX69bvSCVbvvMQqcWiFnzUoVvYCj/0x3ldajGqZZlDn9VpUotZLSg1DDdkQqlFW7cGoAPpsE/VLUK1FhNeUbzKTUxIpla5Iv8hCdqiQyCiNotFLScKa2/ASAUD7bVZJJkQjio42OI7GZ9f8Js2i4UJu1vo2tAxsqA1ZUK2TOitpmD5tFUFejEhFcGf9iZBT32QbJGHNounbg3bku0W4VZQavFkwr6LFyqYS/Z0DJsyIZdaCRguz3JURQ19HXNlQl+3URJjfGU11S26zhNgwi1ktYzhUQTP5a3A+FnHJnCUiTJIexmrRq2xSU7/pRadtyoY5mjL5C06gt8twjrQwrjf1NVlowy0mhYdLuhIv0ktps7Tmh3nwadsv89LTMimlpVTNO8+IQBDlMGp1u5vJMZ7+0ne4lMrpyNl3IWhsrzFWbdibNzenCiCJ2TCuYTK4071oLU2i+zMk/7ioVCF/lXoB9XdPDp9dFk4AAAAAElFTkSuQmCC">
+    <b>therajesh.shop</b>
+    <small>Digital Seva Kendra &middot; tap for big poster</small>
+  </button>
+  <div class="sp"></div>
+  <div class="sidecard">
+    <div class="chip" id="chip"><b id="chipT">● Starting…</b><span id="chipS">Please wait</span></div>
+    <div class="kv"><small>Last sync</small><b id="sync">—</b><button class="syncbtn" id="bSyncSide" title="Check for new orders and refresh status now"><svg class="vi"><use href="#i-refresh"/></svg> Sync</button></div>
+    <div class="siderow">
+      <button class="ib" id="bSound" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
+      <button class="ib" id="bTheme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
+      <button class="ib" id="bSettings" title="Settings"><svg class="vi"><use href="#i-gear"/></svg> Settings</button>
+    </div>
+    <button class="toolsbtn" id="bTools" title="Check the tools this agent needs on this PC"><svg class="vi"><use href="#i-wrench"/></svg> Tools / Dependencies</button>
+    <button class="pause" id="bPause" title="Pause or resume all printing">⏸ Pause Printing</button>
+  </div>
+</aside>
+<div class="content">
+<main>
+ <!-- ============ TAB 1: LIVE QUEUE ============ -->
+ <div class="page" id="pQueue">
+  <div class="pagehead"><h2>Live Queue</h2><p>Today's orders and collections — cash orders first; press <b>Cash Received</b> to start printing.</p></div>
+  <div class="statusstrip" id="statusStrip"></div>
+  <div class="kpis">
+    <div class="kpi glass k1"><i>📲</i><small>Today's UPI collection</small><b id="kUpi">₹0</b><em>Collected by UPI today</em></div>
+    <div class="kpi glass k2"><i>💵</i><small>Today's cash collection</small><b id="kCash">₹0</b><em>Cash collected today</em></div>
+    <div class="kpi glass k3"><i>📄</i><small>Pages printed today</small><b id="kPages">0</b><em>Pages printed today</em></div>
+    <div class="kpi glass amber k4" id="kPendBox"><i>⏳</i><small>Cash waiting approval</small><b id="kPend">0</b><em>Waiting for your approval</em></div>
+  </div>
+  <div class="p2pbar" id="p2pBar"></div>
+  <div class="filters" id="filters"></div>
+  <div id="jobs"></div>
+ </div>
+ <!-- ============ TAB 2: WHATSAPP ============ -->
+ <div class="page hidden" id="pWa">
+ <div class="pagehead"><h2>WhatsApp</h2><p>Shop phone link, bot messages and the daily report — all in one place.</p></div>
+ <div class="wa-grid">
+
+  <div class="card glass fade s7">
+   <div class="ch"><span class="ci">💬</span><div><h2>WhatsApp Bot &amp; Connection</h2><p>Link the shop phone and control the bot</p></div></div>
+   <div class="stat"><div class="led" id="waLed"></div><div><b id="waT">—</b><div id="waS" style="color:var(--mute);font-size:12px"></div></div></div>
+     <div id="waQrWrap" class="hidden"><div class="qrbox"><div id="qrDraw"></div><b style="font-size:13px">📱 Scan with the shop phone</b></div>
+       <ol class="steps"><li>Open <b>WhatsApp</b> on the shop phone</li><li><b>Settings → Linked devices → Link a device</b></li><li>Point the camera at this QR code</li></ol></div>
+     <div id="waProb" class="hidden"></div>
+     <div class="row" style="margin-top:12px" id="waBtns"></div>
+  </div>
+
+  <div class="card glass fade s5">
+   <div class="ch"><span class="ci">🏪</span><div><h2>Shop Open / Closed</h2><p>Closed = customers get the automatic reply</p></div></div>
+   <div class="stat" style="flex:1"><div style="min-width:0"><b id="shopT" style="font-size:16px">🏪 Shop is open</b><div id="shopS" style="color:var(--mute);font-size:12.5px;margin-top:4px;line-height:1.5"></div></div><div style="flex:1"></div><div class="sw" id="swShop" title="Shop open / closed"></div></div>
+  </div>
+
+  <div class="card glass fade s12">
+   <div class="ch"><span class="ci">📊</span><div><h2>Today's WhatsApp Orders</h2><p>Live numbers from the shop queue</p></div></div>
+   <div class="wkpis">
+    <div class="kpi glass k1"><i>💬</i><small>Total orders</small><b id="wkAll">0</b><em id="wkAllS"></em></div>
+    <div class="kpi glass k2"><i>✅</i><small>Paid</small><b id="wkPaid">0</b><em id="wkPaidS"></em></div>
+    <div class="kpi glass amber k3" id="wkCashBox"><i>💵</i><small>Cash pending</small><b id="wkCash">0</b><em id="wkCashS"></em></div>
+    <div class="kpi glass k4"><i>🖨</i><small>Printed</small><b id="wkDone">0</b><em id="wkDoneS"></em></div>
+   </div>
+  </div>
+
+  <div class="card glass fade s8">
+   <div class="ch"><span class="ci">✍️</span><div><h2>Messages Sent to Customers</h2><p>WhatsApp &amp; Telegram customers receive these in Bengali · placeholders: <code>{shop}</code> <code>{bw}</code> <code>{color}</code> <code>{passport}</code></p></div></div>
+   <div class="mgrid">
+    <div class="f"><label class="ml">🌙 When the shop is closed<small>Sent once per hour to each customer</small></label><textarea id="mClosed" rows="4"></textarea></div>
+    <div class="f"><label class="ml">💰 When a customer asks the price<small>"price / rate" — Bengali price words also work</small></label><textarea id="mPrice" rows="4"></textarea></div>
+    <div class="f"><label class="ml">👋 Welcome message<small>Empty = the website's own message</small></label><textarea id="mWelcome" rows="4"></textarea></div>
+    <div class="f"><label class="ml">🎉 When printing is done<small>Use <code>{token}</code> <code>{amount}</code> · empty = website message</small></label><textarea id="mReady" rows="4"></textarea></div>
+   </div>
+   <div class="btnrow"><button class="btn pri" id="mSave">💾 Save messages</button><button class="btn" id="mReset">↩ Reset to default</button></div>
+  </div>
+
+  <div class="card glass fade s4">
+   <div class="ch"><span class="ci">🌙</span><div><h2>End-of-Day Report</h2><p>Daily totals sent to your WhatsApp · and Telegram when you are linked</p></div></div>
+   <div class="stat" style="margin-bottom:14px"><div><b>Send daily report</b></div><div style="flex:1"></div><div class="sw" id="swRep"></div></div>
+   <div class="fld"><label class="ml">⏰ Send at</label><input type="time" id="rTime" value="21:30"></div>
+   <div class="fld"><label class="ml">📱 Send to<small>Country code first, e.g. 919876543210 · empty = shop's own number</small></label><input type="text" id="rTo" placeholder="919876543210" maxlength="15"></div>
+   <div class="hint" id="rLast"></div>
+   <div class="btnrow"><button class="btn pri" id="rSave">💾 Save</button><button class="btn" id="rNow">📨 Send now</button></div>
+  </div>
+
+  <div class="card glass fade s12">
+   <div class="ch"><span class="ci">🧾</span><div><h2>How a customer order flows</h2><p>What happens after a customer sends a file</p></div></div>
+   <ol class="flow">
+    <li>Customer sends a <b>PDF / photo</b> on WhatsApp</li>
+    <li>Bot asks <b>1 B&amp;W</b> or <b>2 Color</b> (<b>1x3</b> = 3 copies)</li>
+    <li>Bot asks <b>1 UPI QR</b> or <b>2 Cash</b></li>
+    <li>UPI paid → <b>prints automatically</b> (if the rule is ON)</li>
+    <li>Cash → waits for <b>✅ Cash Received — Print Now</b></li>
+   </ol>
+  </div>
+
+  <div class="card glass fade s12">
+   <div class="ch"><span class="ci">📜</span><div><h2>Bot log</h2><p>Everything the bot did, newest at the bottom</p></div></div>
+   <div class="lbar"><span class="seg" id="segLog"><button data-lf="all" class="on">All</button><button data-lf="bad">⚠️ Problems only</button><button data-lf="msg">💬 Messages</button></span><span class="row"><button class="btn sm" id="lgCopy">📋 Copy</button><button class="btn sm red" id="lgClear">🗑 Clear</button></span></div>
+   <div id="waLog"></div>
+  </div>
+
+ </div>
+ </div>
+ <div class="page hidden" id="pTg">
+ <div class="pagehead"><h2>Telegram</h2><p>Customers can order on Telegram too; you get alerts and commands.</p></div>
+ <div class="wa-grid">
+
+  <div class="card glass fade s7">
+   <div class="ch"><span class="ci">✈️</span><div><h2>Telegram Bot &amp; Connection</h2><p>Customers order on Telegram like on WhatsApp · you get alerts and commands</p></div></div>
+   <div class="stat"><div class="led" id="tgLed"></div><div style="min-width:0"><b id="tgT">—</b><div id="tgS" style="color:var(--mute);font-size:12px"></div></div><div style="flex:1"></div><div class="sw" id="swTg" title="Telegram bot on / off"></div></div>
+   <div class="fld" style="margin-top:14px"><label class="ml">🔑 Bot token<small>From <b>@BotFather</b> · <span id="tgTokS"></span></small></label><input type="password" id="tgTok" placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off"></div>
+   <div class="hint" id="tgLink"></div>
+   <div class="btnrow"><button class="btn pri" id="tgSave">💾 Save &amp; connect</button><button class="btn hidden" id="tgCopy">🔗 Copy customer link</button></div>
+  </div>
+
+  <div class="card glass fade s5">
+   <div class="ch"><span class="ci">👑</span><div><h2>Owner (You)</h2><p>Link your own Telegram for alerts and commands</p></div></div>
+   <div class="stat"><div class="led" id="ownLed"></div><div style="min-width:0"><b id="ownT">—</b><div id="ownS" style="color:var(--mute);font-size:12px;line-height:1.5"></div></div></div>
+   <div class="fld" style="margin-top:14px"><label class="ml">🔐 Send this to your bot<small>Works once · a new PIN appears after linking</small></label><div class="pinbox" id="tgPin">—</div></div>
+   <div class="stat" style="margin-bottom:6px"><div><b>Order alerts</b><div style="color:var(--mute);font-size:12px">Cash pending · UPI paid · print problems</div></div><div style="flex:1"></div><div class="sw" id="swTgAl"></div></div>
+   <div class="btnrow"><button class="btn" id="tgTest">📨 Send test</button><button class="btn" id="tgPinNew">🔄 New PIN</button><button class="btn red hidden" id="tgUnlink">🔓 Unlink</button></div>
+  </div>
+
+  <div class="card glass fade s12">
+   <div class="ch"><span class="ci">🧭</span><div><h2>Set up in 2 minutes</h2><p>One-time steps</p></div></div>
+   <ol class="flow">
+    <li>In Telegram open <b>@BotFather</b> and send <b>/newbot</b></li>
+    <li>Choose a name and a username that ends with <b>bot</b></li>
+    <li>Copy the <b>token</b> it gives you, paste it above, press <b>Save &amp; connect</b></li>
+    <li>Open <b>your new bot</b>, send the <b>/owner PIN</b> line shown above</li>
+    <li>Share the <b>customer link</b> — customers send files exactly like on WhatsApp</li>
+   </ol>
+  </div>
+
+  <div class="card glass fade s12">
+   <div class="ch"><span class="ci">⌨️</span><div><h2>Owner commands</h2><p>Type these in your bot (only you can use them)</p></div></div>
+   <div class="cmds">
+    <div><code>/status</code><br>Shop open/closed, cash pending, today's UPI &amp; cash</div>
+    <div><code>/cash</code><br>List of cash-pending orders with tokens</div>
+    <div><code>/cashok TOKEN</code><br>Cash received → printing starts</div>
+    <div><code>/open</code> · <code>/close</code><br>Open or close the shop (customers get the closed message)</div>
+    <div><code>/report</code><br>Today's report right now</div>
+    <div><code>/help</code><br>This list</div>
+   </div>
+   <div class="hint" style="margin-top:12px">💡 Customers should send files as <b>File / Document</b> (not as a compressed photo) for the best print quality. The shop messages, price reply and closed message you set on the WhatsApp tab work on Telegram too. The bot token is saved only on this PC.</div>
+  </div>
+
+ </div>
+ </div>
+ <!-- ============ TAB 3: PRINTERS & RULES ============ -->
+ <div class="page hidden" id="pRules"><div class="pagehead"><h2>Printers &amp; Rules</h2><p>Choose which printer prints what, and what the agent does by itself.</p></div><div class="rules-wrap">
+  <div class="card glass fade">
+    <div class="ch"><span class="ci">🖨</span><div><h2>Printer Profiles</h2><p>Set once — every job auto-uses its profile. Colour, photo, passport and ID each have their own setup.</p></div></div>
+    <div class="grid" id="grid"></div>
+    <div class="btnbar"><button class="btn pri" id="bSave">💾 Save Settings</button><button class="btn go" id="bSync">🔄 Sync Now</button><button class="btn" id="bAuto">✨ Auto-detect Printers</button><button class="btn" id="bRef">📋 Refresh Printer List</button><button class="btn" id="bPoster">⬇ Open QR Poster</button></div>
+  </div>
+  <div class="card glass fade" style="margin-top:14px">
+    <div class="ch"><span class="ci">⚡</span><div><h2>Smart Auto-Print Rules</h2><p>Decide what the agent does by itself and what waits for you</p></div></div>
+    <div class="rgroup">Printing</div>
+    <div class="rgrid">
+     <div class="rl" style="--rc:#16a34a"><div class="rh"><span class="ri">✅</span><div class="rt"><b>Auto-print paid online orders</b><span class="tg" id="stAuto">OFF</span></div><div class="sw" id="swAuto"></div></div>
+       <p>For orders paid by UPI / Razorpay (website, WhatsApp, Telegram).</p>
+       <div class="ex"><div><em class="y">ON</em><span>Prints the moment the payment succeeds</span></div><div><em class="n">OFF</em><span>Paid orders wait for your approval</span></div></div></div>
+     <div class="rl lock" style="--rc:#f59e0b"><div class="rh"><span class="ri">💵</span><div class="rt"><b>Cash orders never auto-print</b><span class="tg on">ALWAYS ON</span></div><div style="font-size:24px">🔒</div></div>
+       <p>This rule is fixed for safety, so nothing prints before you hold the cash.</p>
+       <div class="ex"><div><em class="a">HELD</em><span>Waits until you press “✅ Cash Received — Print Now” here or in the Counter</span></div></div></div>
+     <div class="rl" style="--rc:#EA580C"><div class="rh"><span class="ri">💬</span><div class="rt"><b>WhatsApp bot mode</b><span class="tg on" id="stBot">ASK</span></div></div>
+       <p>What the bot does when a customer sends a file.</p>
+       <div class="seg" id="segBot"><button data-v="ask">Ask B&amp;W / Color</button><button data-v="instant">Instant B&amp;W</button></div>
+       <div class="ex"><div><em class="y">ASK</em><span>Bot asks the customer: 1 B&amp;W or 2 Color</span></div><div><em class="n">INSTANT</em><span>Skips the question and prints black &amp; white</span></div></div></div>
+    </div>
+    <div class="rgroup">Files &amp; alerts</div>
+    <div class="rgrid">
+     <div class="rl" style="--rc:#44403C"><div class="rh"><span class="ri">🔄</span><div class="rt"><b>Keep files 1 hour for reprint</b><span class="tg" id="stKeep">OFF</span></div><div class="sw" id="swKeep"></div></div>
+       <p>Lets you press Reprint if a page jams or comes out wrong.</p>
+       <div class="ex"><div><em class="y">ON</em><span>Files stay on this PC for 60 minutes (1 hour)</span></div><div><em class="n">OFF</em><span>Deleted right after printing (more private)</span></div></div></div>
+     <div class="rl" style="--rc:#f59e0b"><div class="rh"><span class="ri">🔔</span><div class="rt"><b>Sound alerts</b><span class="tg" id="stSound">OFF</span></div><div class="sw" id="swSound"></div></div>
+       <p>A beep so you notice new work even when you are not looking.</p>
+       <div class="ex"><div><em class="y">ON</em><span>Beeps for new WhatsApp files and cash requests</span></div><div><em class="n">OFF</em><span>Silent – only the screen updates</span></div></div></div>
+     <div class="rl" style="--rc:#B45309"><div class="rh"><span class="ri">⚡</span><div class="rt"><b>Receive P2P files on this PC</b><span class="tg" id="stP2p">OFF</span></div><div class="sw" id="swP2p"></div></div>
+       <p>Customer files can travel straight to this computer (WebRTC).</p>
+       <div class="ex"><div><em class="y">ON</em><span>Files land here directly – no Cloudflare requests</span></div><div><em class="n">OFF</em><span>All files go through the website server</span></div></div></div>
+    </div>
+  </div>
+  <div class="card glass fade" style="margin-top:14px"><div class="ch"><span class="ci">📜</span><div><h2>Activity log</h2><p>Printing events from this PC</p></div></div><div id="log"></div></div>
+ </div></div>
+ <!-- ============ COUNTER ============ -->
+ <div class="page hidden" id="pCounter">
+  <div class="cbar"><span id="cstat">Loading counter…</span><span class="sp"></span><button class="btn sm" id="bReload">↻ Reload</button><button class="btn sm" id="bBrowser">Open in browser</button></div>
+  <div id="cwrap"><iframe id="frame" title="Counter"></iframe>
+   <div id="cover"><div class="cbox"><div class="cspin"></div><h3 id="ctitle">Loading counter…</h3><p id="cmsg">Connecting to therajesh.shop</p>
+   <div class="row" style="justify-content:center"><button class="btn" id="bRetry">↻ Retry</button><button class="btn ghost" id="bBrowser2">Open in browser</button></div></div></div>
+  </div>
+ </div>
+</main>
+<footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 therajesh.shop</span></footer>
+</div></div>
+
+<div class="ov hidden" id="ov"><div class="modal">
+  <h3>Connection settings</h3><p>The agent key must match AGENT_KEY in Cloudflare.</p>
+  <label class="l">Website</label><input type="text" id="fSite">
+  <label class="l">Agent key</label><input type="password" id="fKey">
+  <label class="chk"><input type="checkbox" id="fWa"> Start the WhatsApp bot automatically with this app</label>
+  <label class="chk"><input type="checkbox" id="fOpen"> Show the Counter tab when the agent starts</label>
+  <label class="chk"><input type="checkbox" id="fStart"> Start automatically with Windows (Auto-Startup)</label>
+  <div class="row" style="justify-content:space-between;margin-top:16px"><button class="btn red" id="fQuit" title="Stops printing and the WhatsApp bot">⏻ Quit Agent Completely</button><span class="row"><button class="btn" id="fCancel">Cancel</button><button class="btn pri" id="fSaveBtn">Save</button></span></div>
+</div></div>
+<div class="ov hidden" id="toolsOv"><div class="modal toolsmodal">
+  <h3>Tools / Dependencies</h3><p>Everything this agent needs on this PC. Checking never interrupts printing, P2P or WhatsApp. Nothing is downloaded or installed without your confirmation.</p>
+  <div id="toolsList"></div>
+  <div id="toolsConfirm" class="toolconfirm hidden"></div>
+  <div id="toolsMsg" class="toolsmsg"></div>
+  <div class="row" style="justify-content:space-between;margin-top:18px"><button class="btn" id="toolsRecheck">↻ Recheck</button><button class="btn pri" id="toolsClose">Close</button></div>
+</div></div>
+<iframe id="p2pRx" title="P2P receiver" tabindex="-1" aria-hidden="true"></iframe>
+<div class="toast hidden" id="toast"></div>
+<div id="alerts"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const A=()=>window.pywebview&&window.pywebview.api;
+let S=null,tab="queue",filter="all",namesKey="",counterLoaded="",firstState=true,seen=null,lastHtml={},actx=null;
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function toast(m){const t=$("toast");t.textContent=m;t.classList.remove("hidden");clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.add("hidden"),2600)}
+async function call(fn,...a){try{const r=await A()[fn](...a);await refresh();return r}catch(e){toast("Error: "+(e&&e.message||e));return{ok:false,error:String(e&&e.message||e)}}}
+function setTxt(el,key,t){if(lastHtml[key]!==t){lastHtml[key]=t;el.textContent=t}}
+let seenJobs=new Set();
+function setHtml(el,key,html){if(lastHtml[key]!==html){lastHtml[key]=html;el.innerHTML=html}}
+function animNum(el,to,fmt){const from=el._v==null?0:el._v;if(from===to){el.textContent=fmt(to);return}el._v=to;const t0=performance.now();
+  (function s(t){const k=Math.min(1,(t-t0)/700),e=1-Math.pow(1-k,3);el.textContent=fmt(from+(to-from)*e);if(k<1)requestAnimationFrame(s)})(t0)}
+const rs=n=>"₹"+Math.round(n).toLocaleString("en-IN");
+function beep(){if(!S||!S.prefs.sound)return;try{actx=actx||new(window.AudioContext||window.webkitAudioContext)();if(actx.state==="suspended")actx.resume();
+  [[880,0],[1175,.22],[1480,.44]].forEach(([f,t])=>{const o=actx.createOscillator(),g=actx.createGain();o.connect(g);g.connect(actx.destination);o.frequency.value=f;g.gain.value=.22;o.start(actx.currentTime+t);o.stop(actx.currentTime+t+.17)})}catch(e){}}
+document.addEventListener("click",()=>{try{if(actx&&actx.state==="suspended")actx.resume()}catch(e){}},{once:true});
+function popAlert(t,s){const d=document.createElement("div");d.className="alert";d.innerHTML=esc(t)+"<small>"+esc(s||"")+"</small>";$("alerts").appendChild(d);setTimeout(()=>d.remove(),6500)}
+
+/* ---------- telegram tab ---------- */
+function renderTg(){
+  const t=S.tg||{},on=!!t.on,st=t.state;let cls="",T,Sb;
+  if(!on){T="⚪ Telegram is off";Sb="Paste the bot token, then press Save & connect"}
+  else if(!t.run){cls="warn";T="🟡 Waiting for the bot process";Sb="Open the WhatsApp tab and press Reconnect - Telegram runs inside the same bot"}
+  else if(st==="ready"){cls="ok";T="🟢 Online as @"+t.user;Sb="Customers can order · you receive alerts"}
+  else if(st==="badtoken"){cls="bad";T="🔴 Wrong bot token";Sb="Copy the token again from @BotFather and save"}
+  else if(st==="error"){cls="warn";T="🟠 Can't reach Telegram";Sb=(t.err||"Check the internet")+" · retrying every 30 s"}
+  else{cls="warn";T="🟡 Connecting…";Sb="Just a moment"}
+  $("swTg").classList.toggle("on",on);$("swTgAl").classList.toggle("on",!!t.alerts);
+  $("tgLed").className="led "+cls;setTxt($("tgT"),"tgT",T);setTxt($("tgS"),"tgS",Sb);
+  setTxt($("tgTokS"),"tgTokS",t.token_set?"saved ✔ · leave empty to keep it":"not saved yet");
+  const link=st==="ready"&&t.user?"https://t.me/"+t.user:"";
+  setTxt($("tgLink"),"tgLink",link?"Customer link: "+link:"");$("tgCopy").classList.toggle("hidden",!link);$("tgCopy").dataset.link=link;
+  const lk=!!t.owner_set;$("ownLed").className="led "+(lk?"ok":"");
+  setTxt($("ownT"),"ownT",lk?"✅ Owner linked":"⚪ Not linked yet");
+  setTxt($("ownS"),"ownS",lk?"Telegram account ending …"+t.owner_tail+" gets the alerts":"Open your bot in Telegram and send the line below");
+  setTxt($("tgPin"),"tgPin",on&&t.pin?"/owner "+t.pin:"—");$("tgUnlink").classList.toggle("hidden",!lk)}
+$("swTg").onclick=async()=>{const t=S.tg||{};const r=await call("tg_save",{on:!t.on,token:"",alerts:t.alerts});toast(r&&r.msg||"Error")};
+$("tgSave").onclick=async()=>{const t=S.tg||{};const r=await call("tg_save",{on:true,token:$("tgTok").value,alerts:t.alerts});if(r&&r.ok)$("tgTok").value="";toast(r&&r.msg||"Error")};
+$("swTgAl").onclick=()=>call("tg_set_alerts",!(S.tg&&S.tg.alerts));
+$("tgPinNew").onclick=async()=>{await call("tg_new_pin");toast("New PIN ready")};
+$("tgUnlink").onclick=async()=>{await call("tg_unlink");toast("Owner unlinked")};
+$("tgTest").onclick=async()=>{const r=await call("tg_test");toast(r&&r.msg||"Error")};
+$("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$("tgCopy").dataset.link||"";ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();
+  try{document.execCommand("copy");toast("🔗 Link copied")}catch(e){toast("Copy failed")}ta.remove()};
+
+/* ---------- tabs ---------- */
+function showTab(t){tab=t;["queue","wa","tg","rules","counter"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter"}[k]).classList.toggle("hidden",k!==t)});
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
+  if(t==="counter"){if(S)loadCounter(false)}else if(counterLoaded){counterLoaded="";cReady=false;clearTimeout(cTimer);clearTimeout(cGrace);$("frame").src="about:blank"}   /* the Counter page only runs while its tab is open */
+  if(S)render()}
+document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.t));
+let cTimer=null,cGrace=null,cReady=false;
+function coverErr(msg){const c=$("cover");c.classList.remove("off");c.classList.add("err");$("ctitle").textContent="Counter could not load";$("cmsg").textContent=msg;$("cstat").textContent="Counter not loaded"}
+function counterOk(){cReady=true;clearTimeout(cTimer);clearTimeout(cGrace);$("cover").classList.add("off");$("cstat").textContent="Counter · "+(S?S.site:"");postTheme()}
+function loadCounter(force){if(!S)return;const u=S.counter_url;if(force||counterLoaded!==u){counterLoaded=u;cReady=false;$("cstat").textContent="Loading counter…";
+  const c=$("cover");c.classList.remove("off","err");$("ctitle").textContent="Loading counter…";$("cmsg").textContent="Connecting to therajesh.shop";
+  clearTimeout(cTimer);clearTimeout(cGrace);cTimer=setTimeout(()=>{if(!cReady)coverErr("It is taking too long. Check the internet connection, then Retry - or open the counter in your browser.")},20000);
+  $("frame").src=u+(force?(u.includes("?")?"&":"?")+"r="+Date.now():"")}}
+function postTheme(){const f=$("frame");try{if(S&&f.contentWindow)f.contentWindow.postMessage({type:"agent-theme",theme:S.prefs.theme==="dark"?"dark":"light"},"*")}catch(e){}}
+/* The counter page (served by the local bridge) posts this when it really loaded. This window cannot read the
+   iframe document (cross-origin: contentDocument is null), so never judge "blank" from that - v1.7 did, and
+   covered a working counter with a false error. */
+addEventListener("message",e=>{try{if(e.source!==$("frame").contentWindow||!e.data)return;
+  if(e.data.type==="agent-counter-ready"&&counterLoaded)counterOk();
+  else if(e.data.type==="agent-counter-error"&&counterLoaded&&!cReady)coverErr(e.data.msg||"The counter could not load. Press Retry, or open it in your browser.")}catch(x){}});
+$("frame").onload=()=>{if(!counterLoaded||cReady)return;let d=null;try{d=$("frame").contentDocument}catch(e){}
+  if(d&&d.URL==="about:blank")return;                       /* the iframe's first empty document, not the counter */
+  if(d&&d.body&&d.body.innerText.trim().length>20)return counterOk();
+  /* cross-origin (d is null) or still painting: ask the page to confirm, and if the load event fired but no
+     confirmation comes, uncover anyway - Reload / Open in browser stay in the bar above either way. */
+  try{$("frame").contentWindow.postMessage({type:"agent-counter-ping"},"*")}catch(e){}
+  clearTimeout(cGrace);cGrace=setTimeout(()=>{if(counterLoaded&&!cReady)counterOk()},4000)};
+$("bRetry").onclick=()=>loadCounter(true);$("bBrowser2").onclick=()=>call("open_counter_browser");
+$("bReload").onclick=()=>loadCounter(true);$("bBrowser").onclick=()=>call("open_counter_browser");
+
+/* ---------- live queue ---------- */
+const FIN=["printed","rejected","error"];let cleared=new Set();try{cleared=new Set(JSON.parse(localStorage.getItem("clrIds")||"[]"))}catch(e){}
+const isHidden=o=>cleared.has(o.id)&&FIN.includes(o.status);
+function clearBtn(n){return `<button class="fl clr" data-clear="1" title="Hide finished jobs from this list">🧹 Clear${n?` (${n})`:""}</button>`}
+function doClear(){if(!S)return;const ids=S.queue.filter(o=>FIN.includes(o.status)&&!cleared.has(o.id)).map(o=>o.id);if(!ids.length){toast("Nothing to clear");return}ids.forEach(i=>cleared.add(i));try{localStorage.setItem("clrIds",JSON.stringify([...cleared].slice(-500)))}catch(e){}toast("🧹 Cleared "+ids.length+" finished job"+(ids.length>1?"s":""));renderQueue()}
+const FILTERS=[["all","All"],["web","🌐 Web"],["p2p","⚡ P2P"],["whatsapp","💬 WhatsApp"],["telegram","✈️ Telegram"],["cash","💵 Cash pending"],["active","🖨 Printing"]];
+$("filters").innerHTML=clearBtn(0)+FILTERS.map(([k,l])=>`<button class="fl" data-f="${k}">${l}</button>`).join("");
+$("filters").onclick=e=>{if(e.target.closest("[data-clear]")){doClear();return}const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;if(S)renderQueue()}};
+const STAT={wa_wait:["Choosing B&W / Color","info"],pay_choose:["Choosing payment","info"],pay_wait:["Waiting for UPI","info pulse"],cash_wait:["💵 Cash Pending","amber pulse"],pending:["Waiting approval","amber"],approved:["Printing…","blue pulse"],printing:["Printing…","blue pulse"],printed:["Printed","ok"],error:["Failed","bad"],rejected:["Cancelled","mute"]};
+function payBadge(o){if(o.pay_status==="paid")return["✅ Paid via UPI","ok"];if(o.status==="cash_wait")return["💵 Cash - Waiting Approval","amber pulse"];
+  if(o.pay_status==="cash_received")return["💵 Cash received","ok"];if(o.pay_status==="free")return["🎁 No charge","info"];if(o.status==="pay_wait")return["⏳ Unpaid","mute"];return["⏳ Unpaid","mute"]}
+function actions(o){const a=[],f=o.has_files;
+  if(o.status==="cash_wait")a.push(["✅ Cash Received — Print Now","cash","go cashbtn"]);
+  else if(o.status==="pay_wait")a.push(["💵 Took cash instead — Print","cash","warn"]);
+  else if(["wa_wait","pay_choose"].includes(o.status))a.push(["💵 Cash Received — Print Now","cash","warn"]);
+  else if(["pending","error"].includes(o.status))a.push([o.status==="error"?"🔁 Retry Print":"🖨️ Approve & Print","approve","go"]);
+  if(f&&!["rejected"].includes(o.status))a.push(["👁️ Preview","preview",""]);
+  if(["printed","error"].includes(o.status)&&f)a.push(["🔄 Reprint","reprint",""]);
+  if(["wa_wait","pay_choose","pay_wait","cash_wait","pending","error","approved"].includes(o.status))a.push(["🗑️ Cancel","reject","red"]);
+  return a}
+const ago=ms=>{const s=Math.max(0,(Date.now()-ms)/1000);return s<60?"just now":s<3600?Math.floor(s/60)+" min ago":Math.floor(s/3600)+" h ago"};
+const P2P_TXT={online:["ok","⚡ P2P first priority · Receiver online","direct orders print before Web / WhatsApp / Telegram · no Cloudflare requests"],connecting:["warn","⏳ P2P Receiver: Connecting…",""],reconnecting:["warn","🔄 P2P Receiver: Reconnecting…",""],
+  offline:["bad","⛔ P2P Receiver: Offline","check the internet connection"],busy:["bad","⚠ P2P Receiver: ID in use","another counter (browser tab / other PC) already receives P2P files – close it"],
+  outdated:["bad","⚠ P2P Receiver: website out of date","deploy the new p2p-counter.js / counter.js to Cloudflare"],off:["","⚪ P2P Receiver: Off","turn it on in Printers & Rules"]};
+let p2pLoaded="";
+function syncStatus(){const el=$("statusStrip");if(!el)return;
+  const conn={ok:["ok","● Agent live"],badkey:["bad","● Wrong Agent Key"],offline:["bad","● Agent offline"],paused:["warn","● Paused"]}[S.conn]||["warn","● Agent starting…"];
+  const w=S.wa||{},wa=w.state==="ready"?["ok","WhatsApp connected"]:w.state==="qr"?["warn","WhatsApp: scan QR"]:["bad","WhatsApp offline"];
+  const p=S.p2p||{},p2=!p.enabled?["mute","P2P off"]:p.state==="online"?["ok","P2P live · receiving files"]:["warn","P2P "+(p.state||"connecting")];
+  const pr=(S.printers||[]),on=pr.filter(x=>x.state==="Online"||x.state==="Printing").length;
+  const prt=pr.length?(on?["ok","Printer ready ("+on+"/"+pr.length+")"]:["bad","Printer offline"]):["warn","No printer found"];
+  setHtml(el,"statusstrip",[p2,conn,wa,prt].map(x=>`<span class="b ${x[0]}">${x[1]}</span>`).join(""))}
+let p2pReloadAt=0;
+function syncP2p(){const p=S.p2p||{};const want=p.enabled&&p.url?p.url:"";if(want!==p2pLoaded){p2pLoaded=want;$("p2pRx").src=want||"about:blank"}
+  /* fast reconnect: receiver stale/offline/busy -> reload it (max once per 20 s), P2P must come back first */
+  if(want&&["offline","busy","reconnecting","connecting"].includes(p.state)&&Date.now()-p2pReloadAt>20000){p2pReloadAt=Date.now();$("p2pRx").src="about:blank";setTimeout(()=>{if(p2pLoaded)$("p2pRx").src=p2pLoaded},350)}
+  const x=P2P_TXT[p.state]||P2P_TXT.off;setHtml($("p2pBar"),"p2pbar",`<span class="b ${x[0]}">${x[1]}</span>${x[2]?`<span>${x[2]}</span>`:""}`)}
+function renderQueue(){
+  const q=S.queue.slice(),rank=o=>o.status==="cash_wait"?0:["pending","pay_wait","pay_choose","wa_wait","error"].includes(o.status)?1:["approved","printing"].includes(o.status)?2:3;
+  /* P2P first: active P2P, then other active, finished last; oldest P2P first */
+  q.sort((a,b)=>(FIN.includes(a.status)?1:0)-(FIN.includes(b.status)?1:0)||(b.p2p?1:0)-(a.p2p?1:0)||rank(a)-rank(b)||(a.p2p&&b.p2p?a.created_at-b.created_at:b.created_at-a.created_at));
+  const pend=q.filter(o=>o.status==="cash_wait").length,st=S.stats||{};
+  animNum($("kUpi"),(st.upi&&st.upi.amount)||0,rs);animNum($("kCash"),(st.cash&&st.cash.amount)||0,rs);animNum($("kPages"),st.pages||0,n=>Math.round(n).toLocaleString("en-IN"));animNum($("kPend"),pend,n=>Math.round(n));
+  $("kPendBox").classList.toggle("hot",pend>0);
+  const bd=$("bdCash");bd.textContent=pend;bd.classList.toggle("hidden",!pend);
+  setHtml($("filters"),"flt",clearBtn(q.filter(o=>FIN.includes(o.status)&&!cleared.has(o.id)).length)+FILTERS.map(([k,l])=>`<button class="fl ${filter===k?"on":""}" data-f="${k}">${l}${k==="cash"&&pend?` (${pend})`:""}</button>`).join(""));
+  const list=q.filter(o=>!isHidden(o)).filter(o=>filter==="all"||(filter==="web"&&o.source==="web"&&!o.p2p)||(filter==="p2p"&&o.p2p)||(filter==="whatsapp"&&o.source==="whatsapp")||(filter==="telegram"&&o.source==="telegram")||(filter==="cash"&&o.status==="cash_wait")||(filter==="active"&&["approved","printing"].includes(o.status)));
+  if(!S.has_key)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>🔑</big>Enter your Agent key in ⚙ Settings to start.</div>`);
+  if(!list.length)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>${S.server_ok?"🌤️":"📡"}</big>${S.server_ok?"No print jobs here yet. New website, WhatsApp and cash orders appear instantly.":esc(S.server_err||"Connecting…")}</div>`);
+  setHtml($("jobs"),"jobs",list.map(o=>{const src=o.p2p?["⚡ P2P Direct","p2p"]:o.source==="whatsapp"?["💬 WhatsApp","wa"]:o.source==="telegram"?["✈️ Telegram","tg"]:o.source==="counter"?["🖥 Counter","ct"]:["🌐 Web","web"],sb=STAT[o.status]||[o.status,"mute"],pb=payBadge(o);
+    const ext=((o.file_name||"").split(".").pop()||"").toUpperCase().slice(0,4),kindT={passport:"PASSPORT",id:"ID CARD",photo:"PHOTO"}[o.kind]||"FILE";
+    const thumb=o.has_files?`<button class="jthumb" data-a="preview" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}" title="Preview">${o.thumb?`<img src="${o.thumb}" alt="">`:`<span class="tile"><b>${esc(ext||kindT)}</b>${kindT}</span>`}${o.file_count>1?`<span class="cnt">+${o.file_count-1}</span>`:""}</button>`:"";
+    return `<div class="job glass a-${o.status==="cash_wait"?"cash":src[1]} ${seenJobs.has(o.id)?"still":"fade"} ${o.status==="cash_wait"?"cash":""}">
+      ${thumb}
+      <div class="jh"><span class="src ${src[1]}">${src[0]}</span><div class="amt">${rs(o.amount)}</div></div>
+      <div class="tok">${o.token?"#"+esc(o.token):esc(o.id)}</div>
+      <div class="who">${esc(o.name||"Customer")}${o.phone?" · 📞 +"+esc(o.phone.replace(/^\+/,"")):""} · 🕒 ${ago(o.created_at)}</div>
+      <div class="meta"><span class="b">${o.kind==="passport"?"🪪 "+(o.photos?o.photos+" photos · ":"")+(o.sheets||o.copies)+" sheet(s)":"📄 "+(o.pages||"–")+" pg × "+o.copies}</span><span class="b ${o.color?"col":"bw"}">${o.color?"🌈 Color":"⚫ B&W"}</span><span class="b">${esc(o.paper)}</span><span class="b ${pb[1]}">${pb[0]}</span><span class="b ${sb[1]}">${o.status==="cash_wait"?"💵 Cash Pending: "+rs(o.amount):sb[0]}</span>${o.local&&!["approved","printing"].includes(o.status)?`<span class="b mute">${esc(o.local)}</span>`:""}${o.note?`<span class="b bad">${esc(o.note)}</span>`:""}</div>
+      <div class="acts">${actions(o).map(([l,a,c])=>`<button class="btn ${c}" data-a="${a}" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}">${l}</button>`).join("")}</div></div>`}).join(""));
+}
+$("jobs").onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;const id=b.dataset.id,a=b.dataset.a;
+  if(a==="reject"&&!confirm("Cancel this order and delete the file?"))return;
+  const p2p=b.dataset.p2p==="1";b.disabled=true;const r=await call(a==="preview"?(p2p?"p2p_preview":"preview"):(p2p?"p2p_action":"order_action"),...(a==="preview"?[id]:[id,a]));
+  if(r&&r.ok===false){toast("⚠ "+(r.error||"Failed"));b.disabled=false}else if(a==="preview")b.disabled=false;else if(a!=="preview")toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reject:"Cancelled",reprint:"🔄 Reprint started"}[a])};
+function notifyNew(){
+  const cur={};S.queue.forEach(o=>cur[o.id]=o.status);
+  if(seen){let hit=null;S.queue.forEach(o=>{const was=seen[o.id];
+    if(was===undefined&&["wa_wait","pay_choose","cash_wait","pending","approved"].includes(o.status)&&o.source!=="counter")hit=hit||[o.p2p?"⚡ New P2P file":o.source==="whatsapp"?"💬 New WhatsApp file":o.source==="telegram"?"✈️ New Telegram file":"🌐 New print job",(o.name||"Customer")];
+    if(o.status==="cash_wait"&&was!==undefined&&was!=="cash_wait")hit=["💵 Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"];
+    if(o.status==="cash_wait"&&was===undefined)hit=["💵 Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"]});
+    if(hit){beep();popAlert(hit[0],hit[1])}}
+  seen=cur}
+
+/* ---------- whatsapp tab ---------- */
+const WA_TXT={ready:["ok","🟢 Connected"],qr:["warn","🟡 Scan the QR code"],authenticated:["warn","🟡 Logging in…"],starting:["warn","🟡 Starting…"],disconnected:["bad","🔴 Disconnected – reconnecting"],error:["bad","🔴 Problem – see the log"],stopped:["bad","⚪ Stopped"]};
+function renderWa(){
+  const w=S.wa,p=w.problem;let cls="bad",t="⚪ Stopped",sub="";
+  if(w.installing){cls="warn";t="🟡 Installing WhatsApp parts…";sub="This takes a few minutes. Keep the window open."}
+  else if(p){t={no_node:"🔴 Node.js is not installed",no_modules:"🔴 WhatsApp parts are not installed yet",no_script:"🔴 local-print-server.js is missing",no_key:"🔴 Enter the Agent key first"}[p];}
+  else{const x=WA_TXT[w.state]||WA_TXT.stopped;cls=x[0];t=x[1];if(w.state==="ready")sub=w.number?"Connected: +"+w.number:"";if(w.state==="qr")sub="Open WhatsApp ▸ Linked devices ▸ Link a device"}
+  $("waLed").className="led "+cls;$("waT").textContent=t;$("waS").textContent=sub;
+  $("waDot").className="dot "+(w.state==="ready"?"ok":w.state==="qr"||w.installing?"warn":"bad");
+  const showQr=!p&&w.state==="qr";$("waQrWrap").classList.toggle("hidden",!showQr);
+  if(showQr&&$("qrDraw")._q!==w.qr){$("qrDraw")._q=w.qr;const d=$("qrDraw");d.innerHTML="";
+    if(w.qr_img){const i=document.createElement("img");i.src=w.qr_img;i.width=260;i.height=260;d.appendChild(i)}else if(window.QRCode)new QRCode(d,{text:w.qr,width:260,height:260,correctLevel:QRCode.CorrectLevel.L});else d.textContent="QR library could not load (internet?)"}
+  const pr=$("waProb");pr.classList.toggle("hidden",!p);
+  if(p)pr.innerHTML={no_node:`<p>The WhatsApp bot needs <b>Node.js</b> (free).</p><button class="btn pri" data-w="node">⬇ Download Node.js</button>`,
+    no_modules:`<p>One-time setup: install the WhatsApp parts (needs internet and Google Chrome or Microsoft Edge on this PC).</p><button class="btn pri" data-w="install">📦 Install WhatsApp parts</button>`,
+    no_script:`<p>Put <b>local-print-server.js</b> and <b>package.json</b> in the same folder as this app.</p><button class="btn" data-w="folder">📂 Open app folder</button>`,no_key:`<p>Open ⚙ Settings and enter the Agent key.</p>`}[p]||"";
+  setHtml($("waBtns"),"wab",p?"":(w.running?`<button class="btn" data-w="reconnect">🔄 Reconnect</button><button class="btn red" data-w="logout">🚪 Logout / Unlink</button><button class="btn" data-w="stop">⏹ Stop</button>`:`<button class="btn go" data-w="start">▶ Start WhatsApp bot</button>`));
+  renderWaLog();renderWaExtra()}
+/* ---------- whatsapp: coloured log, today's cards, shop switch, messages, daily report ---------- */
+let waLogFilter="all",waCfgInit=false;
+function waCls(l){
+  if(/❌|⚠️|FAILED|failed|error|could not|Could not|problem|disconnected|stopped|keeps stopping/i.test(l))return"bad";
+  if(/💬/.test(l))return"msg";
+  if(/🌙|💰|📨|🏪/.test(l))return"warn";
+  if(/✅|🎉|🖨|🔐|📊|WhatsApp connected|printed|authenticated/i.test(l))return"ok";
+  return"dim"}
+function renderWaLog(){
+  const lg=$("waLog"),end=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-30,all=(S.wa&&S.wa.log)||[];
+  let last=-1;all.forEach((l,i)=>{if(/WhatsApp connected \+\d+\s*$/.test(l))last=i});          /* the repeated "connected" lines: keep only the newest */
+  const rows=all.map((l,i)=>[l,i]).filter(([l,i])=>!(/WhatsApp connected \+\d+\s*$/.test(l)&&i!==last)).map(([l])=>[l,waCls(l)])
+    .filter(([l,c])=>waLogFilter==="all"||(waLogFilter==="bad"&&c==="bad")||(waLogFilter==="msg"&&(c==="msg"||c==="warn")));
+  const html=rows.map(([l,c])=>{const m=/^(\d\d:\d\d:\d\d) (.*)$/.exec(l);return`<div class="ll ${c}">${m?`<span class="lt">${m[1]}</span> ${esc(m[2])}`:esc(l)}</div>`}).join("");
+  setHtml(lg,"waLog",html||`<div class="ll dim">${waLogFilter==="bad"?"✅ No problems":"Nothing yet."}</div>`);if(end)lg.scrollTop=1e9;
+  document.querySelectorAll("#segLog button").forEach(b=>b.classList.toggle("on",b.dataset.lf===waLogFilter))}
+$("segLog").onclick=e=>{const b=e.target.closest("[data-lf]");if(b){waLogFilter=b.dataset.lf;renderWaLog()}};
+$("lgClear").onclick=()=>call("wa_log_clear");
+$("lgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=window.plainText($("waLog"));ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();
+  try{document.execCommand("copy");toast("📋 Log copied")}catch(e){toast("Copy failed")}ta.remove()};
+function renderWaExtra(){
+  const w=S.wa_cfg||{},t0=new Date().setHours(0,0,0,0),q=(S.queue||[]).filter(o=>o.source==="whatsapp"&&(o.created_at||0)>=t0);
+  const sum=a=>a.reduce((s,o)=>s+(Number(o.amount)||0),0),paid=q.filter(o=>["approved","printing","printed"].includes(o.status)),cash=q.filter(o=>o.status==="cash_wait"),done=q.filter(o=>o.status==="printed");
+  animNum($("wkAll"),q.length,n=>Math.round(n));animNum($("wkPaid"),paid.length,n=>Math.round(n));animNum($("wkCash"),cash.length,n=>Math.round(n));animNum($("wkDone"),done.length,n=>Math.round(n));
+  setTxt($("wkAllS"),"wkAllS",q.length?"received today":"nothing yet");setTxt($("wkPaidS"),"wkPaidS",paid.length?rs(sum(paid)):"—");
+  setTxt($("wkCashS"),"wkCashS",cash.length?rs(sum(cash))+" to collect":"nothing pending");setTxt($("wkDoneS"),"wkDoneS",done.length?"handed to customers":"—");
+  $("wkCashBox").classList.toggle("hot",cash.length>0);
+  const closed=!!w.closed;$("swShop").classList.toggle("on",!closed);
+  setTxt($("shopT"),"shopT",closed?"🌙 Shop is closed":"🏪 Shop is open");
+  setTxt($("shopS"),"shopS",closed?"Customers who message get the automatic 'closed' reply (once per hour per customer). Running prints are not stopped.":"The bot is answering customers normally.");
+  setTxt($("rLast"),"rLast",w.report_last?"Last report sent: "+w.report_last:"");
+  if(S.wa_cfg&&!waCfgInit){waCfgInit=true;$("mClosed").value=w.msg_closed;$("mWelcome").value=w.msg_welcome;$("mPrice").value=w.msg_price;$("mReady").value=w.msg_ready;
+    $("swRep").classList.toggle("on",!!w.report_on);$("rTime").value=w.report_time;$("rTo").value=w.report_to}}
+$("swShop").onclick=()=>call("wa_set_closed",!(S.wa_cfg&&S.wa_cfg.closed));
+$("mSave").onclick=async()=>{const r=await call("wa_save_msgs",{closed:$("mClosed").value,welcome:$("mWelcome").value,price:$("mPrice").value,ready:$("mReady").value});toast(r&&r.ok?"✔ Messages saved":"Could not save")};
+$("mReset").onclick=()=>{const w=S.wa_cfg||{};$("mClosed").value=w.default_closed||"";$("mWelcome").value="";$("mPrice").value=w.default_price||"";$("mReady").value="";toast("Default restored – press Save")};
+$("swRep").onclick=()=>$("swRep").classList.toggle("on");
+$("rSave").onclick=async()=>{const r=await call("wa_save_report",{on:$("swRep").classList.contains("on"),time:$("rTime").value,to:$("rTo").value});toast(r&&r.msg||"Could not save")};
+$("rNow").onclick=async()=>{toast("Sending…");const r=await call("wa_report_now");toast(r&&r.msg||"Error")};
+$("pWa").onclick=async e=>{const b=e.target.closest("[data-w]");if(!b)return;const k=b.dataset.w;
+  if(k==="logout"&&!confirm("Unlink this WhatsApp number from the shop PC?\nYou will have to scan a new QR code."))return;
+  const fn={node:()=>call("open_url","https://nodejs.org/en/download"),install:()=>call("wa_install"),folder:()=>call("wa_folder"),reconnect:()=>call("wa_reconnect"),logout:()=>call("wa_logout"),stop:()=>call("wa_stop"),start:()=>call("wa_start")}[k];if(fn)fn()};
+
+/* ---------- printers & rules ---------- */
+const ROLES=[["bw","1","🖨","Document B&W","A4 black & white"],["color","2","🎨","Document Colour","A4 colour prints"],["photo","3","🖼","Photo 4×6","Photo prints, high quality"],["passport","4","🪪","Passport","Passport photo sheets"],["id","5","💳","ID Card","ID / PVC card sheets"],["a3","6","📄","A3","Large A3 prints"]];
+const PAPERS=["A4","A3","A5","letter","legal"],PAPERS_PP=["4x6","A4"],PAPERS_ID=["A4","4x6"];
+ROLES.forEach(([k,n,ic,t,sub])=>{const d=document.createElement("div");d.className="pc";
+  const papers=k==="passport"?PAPERS_PP:k==="id"?PAPERS_ID:PAPERS;
+  const extra=k==="photo"?`<label><input type="radio" name="fit" value="contain"> Whole photo (no crop)</label><label><input type="radio" name="fit" value="cover"> Fill 4×6 (crop edges)</label><button class="mini" data-act="prefs">⚙ Photo quality…</button><button class="mini" data-act="queue">＋ Create photo queue</button>`
+   :k==="a3"?`<button class="mini" data-act="prefs">⚙ Printer preferences…</button>`
+   :`<div class="pl">Paper &amp; tray</div><div class="two"><select id="pap_${k}">${papers.map(p=>`<option>${p}</option>`).join("")}</select><input type="text" id="bin_${k}" placeholder="Tray" maxlength="2" title="Paper tray number (optional)"></div><button class="mini" data-act="prefs">${k==="passport"||k==="id"?"⚙ Photo quality…":"⚙ Printer preferences…"}</button>`;
+  const dup=(k==="photo"||k==="passport")?"":`<div class="dup"><label for="dup_${k}">Default print side — customer choice on the order wins</label><select id="dup_${k}"><option value="single">Single-Sided (1-Side)</option><option value="duplex">Duplex (Both Sides)</option></select></div>`;
+  d.innerHTML=`<div class="ic">${ic}</div><h3>${t}<span class="autob hidden" id="auto_${k}">AUTO</span></h3><div class="sub">${sub}</div><div class="pl">Printer</div><select id="sel_${k}"></select><hr>${extra}${dup}<div class="pill" id="pill_${k}">Select a printer</div>`;
+  $("grid").appendChild(d);d.querySelector("select").onchange=e=>call("set_role",k,e.target.value);
+  d.querySelectorAll("[data-act]").forEach(b=>b.onclick=async()=>{const r=await call(b.dataset.act==="prefs"?"printer_prefs":"make_queue",k);if(r&&r.msg)toast(r.msg)});
+  const pp=d.querySelector("#pap_"+k);if(pp)pp.onchange=e=>call("set_pref","paper_"+k,e.target.value);
+  const bb=d.querySelector("#bin_"+k);if(bb)bb.onchange=e=>call("set_pref","bin_"+k,e.target.value);
+  const dd=d.querySelector("#dup_"+k);if(dd)dd.onchange=e=>{call("set_pref","duplex_"+k,e.target.value);toast(e.target.value==="duplex"?"Duplex ON – prints on both sides (printer must support auto-duplex)":"Single-sided printing")}});
+document.querySelectorAll("input[name=fit]").forEach(r=>r.onchange=e=>call("set_photo_fit",e.target.value));
+$("swAuto").onclick=()=>call("set_flag","autoprint",!(S.flags&&S.flags.autoprint));
+$("swKeep").onclick=()=>call("set_flag","keepfiles",!(S.flags&&S.flags.keepfiles));
+$("swSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
+$("swP2p").onclick=()=>call("set_pref","p2p_receiver",S.prefs.p2p_receiver===false);
+$("segBot").onclick=e=>{const b=e.target.closest("[data-v]");if(b)call("set_flag","wabot",b.dataset.v)};
+$("bSave").onclick=async()=>{await call("save_all");toast("✔ Settings saved")};
+let wasSyncing=false;async function doSync(){const b=$("bSyncSide");if(b.disabled)return;b.disabled=true;b.classList.add("spin");b.lastChild.textContent=" Syncing…";const r=await call("sync_now");if(r&&r.syncing===false){b.disabled=false;b.classList.remove("spin");b.lastChild.textContent=" Sync"}}
+$("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
+$("bRef").onclick=async()=>{await call("refresh_printers");toast("Printer list refreshed")};
+$("bAuto").onclick=async()=>{toast("Reading printer capabilities from Windows…");const r=await call("auto_detect");toast(r&&r.msg||"Auto-detect finished")};
+$("bPoster").onclick=()=>call("open_poster");
+$("sidePoster").onclick=()=>{const d=document.createElement("div");d.className="ov";d.innerHTML='<div class="modal posterbig"><h3>Scan to Print</h3><p>Upload from your phone \u00b7 Pay UPI or cash \u00b7 Collect your print at the counter</p><img alt="QR code for therajesh.shop" src="'+$("sidePoster").querySelector("img").src+'"><b style="font-size:19px">therajesh.shop</b><p style="margin-top:2px">Digital Seva Kendra</p><div class="btnbar" style="justify-content:center"><button class="btn pri" id="posterOpen">Open / Print poster</button><button class="btn" id="posterClose">Close</button></div></div>';document.body.appendChild(d);d.onclick=e=>{if(e.target===d)d.remove()};d.querySelector("#posterClose").onclick=()=>d.remove();d.querySelector("#posterOpen").onclick=()=>call("open_poster")};
+$("bPause").onclick=()=>call("toggle_pause");
+const STATE_UI={Online:["● Printer Ready","ok"],Printing:["● Printing…","info"],Offline:["● Printer Offline","bad"],Error:["● Printer Error","warn"]};
+function renderRules(){
+  const f=S.flags||{};$("swAuto").classList.toggle("on",f.autoprint!==false);$("swKeep").classList.toggle("on",!!f.keepfiles);$("swSound").classList.toggle("on",!!S.prefs.sound);$("swP2p").classList.toggle("on",S.prefs.p2p_receiver!==false);
+  document.querySelectorAll("#segBot button").forEach(b=>b.classList.toggle("on",b.dataset.v===(f.wabot||"ask")));
+  [["stAuto",f.autoprint!==false],["stKeep",!!f.keepfiles],["stSound",!!S.prefs.sound],["stP2p",S.prefs.p2p_receiver!==false]].forEach(([id,on])=>{const e=$(id);e.textContent=on?"ON":"OFF";e.classList.toggle("on",on)});
+  $("stBot").textContent=(f.wabot||"ask")==="instant"?"INSTANT B&W":"ASK FIRST";
+  const nk=S.printers.map(p=>p.name).join("|"),by={};S.printers.forEach(p=>by[p.name]=p.state);
+  ROLES.forEach(([k])=>{const sel=$("sel_"+k);
+    if(nk!==namesKey||sel.options.length===0)sel.innerHTML='<option value=""></option>'+S.printers.map(p=>`<option>${esc(p.name)}</option>`).join("");
+    const ab=$("auto_"+k);if(ab)ab.classList.toggle("hidden",!(S.profiles_auto&&S.profiles_auto[k]));
+    if(document.activeElement!==sel)sel.value=S.roles[k]||"";
+    const pp=$("pap_"+k);if(pp&&document.activeElement!==pp)pp.value=S.prefs["paper_"+k]||"A4";const bb=$("bin_"+k);if(bb&&document.activeElement!==bb)bb.value=S.prefs["bin_"+k]||"";const dd=$("dup_"+k);if(dd&&document.activeElement!==dd)dd.value=S.prefs["duplex_"+k]||"single";
+    const name=S.roles[k],st=by[name],pill=$("pill_"+k);
+    if(!name){pill.textContent="Select a printer";pill.className="pill"}else if(!st){pill.textContent="● Printer not found";pill.className="pill bad"}else{const u=STATE_UI[st]||["● "+st,""];pill.textContent=u[0];pill.className="pill "+u[1]}});
+  namesKey=nk;document.querySelectorAll("input[name=fit]").forEach(r=>r.checked=(r.value===S.photo_fit));
+  const lg=$("log"),end=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-30;setTxt(lg,"log",S.log.slice(-100).join("\n"));if(end)lg.scrollTop=1e9}
+
+/* ---------- header / theme / settings ---------- */
+$("bTheme").onclick=()=>call("set_pref","theme",S.prefs.theme==="dark"?"light":"dark");
+$("bSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
+$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;$("ov").classList.remove("hidden")};
+/* ---------- Tools / Dependencies check (v2.1) ---------- */
+let toolsTimer=null,toolsPending=null;
+function renderTools(st){
+  const busy=st.checking||st.installing;
+  $("toolsRecheck").disabled=!!busy;$("toolsRecheck").textContent=st.checking?"Checking…":"↻ Recheck";
+  if(!st.items||!st.items.length){$("toolsList").innerHTML='<div class="toolrow"><div class="tm"><b>Checking this PC…</b><p>Looking for every tool the agent needs.</p></div><span class="tstat chk">Checking</span></div>'}
+  else $("toolsList").innerHTML=st.items.map(i=>{
+    const installing=st.installing===i.id;
+    const stat=installing?'<span class="tstat chk">Installing…</span>':i.status==="installed"?'<span class="tstat ok">Installed</span>':'<span class="tstat bad">Missing</span>';
+    const btn=i.action?`<button class="btn sm ${i.level==="Required"?"pri":""}" data-tool="${esc(i.id)}" ${busy?"disabled":""}>${esc(i.action_label||"Download / Install")}</button>`:"";
+    return `<div class="toolrow"><div class="tm"><b>${esc(i.name)}</b><span class="lvl ${i.level==="Optional"?"opt":""}">${esc(i.level)}</span><p>${esc(i.purpose)}</p>${i.detail?`<div class="det">${esc(i.detail)}</div>`:""}</div><div class="tr">${stat}${btn}</div></div>`}).join("");
+  document.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>askToolInstall(b.dataset.tool,st));
+  const m=$("toolsMsg");m.textContent=st.error||st.msg||"";m.className="toolsmsg"+(st.error?" err":"");
+  if(busy&&!toolsTimer)toolsTimer=setInterval(pollTools,1200);
+  if(!busy&&toolsTimer){clearInterval(toolsTimer);toolsTimer=null}
+}
+async function pollTools(){try{renderTools(await A().tools_state())}catch(e){}}
+function askToolInstall(id,st){
+  const i=(st.items||[]).find(x=>x.id===id);if(!i)return;toolsPending=id;
+  const c=$("toolsConfirm");c.classList.remove("hidden");
+  c.innerHTML=`<b>${esc(i.action_label||"Install")} — ${esc(i.name)}?</b><div style="margin:6px 0 12px">${esc(i.confirm||"")}</div><span class="row"><button class="btn" id="toolNo">Cancel</button><button class="btn pri" id="toolYes">Yes, continue</button></span>`;
+  c.scrollIntoView({behavior:"smooth",block:"nearest"});
+  $("toolNo").onclick=()=>{toolsPending=null;c.classList.add("hidden")};
+  $("toolYes").onclick=async()=>{c.classList.add("hidden");try{renderTools(await A().tools_install(toolsPending))}catch(e){toast("Error: "+(e&&e.message||e))}toolsPending=null};
+}
+$("bTools").onclick=async()=>{$("toolsOv").classList.remove("hidden");$("toolsConfirm").classList.add("hidden");
+  renderTools({checking:true,installing:"",items:[],msg:"",error:""});
+  try{renderTools(await A().tools_check())}catch(e){renderTools({checking:false,installing:"",items:[],msg:"",error:"Check failed: "+(e&&e.message||e)})}};
+$("toolsRecheck").onclick=async()=>{try{renderTools(await A().tools_check())}catch(e){}};
+$("toolsClose").onclick=()=>{$("toolsOv").classList.add("hidden");if(toolsTimer){clearInterval(toolsTimer);toolsTimer=null}};
+$("toolsOv").onclick=e=>{if(e.target===$("toolsOv"))$("toolsClose").click()};
+$("fCancel").onclick=()=>$("ov").classList.add("hidden");
+$("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
+$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");counterLoaded="";if(tab==="counter")loadCounter(true);
+  const p=r&&r.pin;toast(p==="wrong"?"⚠ Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"✔ Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
+function render(){
+  if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";postTheme()}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"☀️":"🌙";$("bSound").textContent=S.prefs.sound?"🔔":"🔕";
+  const c=S.conn,m={ok:["● Agent live","Connected & ready","ok"],badkey:["● Wrong Agent Key","Open Settings and fix the key","bad"],offline:["● Offline","No internet / website unreachable","bad"],paused:["● Paused","Printing is on hold","warn"]}[c]||["● Starting…","Please wait",""];
+  $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync";if(wasSyncing&&!S.syncing)toast(S.sync_err?"⚠ Sync failed: "+S.sync_err:"✔ Synced — up to date");wasSyncing=!!S.syncing}
+  $("bPause").textContent=S.paused?"▶ Resume Printing":"⏸ Pause Printing";$("bPause").classList.toggle("on",S.paused);
+  const cashN=S.queue.filter(o=>o.status==="cash_wait").length;$("bdCash").textContent=cashN;$("bdCash").classList.toggle("hidden",!cashN);
+  $("waDot").className="dot "+(S.wa.state==="ready"?"ok":S.wa.state==="qr"||S.wa.installing?"warn":"bad");
+  {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
+  syncStatus();syncP2p();                        /* the hidden P2P receiver keeps running on every tab */
+  notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
+  if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="tg")renderTg();else if(tab==="rules")renderRules()}
+let active=true,tick=null,busy=false;
+async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_state();render();if(tab==="counter"&&counterLoaded&&S.counter_url.replace(/theme=(dark|light)/,"theme=x")!==counterLoaded.replace(/theme=(dark|light)/,"theme=x"))loadCounter(false);
+  if(firstState){firstState=false;if(S.open_counter&&S.has_key)showTab("counter");if(!S.has_key){$("bSettings").click();toast("Enter your Agent key to start")}}}catch(e){}busy=false}
+function schedule(){clearInterval(tick);tick=active?setInterval(refresh,2000):null}
+window.__setActive=function(on){active=!!on;document.documentElement.classList.toggle("paused",!active);if(active)refresh();schedule()};   /* called by the app when the window is hidden / shown */
+document.addEventListener("visibilitychange",()=>window.__setActive(!document.hidden));
+function boot(){refresh();schedule()}
+if(window.pywebview&&window.pywebview.api)boot();else window.addEventListener("pywebviewready",boot);
+</script>
+<script>
+/* ---- emoji -> SVG icons: every emoji in the page text is swapped for a vector icon (also text that is added later) ---- */
+(function(){try{
+var M={"📋": "clip", "💬": "chat", "✈": "send", "🖨": "printer", "🖥": "monitor", "🔔": "bell", "🔕": "bellx", "🌙": "moon", "☀": "sun", "⚙": "gear", "📲": "phone", "📱": "phone", "💵": "cash", "💰": "coin", "📄": "file", "⏳": "hourglass", "🏪": "store", "📊": "chart", "✅": "okc", "✔": "check", "✖": "x", "❌": "xc", "⚠": "alert", "⚡": "zap", "🔄": "refresh", "🔁": "refresh", "💾": "save", "🌐": "globe", "📨": "mail", "🎉": "spark", "📜": "doc", "🗑": "trash", "🔑": "key", "🔗": "link", "🔐": "lock", "🔒": "lock", "🔓": "unlock", "⬇": "down", "⏸": "pause", "▶": "play", "⏹": "stop", "⏻": "power", "✍": "pen", "👋": "smile", "⏰": "clock", "🕒": "clock", "🧾": "receipt", "👑": "crown", "🧭": "compass", "⌨": "kbd", "💡": "bulb", "🎁": "gift", "👁": "eye", "⛔": "ban", "🌤": "cloudsun", "📡": "radio", "📞": "call", "🌈": "palette", "📦": "box", "📂": "folder", "🚪": "logout", "🎨": "palette", "🖼": "image", "🧹": "eraser", "🔴": ["dot", "#ef4444"], "🟡": ["dot", "#eab308"], "🟢": ["dot", "#22c55e"], "🟠": ["dot", "#f97316"], "⚪": "dotw", "⚫": "dot"};
+var re=new RegExp("("+Object.keys(M).join("|")+")\\uFE0F?","g"),NS="http://www.w3.org/2000/svg",XL="http://www.w3.org/1999/xlink";
+var SKIP={SCRIPT:1,STYLE:1,TEXTAREA:1,INPUT:1,OPTION:1,SELECT:1,TITLE:1,svg:1,SVG:1};
+function skipped(n){for(var p=n.parentNode;p;p=p.parentNode){if(p.nodeType===1&&(SKIP[p.nodeName]||(p.hasAttribute&&p.hasAttribute("data-keep-emoji"))))return true}return false}
+function icon(e){var v=M[e],name=typeof v==="string"?v:v[0],s=document.createElementNS(NS,"svg"),u=document.createElementNS(NS,"use");
+  s.setAttribute("class","vi"+(name==="dot"?" dotc":""));s.setAttribute("data-e",e);s.setAttribute("aria-hidden","true");
+  if(typeof v!=="string")s.style.color=v[1];u.setAttribute("href","#i-"+name);u.setAttributeNS(XL,"xlink:href","#i-"+name);s.appendChild(u);return s}
+function fix(t){var s=t.nodeValue;re.lastIndex=0;if(!re.test(s)||skipped(t))return;re.lastIndex=0;
+  var f=document.createDocumentFragment(),last=0,m;while((m=re.exec(s))){if(m.index>last)f.appendChild(document.createTextNode(s.slice(last,m.index)));f.appendChild(icon(m[1]));last=m.index+m[0].length}
+  if(last<s.length)f.appendChild(document.createTextNode(s.slice(last)));t.parentNode.replaceChild(f,t)}
+function scan(root){if(!root)return;if(root.nodeType===3){fix(root);return}if(root.nodeType!==1&&root.nodeType!==11)return;
+  var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null),list=[],n;while((n=w.nextNode()))list.push(n);for(var i=0;i<list.length;i++)fix(list[i])}
+var q=[],pend=false,mo=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];
+    if(m.type==="characterData")q.push(m.target);else for(var j=0;j<m.addedNodes.length;j++)q.push(m.addedNodes[j])}
+  if(!pend){pend=true;requestAnimationFrame(run)}});
+function run(){pend=false;mo.disconnect();var l=q;q=[];try{for(var i=0;i<l.length;i++)scan(l[i])}finally{mo.observe(document.body,{childList:true,subtree:true,characterData:true})}}
+window.plainText=function(el){var k=el.children;if(!k||!k.length)return el.innerText;var o=[];for(var i=0;i<k.length;i++){var c=k[i].cloneNode(true),s=c.querySelectorAll("svg.vi");
+  for(var j=0;j<s.length;j++)s[j].replaceWith(document.createTextNode(s[j].getAttribute("data-e")||""));o.push(c.textContent)}return o.join("\n")};
+scan(document.body);mo.observe(document.body,{childList:true,subtree:true,characterData:true});
+}catch(e){}})();
+</script></body></html>
+'''
+
+
+_MUTEX = []
+
+
+def single_instance():
+    """Only one Print Agent per Windows session (two copies would print every job twice)."""
+    if not IS_WIN:
+        return True
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.CreateMutexW(None, False, "Local\\RajeshPrintAgent_SingleInstance")
+        if k.GetLastError() == 183:                       # ERROR_ALREADY_EXISTS
+            return False
+        _MUTEX.append(h)
+    except Exception:
+        pass
+    return True
+
+
+SHOW_FLAG = os.path.join(CONFIG_DIR, "show.flag")
+
+
+class Tray:
+    """Notification-area icon (needs 'pystray' + 'pillow'). If they are missing, ok stays False and the X button simply quits like before.
+    `h` is a dict of callables supplied by run_webview_gui: open, quit, agent_online, wa_connected, auto_get/auto_set, mode_get/mode_set,
+    sound_get/sound_set, restart_wa, open_web, startup_get/startup_set."""
+    def __init__(self, h):
+        self.ok = False; self.icon = None
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+        except Exception:
+            return
+        img = None
+        try:
+            if icon_path(): img = Image.open(icon_path()).convert("RGBA")
+        except Exception:
+            img = None
+        if img is None:                                    # fallback if assets/printer.ico is missing
+            img = Image.new("RGBA", (64, 64), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
+            d.rounded_rectangle((2, 2, 62, 62), radius=14, fill=(124, 58, 237, 255))
+            d.rectangle((20, 12, 44, 26), fill=(255, 255, 255, 255))
+            d.rounded_rectangle((11, 24, 53, 44), radius=5, fill=(255, 255, 255, 255))
+            d.rectangle((20, 38, 44, 54), fill=(224, 231, 255, 255), outline=(99, 102, 241, 255))
+        M, I, SEP = pystray.MenuItem, pystray, pystray.Menu.SEPARATOR
+        bg = lambda fn: (lambda icon, item: threading.Thread(target=fn, daemon=True).start())     # never block the tray thread (network calls)
+        menu = pystray.Menu(
+            M("Open Windows Agent", lambda icon, item: h["open"](), default=True),
+            M(lambda item: "● Agent Online" if h["agent_online"]() else "● Agent Offline", None, enabled=False),
+            M(lambda item: "● WhatsApp Connected" if h["wa_connected"]() else "● WhatsApp Disconnected", None, enabled=False),
+            SEP,
+            M("Auto-Print Paid Orders (UPI)", bg(lambda: h["auto_set"](not h["auto_get"]())), checked=lambda item: bool(h["auto_get"]())),
+            M("WhatsApp Bot Mode", pystray.Menu(
+                M("Ask B&&W / Color", bg(lambda: h["mode_set"]("ask")), checked=lambda item: h["mode_get"]() != "instant", radio=True),
+                M("Instant B&&W", bg(lambda: h["mode_set"]("instant")), checked=lambda item: h["mode_get"]() == "instant", radio=True))),
+            M("Sound Alerts", bg(lambda: h["sound_set"](not h["sound_get"]())), checked=lambda item: bool(h["sound_get"]())),
+            SEP,
+            M("Restart WhatsApp Bot", bg(h["restart_wa"])),
+            M("Open Counter Web (therajesh.shop)", bg(h["open_web"])),
+            M("Start with Windows (Auto-Startup)", bg(lambda: h["startup_set"](not h["startup_get"]())), checked=lambda item: bool(h["startup_get"]())),
+            SEP,
+            M("Quit Agent Completely", lambda icon, item: h["quit"]()))
+        self.icon = pystray.Icon("Windows Agent", img, "Windows Agent v" + APP_VERSION, menu)
+        self.ok = True
+
+    def start(self):
+        try: self.icon.run_detached()
+        except Exception: self.ok = False
+
+    def refresh(self):
+        try:
+            if self.ok: self.icon.update_menu()
+        except Exception:
+            pass
+
+    def notify(self, msg, title="Windows Agent"):
+        try:
+            if self.ok: self.icon.notify(msg, title)
+        except Exception:
+            pass
+
+    def stop(self):
+        try:
+            if self.icon: self.icon.stop()
+        except Exception:
+            pass
+
+
+def run_webview_gui():
+    global PHOTO_FIT, PROXY_PORT
+    set_app_user_model_id()                                # before any window is created
+    if not single_instance():                              # already running (maybe hidden in the tray): ask it to show its window, then leave
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True); open(SHOW_FLAG, "w").close()
+        except Exception:
+            pass
+        return
+    if IS_WIN:                                             # lighter WebView2 (the window's Chromium): fewer processes, less memory
+        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                              "--disable-gpu-compositing --disable-extensions --renderer-process-limit=2 --disable-background-networking --disable-features=Translate --js-flags=--max-old-space-size=192 "
+                              "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows")   # last 3: the hidden P2P receiver keeps running while the window is in the tray
+    import webview
+    cfg = load_cfg()
+    cfg["auto"] = True          # the website decides what is approved (UPI-paid / cash-approved); this app prints every approved job
+    cfg["poll"] = max(5.0, float(cfg.get("poll", 5) or 5))
+    PHOTO_FIT = cfg.get("photo_fit") or PHOTO_FIT
+    PRINT_OPTS.update({k: cfg.get(k, "") for k in PRINT_KEYS})
+    st = WebState(); agent = Agent(cfg, st); wa = WaBridge(cfg, st); mirror = Mirror(cfg)
+    def _warm():                                           # find/install rembg + download/load its model in the background
+        try:
+            import passport_sheet; passport_sheet.prewarm(st.log)
+        except Exception: pass
+    threading.Thread(target=_warm, daemon=True).start()
+    api = Api(cfg, agent, st, wa, mirror); st.on_printers = api._on_printers
+    if cfg.get("p2p_receiver") is not True:      # v1.5: P2P is first priority - receiver always on at start
+        cfg["p2p_receiver"] = True; save_cfg(cfg); st.log("P2P receiver: ON (first priority - always on at start)")
+    P2P.enabled = True; P2P.agent = agent; P2P.log = st.log
+    P2P.keep_files = lambda: bool((mirror.flags or {}).get("keepfiles"))
+    agent.autoprint = lambda: (mirror.flags or {}).get("autoprint") is not False
+    P2P.on_priority = agent.drain_p2p_priority
+    try: _srv, PROXY_PORT = start_counter_proxy(cfg, st.log)
+    except Exception as e: st.log(f"Counter bridge could not start ({e}); using the direct page.")
+    if not cfg["key"]: st.log("Enter your Agent key (same as AGENT_KEY in Cloudflare) in Settings.")
+
+    quitting = [False]; win = [None]; shown = [True]
+
+    def set_active(on):                                    # window visible -> normal speed; hidden/minimized -> slow polling, no UI refresh
+        shown[0] = bool(on); agent.idle = mirror.idle = not on
+        def js():                                          # evaluate_js waits for the page: never do that on the GUI / event thread
+            try: win[0].evaluate_js("window.__setActive(%s)" % ("true" if on else "false"))
+            except Exception: pass
+        threading.Thread(target=js, daemon=True).start()
+        if on: mirror.wake.set()
+
+    def show_window():
+        def go():
+            try: win[0].show(); win[0].restore()
+            except Exception: pass
+            set_active(True)
+        threading.Thread(target=go, daemon=True).start()
+
+    def hide_window():                                     # returns immediately; the real work happens on a daemon thread
+        def go():
+            try: win[0].hide()
+            except Exception: pass
+            set_active(False)
+        threading.Thread(target=go, daemon=True).start()
+
+    def quit_all():                                        # returns at once: nothing here can freeze the tray menu or the window
+        if quitting[0]: return
+        quitting[0] = True
+        threading.Timer(20, os._exit, args=(0,)).start()   # safety net: never leave a zombie process
+
+        def work():
+            try: win[0].hide()                             # the window disappears instantly
+            except Exception: pass
+            try: tray.stop()
+            except Exception: pass
+            agent.stop.set(); agent.wake.set(); agent.pwake.set(); mirror.stop.set(); mirror.wake.set()
+            try: wa.stop()                                 # taskkill /F /T on the bot + Chrome, then sweep leftovers and lock files
+            except Exception: pass
+            try: wa.kill_orphans(); wa.clear_locks()
+            except Exception: pass
+            d = threading.Thread(target=lambda: win[0].destroy(), daemon=True); d.start(); d.join(1.5)
+            os._exit(0)
+        threading.Thread(target=work, daemon=True).start()
+
+    def status_text():
+        if agent.paused: return "Agent Status: Paused"
+        if st.conn == "badkey": return "Agent Status: Wrong agent key"
+        if st.conn == "offline": return "Agent Status: Offline (check internet)"
+        if wa.state == "ready": return "Agent Status: Online (Auto-Print & WhatsApp Active)"
+        return "Agent Status: Online (Auto-Print Active · WhatsApp: %s)" % (wa.state or "off")
+
+    def agent_online():
+        return not agent.paused and st.conn not in ("badkey", "offline")
+
+    def wa_connected():
+        return wa.state == "ready"
+
+    def restart_wa():
+        pr = wa.problem()
+        if pr:
+            tray.notify("WhatsApp bot cannot start (%s). Open Windows Agent to fix it." % pr); return
+        tray.notify("Restarting WhatsApp bot…")
+        wa.reconnect(); tray.refresh()
+
+    def startup_set(on):
+        cfg["startup"] = bool(on); save_cfg(cfg)
+        try: apply_startup(cfg, st.log)
+        except Exception as e: st.log(f"Start-with-Windows failed: {e}")
+        tray.refresh()
+
+    def after(fn):                                         # run a setter, then redraw the tray menu
+        def go(*a):
+            fn(*a); tray.refresh()
+        return go
+
+    tray = Tray({
+        "open": show_window, "quit": quit_all, "agent_online": agent_online, "wa_connected": wa_connected,
+        "auto_get": lambda: (mirror.flags or {}).get("autoprint") is not False, "auto_set": after(lambda v: api.set_flag("autoprint", bool(v))),
+        "mode_get": lambda: (mirror.flags or {}).get("wabot") or "ask", "mode_set": after(lambda v: api.set_flag("wabot", v)),
+        "sound_get": lambda: bool(cfg.get("sound", True)), "sound_set": after(lambda v: api.set_pref("sound", bool(v))),
+        "restart_wa": restart_wa, "open_web": lambda: __import__("webbrowser").open("https://therajesh.shop"),
+        "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set})
+    api._on_quit = quit_all
+    background = "--background" in sys.argv and tray.ok     # started by Windows at boot: go straight to the tray (never hide if there is no tray icon to bring it back)
+    shown[0] = not background; agent.idle = mirror.idle = background
+
+    def on_cash(new):                                      # a customer chose cash while the window is hidden: tell the owner
+        if shown[0]: return
+        o = new[0]
+        tray.notify(f"💵 Cash Pending: ₹{o.get('amount')} · Token #{o.get('token') or o.get('id')}" + (f" (+{len(new) - 1} more)" if len(new) > 1 else ""))
+        if cfg.get("sound", True) and IS_WIN:
+            try: import winsound; winsound.MessageBeep()
+            except Exception: pass
+    mirror.on_cash = on_cash; mirror.on_approved = agent.wake.set
+    agent.on_wake = mirror.wake.set; mirror.live = lambda: time.time() - agent.live_ts < 45
+
+    def on_p2p(o):                                         # a customer sent a file straight to this PC while the window is hidden
+        if shown[0]: return
+        tray.notify(("✅ PAID ₹%s" if o.get("pay_status") == "paid" else "⚡ P2P file · pay at counter ₹%s") % o.get("amount") + " · " + (o.get("name") or "Customer"))
+        if cfg.get("sound", True) and IS_WIN:
+            try: import winsound; winsound.MessageBeep()
+            except Exception: pass
+    P2P.on_new = on_p2p
+
+    win[0] = webview.create_window(APP_NAME + " v" + APP_VERSION, html=UI_HTML.replace("%%LOGO_SVG%%", LOGO_SVG).replace("%%APP_VERSION%%", APP_VERSION), js_api=api, width=1320, height=880, min_size=(1000, 660), background_color="#FAFAF8", hidden=background)
+
+    def on_closing():                                      # the X button: keep running in the tray instead of quitting
+        if quitting[0] or not tray.ok:
+            return True
+        hide_window()                                      # only spawns a thread
+        if not cfg.get("tray_hint"):
+            def hint():                                    # first-time balloon + config write: off the close event
+                cfg["tray_hint"] = True; save_cfg(cfg)
+                tray.notify("Windows Agent is still running in the background. Click the tray icon to reopen.")
+            t = threading.Timer(0.2, hint); t.daemon = True; t.start()
+        return False                                       # cancel the close; nothing blocking happened above
+    try:
+        win[0].events.closing += on_closing
+        win[0].events.loaded += lambda: set_active(shown[0])
+        win[0].events.minimized += lambda: set_active(False)
+        win[0].events.restored += lambda: set_active(True)
+    except Exception:
+        pass
+
+    try: win[0].events.shown += lambda: threading.Thread(target=apply_window_icon, daemon=True).start()
+    except Exception: pass
+    tray.start()
+    threading.Thread(target=apply_window_icon, daemon=True).start()          # also covers a window that starts hidden in the tray
+    threading.Thread(target=agent.printers_loop, daemon=True).start()
+    threading.Thread(target=agent.loop, daemon=True).start()
+    threading.Thread(target=agent.watch_loop, daemon=True).start()
+    threading.Thread(target=mirror.loop, daemon=True).start()
+    def p2p_housekeeping():                                # expired P2P orders / files are removed even while the window is hidden
+        while not quitting[0]:
+            try: P2P.sweep()
+            except Exception: pass
+            time.sleep(60)
+    threading.Thread(target=p2p_housekeeping, daemon=True).start()
+
+    def boot_tasks():                                      # everything heavy runs off the UI thread
+        if not cfg.get("startup_init"):                    # first launch after this update: Windows auto-startup ON by default
+            cfg["startup_init"] = True; cfg["startup"] = True; save_cfg(cfg)
+            try: apply_startup(cfg, st.log)
+            except Exception as e: st.log(f"Auto-startup could not be set: {e}")
+        if background: time.sleep(10)                      # let Windows finish booting before starting the WhatsApp browser
+        if cfg.get("wa_auto", True) and wa.problem() is None:
+            wa.start()
+    threading.Thread(target=boot_tasks, daemon=True).start()
+
+    def flag_watch():                                      # a second launch asks this copy to show itself
+        while not quitting[0]:
+            try:
+                if os.path.exists(SHOW_FLAG):
+                    os.remove(SHOW_FLAG); show_window()
+            except Exception:
+                pass
+            time.sleep(2)
+    threading.Thread(target=flag_watch, daemon=True).start()
+
+    import atexit
+    atexit.register(lambda: (wa.kill_orphans(), wa.clear_locks()))     # last line of defence: never leave a bot / Chrome behind
+    try:
+        webview.start(private_mode=False, storage_path=os.path.join(CONFIG_DIR, "webview"))
+    finally:
+        agent.stop.set(); agent.wake.set(); agent.pwake.set(); mirror.stop.set(); mirror.wake.set(); tray.stop()
+        try: wa.stop()
+        except Exception: pass
+
+
+if __name__ == "__main__":
+    set_app_user_model_id()
+    if "--install-startup" in sys.argv:                 # used by BUILD_EXE.bat: only switch on "start with Windows", do not open the window
+        _c = load_cfg(); _c["startup"] = True; save_cfg(_c)
+        try: apply_startup(_c, print)
+        except Exception as _e: print("Could not set start-with-Windows:", _e)
+        sys.exit(0)
+    if "--counter" in sys.argv:
+        run_counter()
+    else:
+        use_web = os.environ.get("RPA_GUI") != "tk"
+        if use_web:
+            try:
+                import webview  # noqa: F401   (pip install pywebview)
+            except ImportError:
+                use_web = False
+        if use_web:
+            try:
+                run_webview_gui()
+                sys.exit(0)
+            except SystemExit:
+                raise
+            except Exception as e:                       # e.g. WebView2 missing -> fall back to the classic window
+                try:
+                    os.makedirs(CONFIG_DIR, exist_ok=True)
+                    open(os.path.join(CONFIG_DIR, "webview_error.txt"), "w").write(repr(e))
+                except Exception:
+                    pass
+        run_gui()

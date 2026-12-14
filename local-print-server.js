@@ -1,0 +1,843 @@
+'use strict';
+/*
+ * Digital Seva Kendra – Local Windows Print Agent
+ *  Run with  --wa-only  when the Python Print Agent (RajeshPrintAgent) does the printing: this script then ONLY runs the
+ *  WhatsApp bot (QR pairing, menu, payment QR cards) and reports its status to the Python app on stdout (@@WA {...}).
+ *  1) WhatsApp bridge (Baileys, no browser): scan a QR once, customers send files to the shop's WhatsApp
+ *  2) Polls https://therajesh.shop/api/agent/jobs for approved jobs (website AND WhatsApp orders)
+ *  3) Silent printing: images -> clean A4 PDF (pdf-lib), then SumatraPDF / pdf-to-printer with Color|B&W, paper, copies
+ *  4) Marks jobs Printed on the counter and wipes temp files
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+
+// ---------------------------------------------------------------- config (config.env)
+function loadEnvFile(file) {
+  const out = {};
+  try {
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+      if (m && !line.trim().startsWith('#')) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    }
+  } catch {}
+  return out;
+}
+const E = { ...loadEnvFile(path.join(__dirname, 'config.env')), ...process.env };
+const CFG = {
+  site: (E.SITE_URL || 'https://therajesh.shop').replace(/\/+$/, ''),
+  key: (E.AGENT_KEY || '').trim(),
+  printer: (E.PRINTER_NAME || '').trim(),                 // empty = Windows default printer
+  whatsapp: !/^(off|0|no|false)$/i.test(E.WHATSAPP || 'on'),
+  poll: Math.max(2, Number(E.POLL_SECONDS) || 3) * 1000,
+  paper4x6: (E.PAPER_4X6 || 'A6').trim(),                 // SumatraPDF has no "4x6" name; A6 is the closest standard size
+  // print side per printer type: DUPLEX_BW / DUPLEX_COLOR / DUPLEX_A3 = duplex (both sides, long edge) | single (default)
+  duplex: { bw: /^(duplex|2|on|yes|true)$/i.test((E.DUPLEX_BW || '').trim()), color: /^(duplex|2|on|yes|true)$/i.test((E.DUPLEX_COLOR || '').trim()), a3: /^(duplex|2|on|yes|true)$/i.test((E.DUPLEX_A3 || '').trim()) },
+  sumatra: (E.SUMATRA_PATH || '').trim(),
+  soffice: (E.SOFFICE_PATH || '').trim(),
+  chrome: (E.CHROME_PATH || '').trim(),
+};
+// Uses the Chrome or Edge already installed on the PC (no separate browser download needed)
+function findBrowser() {           // CHROME_PATH first; when it is empty/wrong: auto-detect chrome.exe / msedge.exe
+  const la = process.env.LOCALAPPDATA || '', pf = process.env.ProgramFiles || 'C:\\Program Files', pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const list = [CFG.chrome,
+    path.join(pf, 'Google\\Chrome\\Application\\chrome.exe'), path.join(pf86, 'Google\\Chrome\\Application\\chrome.exe'), path.join(la, 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(pf86, 'Microsoft\\Edge\\Application\\msedge.exe'), path.join(pf, 'Microsoft\\Edge\\Application\\msedge.exe'), path.join(la, 'Microsoft\\Edge\\Application\\msedge.exe'),
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean);
+  return list.find((p) => fs.existsSync(p)) || '';
+}
+// ---- the PC's installed Chrome / Edge is only ever EXECUTED (read-only). Nothing in or around its folders is deleted or changed. ----
+const SESSION_ROOT = path.join(__dirname, '.wa-session');          // the bot's own, isolated browser profile (inside the print-agent folder)
+const PROTECTED = [/google[\\/]chrome/i, /[\\/]chrome[\\/]user data/i, /microsoft[\\/]edge/i, /[\\/]edge[\\/]user data/i, /\.config[\\/](google-chrome|chromium)/i];
+const isProtected = (p) => PROTECTED.some((r) => r.test(path.resolve(p)));
+const isInside = (p, root) => { const r = path.relative(path.resolve(root), path.resolve(p)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+// the only recursive deletes in this program: our own temp folder / one order's temp folder
+function safeRmTemp(p) { if (isProtected(p) || !(p === TMP_ROOT || isInside(p, TMP_ROOT))) return; try { fs.rmSync(p, { recursive: true, force: true }); } catch {} }
+// Chromium leaves these behind after a crash / kill; with them present the profile looks "in use" (userDataDir error).
+// ONLY these three files, ONLY inside <print-agent>\.wa-session.
+function clearChromeLocks() {
+  if (isProtected(SESSION_ROOT)) return;
+  let dirs = [];
+  try { dirs = fs.readdirSync(SESSION_ROOT).map((d) => path.join(SESSION_ROOT, d)); } catch { return; }
+  for (const d of [SESSION_ROOT, ...dirs]) for (const n of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    const f = path.join(d, n);
+    if (isInside(f, SESSION_ROOT) && !isProtected(f)) { try { fs.rmSync(f, { force: true }); } catch {} }
+  }
+}
+// Puppeteer's own bundled Chromium (if it was downloaded) is preferred; otherwise the PC's chrome.exe / msedge.exe is started read-only
+function bundledChromium() { try { const p = require('puppeteer').executablePath(); return p && fs.existsSync(p) ? p : ''; } catch { return ''; } }
+function browserToUse() { return bundledChromium() || findBrowser(); }
+const LAUNCH_TIMEOUT = 60000;       // browser / WhatsApp Web start-up (was 30 s)
+const WA_ONLY = process.argv.includes('--wa-only') || /^(0|off|no|false)$/i.test(E.PRINT_JOBS || '');
+const emit = (o) => { try { console.log('@@WA ' + JSON.stringify(o)); } catch {} };   // machine-readable line for printer_agent_gui.py
+const TMP_ROOT = path.join(os.tmpdir(), 'seva-print');
+const log = (...a) => console.log(new Date().toLocaleTimeString('en-IN', { hour12: false }), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+process.on('unhandledRejection', (e) => log('⚠️  unhandled:', (e && e.message) || e));
+process.on('uncaughtException', (e) => log('⚠️  error:', (e && e.message) || e));
+
+// ---------------------------------------------------------------- website API
+async function api(method, p, opt = {}) {
+  const headers = { 'x-agent-key': CFG.key, ...(opt.json ? { 'content-type': 'application/json' } : {}) };
+  const r = await fetch(`${CFG.site}/api/${p}`, { method, headers, body: opt.json ? JSON.stringify(opt.json) : opt.form, signal: AbortSignal.timeout(opt.timeout || 30000) });
+  if (r.status === 401) throw new Error('Website rejected the AGENT_KEY – check config.env');
+  return r;
+}
+
+// ---------------------------------------------------------------- file type helpers
+function sniff(buf) {
+  if (buf.slice(0, 4).toString() === '%PDF') return 'pdf';
+  if (buf[0] === 0xff && buf[1] === 0xd8) return 'jpg';
+  if (buf.slice(1, 4).toString() === 'PNG') return 'png';
+  if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') return 'webp';
+  return null;
+}
+function jpegOrientation(buf) {          // EXIF orientation so phone photos are not printed sideways
+  try {
+    let i = 2;
+    while (i < buf.length - 4) {
+      if (buf[i] !== 0xff) break;
+      const marker = buf[i + 1], len = buf.readUInt16BE(i + 2);
+      if (marker === 0xe1 && buf.slice(i + 4, i + 8).toString() === 'Exif') {
+        const t = i + 10, le = buf.slice(t, t + 2).toString() === 'II';
+        const u16 = (o) => (le ? buf.readUInt16LE(t + o) : buf.readUInt16BE(t + o));
+        const u32 = (o) => (le ? buf.readUInt32LE(t + o) : buf.readUInt32BE(t + o));
+        const ifd = u32(4), n = u16(ifd);
+        for (let k = 0; k < n; k++) if (u16(ifd + 2 + k * 12) === 0x0112) return u16(ifd + 2 + k * 12 + 8);
+        return 1;
+      }
+      i += 2 + len;
+    }
+  } catch {}
+  return 1;
+}
+const PAGE = { A4: [595.28, 841.89], A3: [841.89, 1190.55], '4x6': [288, 432] };
+
+// ---------------------------------------------------------------- image -> PDF (fits the page, never cropped)
+async function imagesToPdf(images, paper) {
+  const { PDFDocument, degrees } = require('pdf-lib');
+  const pdf = await PDFDocument.create();
+  for (const buf of images) {
+    const kind = sniff(buf);
+    const img = kind === 'png' ? await pdf.embedPng(buf) : await pdf.embedJpg(buf);
+    const o = kind === 'jpg' ? jpegOrientation(buf) : 1;
+    const turn = { 3: 180, 4: 180, 5: 90, 6: 90, 7: 270, 8: 270 }[o] || 0;           // clockwise degrees needed to look upright
+    const sideways = turn === 90 || turn === 270;
+    const ew = sideways ? img.height : img.width, eh = sideways ? img.width : img.height;   // size as it will look
+    let [pw, ph] = PAGE[paper] || PAGE.A4;
+    if (ew > eh) [pw, ph] = [ph, pw];                                                       // landscape photo -> landscape page
+    const m = paper === '4x6' ? 0 : 18;
+    const k = Math.min((pw - 2 * m) / ew, (ph - 2 * m) / eh);
+    const bw = ew * k, bh = eh * k, bx = (pw - bw) / 2, by = (ph - bh) / 2;
+    const page = pdf.addPage([pw, ph]);
+    const iw = img.width * k, ih = img.height * k;       // un-rotated size on paper
+    if (turn === 0) page.drawImage(img, { x: bx, y: by, width: iw, height: ih });
+    else if (turn === 90) page.drawImage(img, { x: bx, y: by + bh, width: iw, height: ih, rotate: degrees(-90) });
+    else if (turn === 270) page.drawImage(img, { x: bx + bw, y: by, width: iw, height: ih, rotate: degrees(90) });
+    else page.drawImage(img, { x: bx + bw, y: by + bh, width: iw, height: ih, rotate: degrees(180) });
+  }
+  return Buffer.from(await pdf.save());
+}
+async function pdfPageCount(buf) {
+  const { PDFDocument } = require('pdf-lib');
+  return (await PDFDocument.load(buf, { ignoreEncryption: true })).getPageCount();
+}
+
+// ---------------------------------------------------------------- Word / Excel / PowerPoint (needs LibreOffice)
+function findSoffice() {
+  const c = [CFG.soffice, 'C:\\Program Files\\LibreOffice\\program\\soffice.exe', 'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe', '/usr/bin/soffice'].filter(Boolean);
+  return c.find((p) => fs.existsSync(p));
+}
+function officeToPdf(file, outDir) {
+  return new Promise((resolve, reject) => {
+    const exe = findSoffice();
+    if (!exe) return reject(new Error('Word/Excel/PowerPoint files need LibreOffice on the shop PC (free) – or ask the customer for a PDF'));
+    execFile(exe, ['--headless', '--convert-to', 'pdf', '--outdir', outDir, file], { timeout: 120000 }, (err) => {
+      const out = path.join(outDir, path.basename(file).replace(/\.[^.]+$/, '') + '.pdf');
+      if (err || !fs.existsSync(out)) return reject(new Error('Could not convert the document to PDF'));
+      resolve(out);
+    });
+  });
+}
+
+// ---------------------------------------------------------------- silent printing
+function findSumatra() {
+  const cands = [CFG.sumatra, path.join(__dirname, 'SumatraPDF.exe')];
+  try {
+    const dir = path.join(path.dirname(require.resolve('pdf-to-printer')), '..', 'dist');
+    for (const d of [dir, path.dirname(require.resolve('pdf-to-printer'))]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (/^SumatraPDF.*\.exe$/i.test(f)) cands.push(path.join(d, f));
+  } catch {}
+  return cands.filter(Boolean).find((p) => fs.existsSync(p));
+}
+async function printPdf(file, { color, paper, copies, duplex }) {
+  const paperName = paper === '4x6' ? CFG.paper4x6 : paper === 'A3' ? 'A3' : 'A4';
+  const roleKey = paper === 'A3' ? 'a3' : color ? 'color' : 'bw';
+  // The customer's choice on the order wins; DUPLEX_* in config.env is only the default for orders that do not say.
+  const twoSided = paper !== '4x6' && (duplex === true || duplex === false ? duplex : !!CFG.duplex[roleKey]);
+  const side = paper === '4x6' ? [] : [twoSided ? 'duplexlong' : 'simplex'];
+  const exe = findSumatra();
+  // COPIES_MODE=loop (default): N separate 1-copy jobs = exactly N prints even when the driver ignores the copies setting (Canon G-series)
+  // COPIES_MODE=driver: ONE job with SumatraPDF's "Nx" setting
+  const n = Math.max(1, copies), loop = (String(E.COPIES_MODE || 'loop').trim().toLowerCase() !== 'driver') && n > 1;
+  const jobs = loop ? n : 1, perJob = loop ? 1 : n;
+  if (exe) {            // exact flags:  color|monochrome, paper=, fit, Nx copies
+    const settings = [color ? 'color' : 'monochrome', `paper=${paperName}`, 'fit', ...side, ...(perJob > 1 ? [`${perJob}x`] : [])].join(',');
+    const args = CFG.printer ? ['-print-to', CFG.printer] : ['-print-to-default'];
+    args.push('-print-settings', settings, '-silent', '-exit-when-done', file);
+    for (let k = 0; k < jobs; k++) {
+      await new Promise((res, rej) => execFile(exe, args, { timeout: 180000, windowsHide: true }, (e, so, se) => (e ? rej(new Error('SumatraPDF: ' + (se || e.message).toString().slice(0, 160))) : res())));
+      if (jobs > 1) await sleep(400);
+    }
+    return;
+  }
+  const ptp = require('pdf-to-printer');   // fallback: the library's own bundled SumatraPDF
+  for (let k = 0; k < jobs; k++) await ptp.print(file, { ...(CFG.printer ? { printer: CFG.printer } : {}), monochrome: !color, paperSize: paperName, scale: 'fit', copies: perJob, silent: true, ...(side.length ? { side: twoSided ? 'duplexlong' : 'simplex' } : {}) });
+}
+
+// ---------------------------------------------------------------- one print job
+let busy = false;
+async function runJob(o) {
+  const dir = path.join(TMP_ROOT, o.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const tag = o.token ? '#' + o.token : o.id;
+  try {
+    const c = await (await api('POST', `agent/claim/${o.id}`)).json();
+    if (!c.claimed) { safeRmTemp(dir); return; }
+    log(`🖨️  ${tag}  ${o.source === 'whatsapp' ? '💬 WhatsApp' : '🌐 Web'}  ${o.color ? 'COLOR' : 'B&W'} ×${o.copies}  ${o.paper || 'A4'}  (${o.files.length} file${o.files.length > 1 ? 's' : ''})`);
+    const pdfs = [], images = [];
+    for (let i = 0; i < o.files.length; i++) {
+      const f = o.files[i];
+      const r = await api('GET', `agent/file/${f.id}`, { timeout: 120000 });
+      if (!r.ok) throw new Error('Could not download ' + f.name + ' (expired?)');
+      const buf = Buffer.from(await r.arrayBuffer());
+      const kind = sniff(buf);
+      if (kind === 'pdf') { const part = await sigProcessPart({ buf, name: f.name, mime: 'application/pdf' }); const p = path.join(dir, `${i}.pdf`); fs.writeFileSync(p, part.buf); pdfs.push({ i, p }); }
+      else if (kind === 'jpg' || kind === 'png') images.push({ i, buf });
+      else if (kind === 'webp') throw new Error('WebP images are not supported – ask the customer to resend as JPG/PNG');
+      else { const src = path.join(dir, `${i}-${f.name.replace(/[^\w.\-]+/g, '_')}`); fs.writeFileSync(src, buf); pdfs.push({ i, p: await officeToPdf(src, dir) }); }
+    }
+    if (images.length) {   // all photos of an order go into ONE clean PDF (one photo per page)
+      const p = path.join(dir, 'images.pdf');
+      fs.writeFileSync(p, await imagesToPdf(images.map((x) => x.buf), o.paper));
+      pdfs.push({ i: images[0].i, p });
+    }
+    pdfs.sort((a, b) => a.i - b.i);
+    let orderDuplex = null;
+    try { const oo = JSON.parse(o.opts || '{}'); if (oo.duplex !== undefined) orderDuplex = !!oo.duplex; else if (oo.sides) orderDuplex = oo.sides === 'duplex'; } catch {}
+    if (o.duplex !== undefined && o.duplex !== null) orderDuplex = !!Number(o.duplex);
+    if (o.sides) orderDuplex = o.sides === 'duplex';
+    for (const x of pdfs) await printPdf(x.p, { color: !!o.color, paper: o.paper, copies: o.copies || 1, duplex: orderDuplex });
+    await api('POST', `agent/printed/${o.id}`);
+    log(`✅ ${tag} printed`);
+    safeRmTemp(dir);                         // temp copy wiped
+    await api('POST', `agent/done/${o.id}`, { json: { pc_deleted: !fs.existsSync(dir) } });
+  } catch (e) {
+    log(`❌ ${tag} failed: ${e.message}`);
+    try { await api('POST', `agent/fail/${o.id}`, { json: { reason: e.message.slice(0, 190) } }); } catch {}
+    safeRmTemp(dir);
+  }
+}
+async function poll() {
+  if (busy) return; busy = true;
+  try {
+    const r = await api('GET', 'agent/jobs');
+    if (r.ok) for (const o of (await r.json()).orders || []) await runJob(o);
+  } catch (e) { log('⚠️  website:', e.message); }
+  busy = false;
+}
+
+// ---------------------------------------------------------------- WhatsApp bridge
+let waState = 'starting', waNumber = '', waClient = null;
+// ---- shop open/closed switch + the shop's own messages (pushed live from the Windows Agent's WhatsApp tab:  "cfg {json}") ----
+let WS = { closed: false, msgClosed: '', welcome: '', price: '', ready: '' };
+const DEFAULT_CLOSED = '🌙 *দোকান এখন বন্ধ আছে।*\nকাল সকাল ১০টায় খুলবে — তখন আবার মেসেজ করুন 🙏\n_The shop is closed now. We open tomorrow at 10 AM._';
+const fillTpl = (t, v) => String(t).replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m));
+const PRICE_RX = /(দাম|রেট|কত\s*টাকা)|\b(prices?|rates?|rate\s*list|charges?|cost|how\s*much)\b/i;
+const closedSeen = new Map();          // customer -> last time we told them "closed" (once per hour, so nobody is spammed)
+async function sendToNumber(to, text) {   // e.g. the daily report to the owner's own number
+  if (!waClient || waState !== 'ready') throw new Error('WhatsApp is not connected');
+  const digits = String(to || '').replace(/\D/g, '');
+  if (!digits) throw new Error('no number given');
+  let id = null;
+  try { const w = await waClient.getNumberId(digits); id = w && w._serialized; } catch {}
+  await waClient.sendMessage(id || digits + '@c.us', String(text).slice(0, 3800));
+}
+let waRestartFn = null;          // set by startWhatsApp(): destroy + re-initialise the WhatsApp session
+let lastRestartId = null;
+async function handleRestartCommand(data) {
+  // Counter "Restart WhatsApp bot" button: the command rides on the status heartbeat / outbox poll responses.
+  if (!data || !data.restart || !data.restart.id || data.restart.id === lastRestartId) return;
+  if (!waRestartFn) { log('⚠️  Restart requested from counter but WhatsApp module is not loaded - not acknowledging'); return; }
+  lastRestartId = data.restart.id;
+  log('🔄 Restart requested from counter – restarting WhatsApp session…');
+  emit({ state: 'starting' });
+  try { await waRestartFn(); } catch (e) { log('⚠️  WhatsApp restart failed:', e.message); lastRestartId = null; return; }
+  try { await api('POST', 'agent/wa/restart-ack', { json: { id: data.restart.id }, timeout: 10000 }); }
+  catch { lastRestartId = null; }   // ack failed: allow the same command to be retried
+}
+async function postStatus(state, qr) {
+  waState = state;
+  let qrImg = '';
+  if (qr) { try { qrImg = await require('qrcode').toDataURL(qr, { margin: 1, width: 300 }); } catch {} }
+  emit({ state, qr: qr || '', qrImg, number: waNumber });
+  const send = async () => {
+    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default' }, timeout: 10000 });
+    if (!r.ok) throw new Error('website HTTP ' + r.status);
+    await handleRestartCommand(await r.json().catch(() => null));
+  };
+  try { await send(); }
+  catch (e) {
+    // v1.9: one quick retry — a single dropped heartbeat must not make the
+    // counter think the agent went offline (website window is 150 s).
+    try { await sleep(3000); await send(); }
+    catch (e2) { if (Date.now() - (postStatus._warned || 0) > 300000) { postStatus._warned = Date.now(); log('⚠️ WhatsApp status heartbeat failed (' + e2.message + ') - counter may show offline'); } }
+  }
+}
+// ---- branded UPI / Razorpay QR card (PNG): drawn in pay-card.js with a small native canvas library – no browser needed ----
+const renderPayCard = (card) => require('./pay-card').renderPayCard(card, log);
+// v1.6 guard: a Razorpay QR *image* URL must never be sent as the clickable payment link
+// (tapping it downloads the QR picture instead of opening checkout). The website now
+// sends a real payment-link short_url; if an old image link still arrives, drop that
+// line and keep the QR card (scanning still pays).
+const cleanPayText = (r) => {
+  let t = String((r && r.text) || '');
+  const bad = /https?:\/\/\S*(?:qr_codes|\/qr\/|\.png(?:\?\S*)?|image_url)\S*/gi;
+  if (bad.test(t)) { log('⚠️  payment text contained a QR image link - removed it (website update gives a real payment link)'); t = t.replace(bad, '').replace(/🔗\s*\n/g, '').replace(/\n{3,}/g, '\n\n'); }
+  return t;
+};
+async function sendReply(chatId, r) {
+  if (typeof r === 'string') return waClient.sendMessage(chatId, r);
+  const { MessageMedia } = require('./wa-baileys');
+  if (r.card) {
+    let png = null;
+    try { png = await renderPayCard(r.card); }
+    catch (e) { log('⚠️  payment card failed (' + e.message + ') – sending a plain QR'); try { png = await require('qrcode').toBuffer(r.card.url, { margin: 2, width: 480 }); } catch {} }
+    if (png) return waClient.sendMessage(chatId, new MessageMedia('image/png', Buffer.from(png).toString('base64'), 'pay-qr.png'), { caption: cleanPayText(r) });
+  }
+  return waClient.sendMessage(chatId, r.text || '');
+}
+// Newer WhatsApp accounts arrive as "<15+ digit id>@lid" (a privacy id, not a phone). Find the real phone so Razorpay / notifications get a valid number.
+const phoneCache = new Map();
+async function resolvePhone(msg, contact) {
+  const from = msg.from, plain = from.split('@')[0].split(':')[0];
+  if (!/@lid$/.test(from)) return (contact && contact.number) || plain;
+  if (phoneCache.has(from)) return phoneCache.get(from);
+  const ok = (n) => { n = String(n || '').split('@')[0].replace(/\D/g, ''); return /^\d{8,14}$/.test(n) ? n : ''; };
+  let n = ok(contact && contact.number);                                      // 1) msg.getContact().number
+  if (!n && waClient && typeof waClient.getContactLidAndPhone === 'function') {   // 2) client.getContactLidAndPhone([lid])
+    try { const r = await waClient.getContactLidAndPhone([from]); const x = Array.isArray(r) ? r[0] : r; n = ok(x && (x.pn || x.phoneNumber || x.phone)); } catch {}
+  }
+  if (!n && contact && contact.id && contact.id._serialized && !/@lid$/.test(contact.id._serialized)) n = ok(contact.id._serialized);
+  if (!n) log('ℹ️  could not resolve a phone for ' + plain.slice(0, 6) + '… (@lid) – payment link will be made without a phone number');
+  const out = n || plain;                                                     // keep ONE stable id per customer even if unresolved
+  phoneCache.set(from, out);
+  return out;
+}
+// ---------------------------------------------------------------- password-protected PDFs
+// A PDF that needs a password to open can not be printed. The bot notices it, asks the customer for the password in the chat, unlocks the file
+// with qpdf (one small free program, see INSTALL_QPDF.bat) and only then it goes on as a normal order. The password lives in memory for a few
+// minutes, is never logged, never stored and never sent to the website. PDFs with only an "owner" password (open freely) are left untouched.
+let qpdfBin;                                                          // undefined = not looked up yet, '' = not found
+function findQpdf() {
+  if (qpdfBin !== undefined) return qpdfBin;
+  const cands = [];
+  if (E.QPDF_PATH) cands.push(E.QPDF_PATH);
+  const walk = (d, depth) => { try { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const q = path.join(d, f.name); if (f.isFile() && /^qpdf(\.exe)?$/i.test(f.name)) cands.push(q); else if (f.isDirectory() && depth < 3) walk(q, depth + 1); } } catch {} };
+  walk(path.join(__dirname, 'qpdf'), 0);
+  cands.push(path.join(__dirname, 'qpdf.exe'), 'C:\\Program Files\\qpdf\\bin\\qpdf.exe', 'C:\\Program Files (x86)\\qpdf\\bin\\qpdf.exe', 'qpdf');
+  qpdfBin = '';
+  for (const c of cands) {
+    try { require('child_process').execFileSync(c, ['--version'], { timeout: 8000, windowsHide: true, stdio: 'ignore' }); qpdfBin = c; break; } catch {}
+  }
+  return qpdfBin;
+}
+const runQpdf = (args) => new Promise((res) => execFile(findQpdf(), args, { timeout: 90000, windowsHide: true, maxBuffer: 1 << 20 }, (err) => res(err ? (typeof err.code === 'number' ? err.code : 99) : 0)));
+const tmpName = (ext) => path.join(os.tmpdir(), 'rpa-' + require('crypto').randomBytes(8).toString('hex') + ext);
+const rmQuiet = (...f) => f.forEach((x) => { try { fs.unlinkSync(x); } catch {} });
+// 'none' | 'owner' (opens freely) | 'user' (password needed) | 'unknown' (looks encrypted, but qpdf is not installed to check)
+async function pdfLock(buf) {
+  if (findQpdf()) {
+    const f = tmpName('.pdf'); fs.writeFileSync(f, buf);
+    try { const c = await runQpdf(['--requires-password', f]); return c === 0 ? 'user' : c === 3 ? 'owner' : 'none'; } finally { rmQuiet(f); }
+  }
+  const tail = buf.slice(-4096).toString('latin1');                   // without qpdf: only a cheap look at the trailer / cross-reference stream
+  if (/\/Encrypt\s+\d+\s+\d+\s+R/.test(tail)) return 'unknown';
+  const head = buf.toString('latin1'); let m; const rx = /\/Type\s*\/XRef/g;
+  while ((m = rx.exec(head))) if (/\/Encrypt\s+\d+\s+\d+\s+R/.test(head.slice(Math.max(0, m.index - 500), m.index + 500))) return 'unknown';
+  return 'none';
+}
+async function pdfUnlock(buf, password) {                              // -> unlocked Buffer, or null (wrong password)
+  const a = tmpName('.pdf'), b = tmpName('.pdf'), c = tmpName('.txt');
+  try {
+    fs.writeFileSync(a, buf); fs.writeFileSync(c, password, 'utf8');
+    const code = await runQpdf(['--password-file=' + c, '--decrypt', a, b]);
+    if ((code === 0 || code === 3) && fs.existsSync(b)) return fs.readFileSync(b);   // 3 = unlocked, with harmless warnings
+    return null;
+  } finally { rmQuiet(a, b, c); }
+}
+const LOCK_TTL = 15 * 60 * 1000, LOCK_TRIES = 5, LOCK_MAX_FILES = 3;
+const lockPending = new Map();                                         // customer -> { items: [{ buf, name, mime }], tries, ts }
+setInterval(() => { const t = Date.now(); for (const [k, v] of lockPending) if (t - v.ts > LOCK_TTL) lockPending.delete(k); }, 60000).unref();
+const T_ASK = (name) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত।\nদয়া করে ফাইলের *পাসওয়ার্ডটা* এখানে লিখে পাঠান।\n🛡️ পাসওয়ার্ড কোথাও সেভ হয় না — শুধু ফাইল খুলতে ব্যবহার হয়।\nবাতিল করতে *0* লিখুন।\n_This PDF is password-protected. Reply with its password to continue (0 = cancel). The password is never saved._`;
+const T_REFUSE = (name) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত, তাই এখানে খোলা যাচ্ছে না।\nপাসওয়ার্ড সরিয়ে (unlock করে) ফাইলটা আবার পাঠান।\n_This PDF is password-protected. Please remove the password and send it again._`;
+// a file arrives: { status: 'ok' } = go on as usual,  { status: 'wait', text } = the customer was asked for the password (send text)
+async function lockIntake(key, part) {
+  if (sniff(part.buf) !== 'pdf') return { status: 'ok' };
+  let lock = 'none'; try { lock = await pdfLock(part.buf); } catch { lock = 'none'; }
+  if (lock === 'none' || lock === 'owner') return { status: 'ok' };
+  if (lock === 'unknown') { log('ℹ️  an encrypted PDF was refused - install qpdf (INSTALL_QPDF.bat) so the bot can ask the customer for the password'); return { status: 'wait', text: T_REFUSE(part.name) }; }
+  const e = lockPending.get(key) || { items: [], tries: 0, ts: Date.now() };
+  if (e.items.length >= LOCK_MAX_FILES) return { status: 'wait', text: '⚠️ একসাথে বেশি পাসওয়ার্ড-সুরক্ষিত ফাইল হয়ে গেছে — আগের ফাইলের পাসওয়ার্ড আগে দিন, বাতিল করতে *0* লিখুন।' };
+  e.items.push(part); e.ts = Date.now(); lockPending.set(key, e);
+  return { status: 'wait', text: e.items.length === 1 ? T_ASK(part.name) : `📥 *${part.name}* ও পাসওয়ার্ড-সুরক্ষিত — আগের ফাইলের পর এটারও পাসওয়ার্ড চাইব।` };
+}
+// a text message arrives: if this customer owes a password it IS the password -> { texts, parts }  (null = not for us, handle as usual)
+async function lockAnswer(key, text) {
+  const e = lockPending.get(key);
+  if (!e) return null;
+  if (Date.now() - e.ts > LOCK_TTL) { lockPending.delete(key); return null; }
+  const pw = String(text || '').trim();
+  if (!pw) return null;
+  if (/^(0|cancel|stop|বাতিল)$/i.test(pw)) { lockPending.delete(key); return { texts: ['🚫 ফাইলটা বাতিল করা হলো।\n_Cancelled._'], parts: [] }; }
+  const parts = [], texts = [];
+  while (e.items.length) {                                             // the same password is tried on every waiting file
+    const out = await pdfUnlock(e.items[0].buf, pw).catch(() => null);
+    if (!out) break;
+    const it = e.items.shift();
+    // verify the ORIGINAL (still-signed) bytes with the password; qpdf's
+    // decrypted output is the printable copy the badge is stamped onto
+    parts.push(await sigProcessPart({ buf: out, name: it.name, mime: it.mime || 'application/pdf' }, it.buf, pw));
+  }
+  if (parts.length) { e.tries = 0; e.ts = Date.now(); texts.push('🔓 পাসওয়ার্ড ঠিক আছে ✅'); }
+  else {
+    e.tries++;
+    if (e.tries >= LOCK_TRIES) { lockPending.delete(key); return { texts: ['❌ বেশ কয়েকবার পাসওয়ার্ড ভুল হয়েছে — ফাইলটা বাদ দেওয়া হলো। পাসওয়ার্ড জেনে আবার ফাইল পাঠান।\n_Too many wrong passwords - the file was dropped. Please send it again._'], parts: [] }; }
+    return { texts: [`❌ পাসওয়ার্ড মেলেনি। আবার লিখুন (আর ${LOCK_TRIES - e.tries} বার চেষ্টা করা যাবে), বাতিল করতে *0* লিখুন।\n_Wrong password - try again (0 = cancel)._`], parts: [] };
+  }
+  if (e.items.length) texts.push(T_ASK(e.items[0].name)); else lockPending.delete(key);
+  return { texts, parts };
+}
+// ---------------------------------------------------------------- signed PDFs (v2.2)
+// A digitally signed PDF (e-Aadhaar etc.) is verified on the ORIGINAL bytes
+// and the printable copy gets the same badge the website stamps (transparent,
+// no border, heading one line, tick centred behind the text, 130pt wide).
+// Fail-open: any error leaves the file exactly as it was - the order is
+// never blocked or lost, and cash/P2P rules are untouched.
+let sigVerify = null, sigVerifyTried = false;
+const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(label || 'timed out')), ms))]);
+const waAcked = new Map();   // chat -> last instant-ack time (batch files: one ack, not five)
+async function sigProcessPart(part, originalBuf, password) {
+  try {
+    if (!sigVerifyTried) { sigVerifyTried = true; try { sigVerify = require('./sig-verify'); } catch (e) { log('ℹ️  signed-PDF verify unavailable (' + e.message + ') - signed PDFs will print without a badge'); } }
+    if (!sigVerify || sniff(part.buf) !== 'pdf') return part;
+    const r = await withTimeout(sigVerify.processSignedPdf(originalBuf || part.buf, part.buf, password != null ? password : null), 15000, 'signature verify timed out');
+    if (!r) return part;                                   // unsigned / already stamped: untouched
+    log('🖋️  signed PDF: ' + r.kind + (r.signer ? ' (' + r.signer + ')' : '') + (r.stamped ? ' - badge stamped' : ' - still locked, badge not stamped'));
+    return { ...part, buf: r.buf, sigNote: r.note };
+  } catch (e) {
+    log('⚠️  signed-PDF verify failed (' + e.message + ') - sending the original file as before');
+    return part;
+  }
+}
+// the files go to the website exactly like a normal WhatsApp / Telegram order
+async function siteIncoming(meta, parts) {
+  const form = new FormData();
+  for (const x of parts) {
+    let pages = 1; if (sniff(x.buf) === 'pdf') { try { pages = await pdfPageCount(x.buf); } catch {} }
+    meta.files.push({ name: x.name, mime: x.mime, pages });
+    form.append('files', new Blob([x.buf], { type: x.mime }), x.name);
+  }
+  form.set('meta', JSON.stringify(meta));
+  const r = await api('POST', 'agent/wa/incoming', { form, timeout: 60000 });
+  if (!r.ok) throw new Error('website rejected the order (HTTP ' + r.status + ')');
+  return await r.json().catch(() => { throw new Error('website sent an unreadable reply'); });
+}
+const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
+async function onMessage(msg) {
+  if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
+  const isMedia = msg.hasMedia && ['image', 'document'].includes(msg.type);
+  if (!isMedia && msg.type !== 'chat') return;
+  let contact = null; try { contact = await withTimeout(msg.getContact(), 5000, 'contact lookup timed out'); } catch {}
+  const number = await withTimeout(resolvePhone(msg, contact), 5000, 'phone lookup timed out').catch(() => '');
+  if (WS.closed) {         // 🌙 shop switch is OFF: one polite "closed" message per customer per hour, nothing is forwarded
+    const t0 = closedSeen.get(number) || 0;
+    if (Date.now() - t0 > 3600000) {
+      closedSeen.set(number, Date.now());
+      try { await waClient.sendMessage(msg.from, fillTpl(WS.msgClosed || DEFAULT_CLOSED, {})); log(`🌙 ${number} -> shop closed reply sent`); } catch (e) { log('⚠️  closed reply failed: ' + e.message); }
+    } else log(`🌙 ${number} -> shop closed (already told)`);
+    return;
+  }
+  if (!isMedia && WS.price && msg.body && msg.body.length <= 60 && PRICE_RX.test(msg.body) && !lockPending.has(number)) {   // 💰 "দাম / rate / price" question
+    try { await waClient.sendMessage(msg.from, WS.price); log(`💰 ${number} -> price reply sent`); } catch (e) { log('⚠️  price reply failed: ' + e.message); }
+    return;
+  }
+  const name = (contact && (contact.pushname || contact.name)) || '';
+  let parts = [], text = msg.body || '';
+  if (isMedia) {
+    // ⚡ instant reply FIRST (like Telegram): a file must never meet silence
+    // while it downloads / verifies / uploads to the website.
+    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
+      waAcked.set(msg.from, Date.now());
+      try { await waClient.sendMessage(msg.from, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_'); } catch (e) { log('⚠️  instant ack failed: ' + e.message); }
+    }
+    let m = null;
+    try { m = await withTimeout(msg.downloadMedia(), 90000, 'download timed out'); }
+    catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা নামানো গেল না, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
+    if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা পাওয়া যায়নি, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
+    const buf = Buffer.from(m.data, 'base64');
+    if (buf.length > 25 * 1024 * 1024) {
+      await waClient.sendMessage(msg.from, '⚠️ ফাইলটা ২৫ MB-এর বেশি — WhatsApp-এ এত বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য therajesh.shop ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত যাবে)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on therajesh.shop (P2P allows up to 200 MB)._');
+      log(`⚠️  ${number} sent a file over 25 MB on WhatsApp – told to use the website`);
+      return;
+    }
+    const mime = (m.mimetype || '').split(';')[0];
+    const fname = m.filename || `whatsapp-${Date.now()}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf' }[mime] || 'bin'}`;
+    const part = { buf, name: fname, mime };
+    const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask the customer, do not send it on yet
+    if (g.status !== 'ok') { try { await waClient.sendMessage(msg.from, g.text); } catch (e) { log('⚠️  password question failed: ' + e.message); } log(`🔒 ${number} sent a password-protected PDF`); return; }
+    parts = [await sigProcessPart(part)];
+  } else {
+    const a2 = await lockAnswer(number, text);                     // the customer owes a password: this text is the password (never logged or forwarded)
+    if (a2) {
+      for (const t of a2.texts) { try { await waClient.sendMessage(msg.from, t); } catch {} await sleep(400); }
+      log(a2.parts.length ? `🔓 ${number} unlocked ${a2.parts.length} PDF` : `🔒 ${number} password not accepted`);
+      if (!a2.parts.length) return;
+      parts = a2.parts; text = '';
+    }
+  }
+  const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [] };
+  let j;
+  try { j = await siteIncoming(meta, parts); }
+  catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
+  log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
+  for (const l of j.logs || []) log('💳 ' + l);          // payment problems from the website show up in the Bot Log
+  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} await sleep(500); }
+  for (let t of j.replies || []) {
+    if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    await sendReply(msg.from, t); await sleep(700);
+  }
+}
+
+// ================================================================ Telegram: customers (same website flow as WhatsApp) + the owner (alerts / commands)
+// Plain HTTPS to the Bot API - no extra npm package. Started / stopped by the Windows Agent ("tgcfg {json}" on stdin).
+const TG = { token: '', owner: 0, pin: '', running: false, offset: 0, me: '', gen: 0, err: '', pump: false };
+const TG_API = (E.TG_API || 'https://api.telegram.org').replace(/\/+$/, '');
+const tgCall = async (method, body, opt = {}) => {
+  const r = await fetch(`${TG_API}/bot${TG.token}/${method}`, { method: 'POST', headers: opt.form ? undefined : { 'content-type': 'application/json' }, body: opt.form || JSON.stringify(body || {}), signal: AbortSignal.timeout(opt.timeout || 35000) });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(j.description || ('Telegram HTTP ' + r.status));
+  return j.result;
+};
+// WhatsApp-style *bold* / _italic_  ->  Telegram HTML (safe: everything else is escaped; a parse error falls back to plain text)
+const tgHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?])/g, '$1<i>$2</i>');
+async function tgSendText(chat, text, kb) {
+  text = String(text).slice(0, 3900);
+  const markup = kb && kb.length ? { reply_markup: { inline_keyboard: kb } } : {};
+  try { return await tgCall('sendMessage', { chat_id: chat, text: tgHtml(text), parse_mode: 'HTML', disable_web_page_preview: true, ...markup }); }
+  catch (e) {
+    if (/parse|entit|markup|button|keyboard/i.test(e.message)) {   // never lose the message over markup: plain text + typed options
+      log('⚠️ telegram markup rejected, sending plain: ' + e.message);
+      const labels = (kb || []).flat().map((b) => b.text).filter(Boolean).join(' · ');
+      return await tgCall('sendMessage', { chat_id: chat, text: labels ? text + '\n\n' + labels + '\n(বাটন না এলে নম্বর লিখে রিপ্লাই দিন / type the number)' : text });
+    }
+    throw e;
+  }
+}
+async function tgSendPhoto(chat, png, caption, kb) {
+  const form = new FormData(); form.set('chat_id', String(chat)); form.set('photo', new Blob([png], { type: 'image/png' }), 'pay-qr.png');
+  if (caption) { form.set('caption', tgHtml(caption)); form.set('parse_mode', 'HTML'); }
+  if (kb && kb.length) form.set('reply_markup', JSON.stringify({ inline_keyboard: kb }));
+  return tgCall('sendPhoto', null, { form, timeout: 30000 });
+}
+async function tgSendReply(chat, r) {                              // a string, or { text, card, kb } (UPI payment card + inline keyboard)
+  if (typeof r === 'string') return tgSendText(chat, r);
+  const payUrl = r.card && (r.card.payUrl || (/^https:\/\//.test(r.card.url || '') ? r.card.url : ''));
+  const kb = (/^https:\/\//.test(payUrl || '') ? [[{ text: '💳 Pay now / এখনই পেমেন্ট', url: payUrl }]] : []).concat(r.kb || []);
+  if (r.card) {
+    let png = null;
+    try { png = await renderPayCard(r.card); }                        // the same card WhatsApp gets ...
+    catch { try { png = await require('qrcode').toBuffer(r.card.url, { margin: 2, width: 480 }); } catch {} }   // ... otherwise a plain UPI QR
+    if (png) {
+      const cap = cleanPayText(r);
+      if (cap.length <= 900) { try { return await tgSendPhoto(chat, png, cap, kb); } catch (e) { log('⚠️ telegram QR photo failed: ' + e.message); } }
+      try { await tgSendPhoto(chat, png, '', kb); return; } catch (e) { log('⚠️ telegram QR photo failed: ' + e.message); }
+    }
+  }
+  return tgSendText(chat, r.text || '', kb);
+}
+// 15 digits (never a dialable phone) so Razorpay can not mistake a Telegram id for a mobile number; the chat is "tg:<id>" (the outbox routes on it)
+const tgNumber = (uid) => '88' + String(uid).replace(/\D/g, '').slice(-13).padStart(13, '0');
+// Razorpay customer.name rejects emoji/Bengali (DB collation error 3988) - send an ASCII-safe name to the website
+const safeName = (n) => { const t = String(n || '').replace(/[^A-Za-z0-9 .'-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50); return t.length >= 3 ? t : 'Customer'; };
+const tgBad = new Map();
+const tgAcked = new Set();   // media groups already acknowledged                                            // wrong /owner PINs per chat (max 5 per hour)
+const OWNER_CMDS = ['start', 'help', 'status', 'cash', 'cashok', 'open', 'close', 'report'];
+async function tgOwnerCmd(m, text) {                                // -> true when the message was handled here
+  const chat = m.chat.id, parts = text.trim().split(/\s+/), cmd = parts[0].slice(1).toLowerCase().replace(/@\w+$/, ''), arg = parts.slice(1).join(' ');
+  if (cmd === 'owner') {                                            // pairing: /owner <PIN shown in the Windows Agent>
+    const now = Date.now(), b = (tgBad.get(chat) || []).filter((t) => now - t < 3600000);
+    if (b.length >= 5) { tgBad.set(chat, b); return true; }
+    if (TG.pin && arg === TG.pin) {
+      TG.owner = chat; tgBad.delete(chat);
+      emit({ tg: { owner: chat, name: [m.from.first_name, m.from.last_name].filter(Boolean).join(' ') } });
+      await tgSendText(chat, '✅ *You are now the owner of this shop!*\nNew order, cash-pending and payment alerts will arrive here.\n\nSend /help to see all commands.');
+      log('👑 Telegram owner linked');
+    } else { b.push(now); tgBad.set(chat, b); await tgSendText(chat, '❌ Wrong PIN. Send the PIN shown in the Windows Agent Telegram tab: /owner PIN'); }
+    return true;
+  }
+  if (chat === TG.owner && OWNER_CMDS.includes(cmd)) { emit({ tgcmd: { chat, cmd, arg } }); return true; }
+  return false;
+}
+async function tgDownload(fileId) {
+  const f = await tgCall('getFile', { file_id: fileId }, { timeout: 20000 });
+  const r = await fetch(`${TG_API}/file/bot${TG.token}/${f.file_path}`, { signal: AbortSignal.timeout(60000) });
+  if (!r.ok) throw new Error('download HTTP ' + r.status);
+  return Buffer.from(await r.arrayBuffer());
+}
+async function tgOnUpdate(u) {
+  if (u.callback_query) {                                            // inline keyboard tap = typing that digit
+    const cq = u.callback_query, cm = cq.message;
+    tgCall('answerCallbackQuery', { callback_query_id: cq.id }, { timeout: 10000 }).catch(() => {});
+    if (!cm || !cm.chat || cm.chat.type !== 'private' || !cq.from || cq.from.is_bot) return;
+    const mm = /^([mspwkc])([0-5])$/.exec(String(cq.data || ''));
+    if (!mm) return;
+    tgCall('editMessageReplyMarkup', { chat_id: cm.chat.id, message_id: cm.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 10000 }).catch(() => {});
+    return tgOnUpdate({ message: { message_id: cm.message_id, date: Math.floor(Date.now() / 1000), chat: cm.chat, from: cq.from, text: mm[2] } });
+  }
+  const m = u.message;
+  if (!m || !m.chat || m.chat.type !== 'private' || !m.from || m.from.is_bot) return;
+  if (Date.now() / 1000 - (m.date || 0) > 600) return;              // old messages from the time the bot was off are ignored (no surprise orders)
+  const chat = m.chat.id, uid = m.from.id, number = tgNumber(uid), chatKey = 'tg:' + chat;
+  let text = (m.text || m.caption || '').trim();
+  if (m.text && m.text.startsWith('/') && !(lockPending.has(number) && chat !== TG.owner)) {    // (a waiting password may start with "/")
+    if (await tgOwnerCmd(m, m.text)) return;
+    text = /^\/start\b/i.test(m.text) ? 'hi' : '';                 // /start (or any unknown /command) = a customer saying hello
+    if (!text) text = 'hi';
+  }
+  const fileId = m.document ? m.document.file_id : (m.photo && m.photo.length ? m.photo[m.photo.length - 1].file_id : null);
+  if (!fileId && !m.text) return;                                   // voice, stickers, ... : ignored (as on WhatsApp)
+  const label = String(uid);
+  if (WS.closed) {                                                  // 🌙 same shop switch as WhatsApp
+    const t0 = closedSeen.get(number) || 0;
+    if (Date.now() - t0 > 3600000) {
+      closedSeen.set(number, Date.now());
+      try { await tgSendText(chat, fillTpl(WS.msgClosed || DEFAULT_CLOSED, {})); log(`🌙 ✈️ ${label} -> shop closed reply sent`); } catch (e) { log('⚠️  telegram closed reply failed: ' + e.message); }
+    } else log(`🌙 ✈️ ${label} -> shop closed (already told)`);
+    return;
+  }
+  if (!fileId && WS.price && text.length <= 60 && PRICE_RX.test(text) && !lockPending.has(number)) {
+    try { await tgSendText(chat, WS.price); log(`💰 ✈️ ${label} -> price reply sent`); } catch (e) { log('⚠️  telegram price reply failed: ' + e.message); }
+    return;
+  }
+  const tname = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ').slice(0, 60);
+  let parts = [];
+  if (fileId) {
+    const size = m.document ? (m.document.file_size || 0) : ((m.photo[m.photo.length - 1] || {}).file_size || 0);
+    if (size > 20 * 1024 * 1024) { await tgSendText(chat, '⚠️ ফাইলটা ২০ MB-এর বেশি — Telegram-এ এত বড় ফাইল নেওয়া যায় না। ছোট করে বা WhatsApp-এ পাঠান।\n_Files over 20 MB can not be received on Telegram._'); return; }
+    if (!m.media_group_id || !tgAcked.has(m.media_group_id)) {   // instant reply: a photo must never meet silence
+      if (m.media_group_id) { tgAcked.add(m.media_group_id); setTimeout(() => tgAcked.delete(m.media_group_id), 120000); }
+      try { await tgSendText(chat, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_'); } catch {}
+    }
+    let buf;
+    try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); await tgSendText(chat, '⚠️ ফাইলটা নামানো গেল না, আবার পাঠান।\n_Could not get the file - please send it again._'); return; }
+    const mime = (m.document ? m.document.mime_type : 'image/jpeg') || 'application/octet-stream';
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp' }[mime] || 'bin';
+    const part = { buf, name: (m.document && m.document.file_name) || `telegram-${Date.now()}.${ext}`, mime };
+    const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask for the password first
+    if (g.status !== 'ok') { try { await tgSendText(chat, g.text); } catch {} log(`🔒 ✈️ ${label} sent a password-protected PDF`); return; }
+    parts = [await sigProcessPart(part)];
+  } else {
+    const a2 = await lockAnswer(number, text);
+    if (a2) {
+      tgCall('deleteMessage', { chat_id: chat, message_id: m.message_id }, { timeout: 10000 }).catch(() => {});   // the password message disappears from the chat
+      for (const t of a2.texts) { try { await tgSendText(chat, t); } catch {} await sleep(400); }
+      log(a2.parts.length ? `🔓 ✈️ ${label} unlocked ${a2.parts.length} PDF` : `🔒 ✈️ ${label} password not accepted`);
+      if (!a2.parts.length) return;
+      parts = a2.parts; text = '';
+    }
+  }
+  const meta = { channel: 'telegram', from: number, chat: chatKey, name: safeName(tname), text, files: [] };
+  let j;
+  try { j = await siteIncoming(meta, parts); }
+  catch (e) { log('⚠️ telegram order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
+  for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} await sleep(400); }
+  if (!j.replies || !j.replies.length) { try { await tgSendText(chat, '📥 পেয়েছি। প্রিন্ট করতে ছবি/ফাইল পাঠান, দাম জানতে *price* লিখুন।\n_Received. Send a photo/file to print, or write price._'); } catch {} return; }
+  log(`💬 ✈️ ${label} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
+  for (const l of j.logs || []) log('💳 ' + l);
+  for (let t of j.replies || []) {
+    if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    await tgSendReply(chat, t); await sleep(500);
+  }
+}
+let tgChain = Promise.resolve();
+async function tgLoop(gen) {
+  let warned = false;
+  while (TG.running && gen === TG.gen) {
+    try {
+      const ups = await tgCall('getUpdates', { offset: TG.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, { timeout: 40000 });
+      if (gen !== TG.gen) return;
+      if (warned) { warned = false; log('✅ Telegram connection is back'); }
+      for (const u of ups) { TG.offset = u.update_id + 1; tgChain = tgChain.then(() => Promise.race([tgOnUpdate(u), sleep(120000).then(() => { throw new Error('telegram update timed out'); })])).catch(async (e) => { log('⚠️  telegram error: ' + e.message); const cid = u.message && u.message.chat && u.message.chat.id; if (cid) { try { await tgSendText(cid, '⚠️ দুঃখিত, একটা সমস্যা হয়েছে — আবার পাঠান।\n_Sorry, something went wrong - please send again._'); } catch {} } }); }
+    } catch (e) {
+      if (gen !== TG.gen) return;
+      if (/unauthorized|401/i.test(e.message)) { log('❌ Telegram: the bot token is wrong'); emit({ tg: { state: 'badtoken' } }); TG.running = false; return; }
+      if (/conflict|409/i.test(e.message)) { if (!warned) log('⚠️  Telegram: webhook/other program was using this bot - reclaiming for the Agent'); try { await tgCall('deleteWebhook', { drop_pending_updates: false }, { timeout: 15000 }); } catch {} }
+      else if (!warned) log('⚠️  Telegram: connection problem (' + String(e.message).slice(0, 60) + ') - retrying');
+      warned = true; await sleep(5000);
+    }
+  }
+}
+async function tgBoot(gen) {
+  if (gen !== TG.gen || !TG.token) return;
+  try {
+    const me = await tgCall('getMe', {}, { timeout: 15000 });
+    await tgCall('deleteWebhook', { drop_pending_updates: false }, { timeout: 15000 });     // getUpdates does not work while a webhook is set
+    if (gen !== TG.gen) return;
+    TG.me = me.username || ''; TG.running = true;
+    log('✅ Telegram bot @' + TG.me + ' is online'); emit({ tg: { state: 'ready', user: TG.me } });
+    if (!TG.pump) { TG.pump = true; setInterval(pumpTick, 2500); }                    // "print is ready" notices for Telegram customers
+    tgLoop(gen);
+  } catch (e) {
+    if (gen !== TG.gen) return;
+    if (/unauthorized|401|not found/i.test(e.message)) { log('❌ Telegram: the bot token is wrong'); emit({ tg: { state: 'badtoken' } }); return; }
+    log('⚠️  Telegram: could not start (' + String(e.message).slice(0, 60) + ') - trying again in 30 s'); emit({ tg: { state: 'error', msg: String(e.message).slice(0, 80) } });
+    setTimeout(() => tgBoot(gen), 30000);
+  }
+}
+function tgApply(j) {                                               // "tgcfg {token, owner, pin, enabled}"
+  TG.owner = Number(j.owner) || 0; TG.pin = String(j.pin || '');
+  const token = j.enabled ? String(j.token || '').trim() : '';
+  if (token === TG.token && (TG.running || !token)) return;
+  TG.token = token; TG.gen++; TG.running = false; TG.me = '';
+  if (token) tgBoot(TG.gen); else emit({ tg: { state: 'off' } });
+}
+async function tgSendOwner(chat, text) {
+  const to = chat === 'owner' ? TG.owner : chat;
+  if (!to) throw new Error('no Telegram owner linked yet');
+  if (!TG.running) throw new Error('Telegram bot is not running');
+  await tgSendText(to, text);
+}
+// Live wake for the outbox: the website holds this request (<= 20 s) and answers as soon as a NEW message is queued.
+let outboxLive = 0, obKnown = 0;
+const pumpTick = () => { if (Date.now() - outboxLive > 45000) pumpOutbox(); };   // also picks up counter restart commands while WhatsApp is down   // fast fallback only while the live watcher is NOT working
+async function outboxWatch() {
+  for (;;) {
+    if (waState !== 'ready' && !TG.running) { await sleep(5000); continue; }
+    try {
+      const r = await api('GET', `agent/wait?watch=outbox&ob=${obKnown}`, { timeout: 35000 });
+      if (r.ok) { const j = await r.json(); outboxLive = Date.now(); obKnown = j.ob || 0; if (j.ready) pumpOutbox(); }
+      else await sleep(15000);                                   // old website without /agent/wait -> the fallback timers still work
+    } catch { await sleep(5000); }
+  }
+}
+let outboxBusy = false;
+async function pumpOutbox() {
+  if (outboxBusy) return;   // runs even while WhatsApp is down: messages for a down channel stay queued, restart commands still arrive
+  outboxBusy = true;
+  try { await pumpOutboxInner(); } finally { outboxBusy = false; }
+}
+async function pumpOutboxInner() {
+  try {
+    const r = await api('GET', 'agent/wa/outbox', { timeout: 10000 });
+    const data = await r.json().catch(() => ({}));
+    await handleRestartCommand(data);
+    const msgs = data.messages || [];
+    const done = [];
+    for (const m of msgs) {
+      const isTg = /^tg:/.test(m.to_id || '');
+      if (isTg ? !TG.running : waState !== 'ready') continue;          // that channel is offline right now: leave the message in the queue
+      let text = m.text;
+      if (WS.ready && /^🎉 \*আপনার প্রিন্ট রেডি!\*/.test(text)) {
+        const tk = /টোকেন \*([^*]+)\*/.exec(text), am = /মোট \*([^*]+)\*/.exec(text);
+        text = fillTpl(WS.ready, { token: tk ? tk[1] : '', amount: am ? am[1] : '' });
+      }
+      try { if (isTg) await tgSendText(m.to_id.slice(3), text); else await waClient.sendMessage(m.to_id, text); done.push(m.id); }
+      catch (e) { log('⚠️  could not send to', m.to_id, e.message, '- kept in queue for retry'); }
+      await sleep(600);
+    }
+    if (done.length) await api('POST', 'agent/wa/ack', { json: { ids: done } });
+  } catch {}
+}
+function startWhatsApp() {
+  let BaileysClient, qrt;
+  try { ({ BaileysClient } = require('./wa-baileys')); qrt = require('qrcode-terminal'); } catch (e) { log('⚠️  WhatsApp module could not be loaded (' + e.message + ') – run npm install. Continuing with website jobs only.'); return; }
+  const AUTH_DIR = path.join(SESSION_ROOT, 'baileys-auth');       // the linked-device login (replaces the old Chrome profile)
+  let booting = false;
+  const boot = () => {
+    if (booting) return; booting = true;
+    const client = new BaileysClient({ authDir: AUTH_DIR, log }); waClient = client;
+    client.on('qr', (qr) => { log('📱 Scan this QR with the shop phone:  WhatsApp > Linked devices > Link a device\n'); qrt.generate(qr, { small: true }); postStatus('qr', qr); });
+    client.on('authenticated', () => { log('🔐 WhatsApp authenticated'); postStatus('authenticated'); });
+    client.on('auth_failure', (m) => { if (client !== waClient) return; booting = false; log('❌ WhatsApp auth failed:', m, '- retrying in 30 s'); postStatus('error'); setTimeout(boot, 30000); });
+    client.on('ready', () => { if (client !== waClient) return; booting = false; waNumber = (client.info && waClient.info.wid && waClient.info.wid.user) || ''; log('✅ WhatsApp connected  +' + waNumber); postStatus('ready'); });
+    client.on('disconnected', (why) => { if (client !== waClient) return; booting = false; log('⚠️  WhatsApp disconnected:', why, '– reconnecting in 10 s'); postStatus('disconnected'); try { client.destroy(); } catch {} setTimeout(boot, 10000); });
+    client.on('message', (msg) => {
+      const key = msg.from || 'unknown';
+      const prev = chains.get(key) || Promise.resolve();
+      const next = prev.then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
+      chains.set(key, next);
+      next.finally(() => { if (chains.get(key) === next) chains.delete(key); });
+    });
+    log('WhatsApp bot (Baileys – no browser) · login folder: ' + AUTH_DIR);
+    client.initialize().catch((e) => { if (client !== waClient) return; booting = false;
+      log('❌ WhatsApp could not start:', e.message, /Cannot find (package|module)/i.test(e.message) ? '\n   (run once in the print-agent folder:  npm install @whiskeysockets/baileys @napi-rs/canvas)' : '');
+      postStatus('error');
+      try { client.destroy(); } catch {}
+      setTimeout(boot, 30000);
+    });
+  };
+  waRestartFn = async () => {           // counter-requested restart: same login folder, fresh session (no new QR unless logged out)
+    booting = false;
+    try { await Promise.race([waClient.destroy(), sleep(3000)]); } catch {}
+    postStatus('starting');
+    setTimeout(boot, 1000);
+  };
+  boot();
+  setInterval(pumpTick, 2500);
+  setInterval(pumpOutbox, 20000);                  // slow safety net, always on
+  setInterval(() => postStatus(waState), 15000);   // heartbeat every 15 s (counter window is wider: one missed post must not show offline)
+}
+
+// ---------------------------------------------------------------- start
+(async () => {
+  if (process.argv.includes('--printers')) {
+    const ptp = require('pdf-to-printer');
+    (await ptp.getPrinters()).forEach((p) => console.log(' •', p.name));
+    return;
+  }
+  console.log('\n  ┌─────────────────────────────────────────────┐\n  │  therajesh.shop – WhatsApp Bot + Printer Agent │\n  └─────────────────────────────────────────────┘');
+  if (!CFG.key) { console.log('\n❌ AGENT_KEY is empty. Open config.env and paste the same AGENT_KEY you set in Cloudflare.\n'); process.exit(1); }
+  if (WA_ONLY) {                                             // controlled by printer_agent_gui.py
+    process.stdin.setEncoding('utf8');
+    let buf = '';
+    process.stdin.on('data', async (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const cmd = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (cmd === 'logout') { try { await waClient.logout(); } catch {} emit({ state: 'loggedout' }); process.exit(0); }
+        if (cmd === 'quit') { try { await Promise.race([waClient.destroy(), sleep(2500)]); } catch {} process.exit(0); }
+        if (cmd.startsWith('cfg ')) { try { WS = { ...WS, ...JSON.parse(cmd.slice(4)) }; } catch {} }
+        if (cmd.startsWith('tgcfg ')) { try { tgApply(JSON.parse(cmd.slice(6))); } catch (e) { log('⚠️  telegram settings: ' + e.message); } }
+        if (cmd.startsWith('tgsend ')) { try { const j = JSON.parse(cmd.slice(7)); await tgSendOwner(j.chat, j.text); } catch (e) { log('⚠️  telegram message not sent: ' + e.message); } }
+        if (cmd.startsWith('send ')) { try { const j = JSON.parse(cmd.slice(5)); await sendToNumber(j.to, j.text); log('📨 message sent to your number'); } catch (e) { log('⚠️  could not send the message: ' + e.message); } }
+      }
+    });
+    process.stdin.on('end', () => process.exit(0));          // the Python app closed -> do not stay behind as an orphan
+    if (!CFG.key) { emit({ state: 'error', msg: 'Agent key missing' }); process.exit(1); }
+    log('WhatsApp bot only (printing is done by the Print Agent app)');
+    log(findQpdf() ? '🔓 PDF password support is ON (qpdf found)' : 'ℹ️  PDF password support is OFF - run INSTALL_QPDF.bat once (customers\' password-protected PDFs need it)');
+    outboxWatch();
+    startWhatsApp();
+    await new Promise(() => {});
+  }
+  log('Website :', CFG.site);
+  log('Printer :', CFG.printer || '(Windows default printer)');
+  log('Browser :', findBrowser() || '❌ none found – install Google Chrome (or set CHROME_PATH in config.env)');
+  log('SumatraPDF:', findSumatra() ? 'found' : 'not found – will use pdf-to-printer');
+  safeRmTemp(TMP_ROOT); fs.mkdirSync(TMP_ROOT, { recursive: true });
+  if (CFG.whatsapp) startWhatsApp(); else log('WhatsApp bridge is OFF (WHATSAPP=off)');
+  log('Watching for print jobs…  (Ctrl+C to stop)\n');
+  for (;;) { await poll(); await sleep(CFG.poll); }
+})();
