@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.15"
+APP_VERSION = "2.16"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -50,11 +50,11 @@ DEFAULTS = {"site": "https://therajesh.shop", "key": "", "auto": True, "poll": 5
             "wa_closed": False, "wa_msg_closed": "", "wa_msg_welcome": "", "wa_msg_price": "", "wa_msg_ready": "",
             "wa_report_on": False, "wa_report_time": "21:30", "wa_report_to": "", "wa_report_last": "",
             "tg_on": False, "tg_token": "", "tg_owner": "", "tg_pin": "", "tg_alerts": True}
-TG_HELP = ("🤖 *Owner commands*\n/status — current status\n/cash — cash-pending orders\n/cashok TOKEN — cash received, print it\n"
+TG_HELP = ("*Owner commands*\n/status — current status\n/cash — cash-pending orders\n/cashok TOKEN — cash received, print it\n"
            "/open — open the shop\n/close — close the shop\n/report — today's report\n\n"
            "New order, cash-pending and payment alerts will arrive automatically.")
-DEFAULT_CLOSED_MSG = "🌙 *দোকান এখন বন্ধ আছে।*\nকাল সকাল ১০টায় খুলবে — তখন আবার মেসেজ করুন 🙏\n_The shop is closed now. We open tomorrow at 10 AM._"
-DEFAULT_PRICE_MSG = "💰 *আমাদের রেট*\n📄 সাদাকালো প্রিন্ট: {bw} / পৃষ্ঠা\n🎨 রঙিন প্রিন্ট: {color} / পৃষ্ঠা\n🪪 পাসপোর্ট ফটো (৪×৬ শিট): {passport}\n\n📎 প্রিন্ট করতে এখনই ছবি বা ফাইল পাঠান!"
+DEFAULT_CLOSED_MSG = "*দোকান এখন বন্ধ আছে।*\nদোকান খোলা থাকে প্রতিদিন সকাল ৭:৩০ থেকে রাত ৮টা পর্যন্ত। অনুগ্রহ করে খোলার সময় আবার মেসেজ করুন।\n_The shop is closed now. We are open daily from 7:30 AM to 8:00 PM. Please message us during opening hours._"
+DEFAULT_PRICE_MSG = "*মূল্য তালিকা*\nসাদাকালো প্রিন্ট (A4): {bw} / পৃষ্ঠা\nরঙিন প্রিন্ট (A4): {color} / পৃষ্ঠা\nফটো প্রিন্ট (৪×৬): {photo}\nপাসপোর্ট ফটো (৪×৬ শিট): {passport}\n\nপ্রিন্টের জন্য অনুগ্রহ করে ছবি বা ফাইল পাঠিয়ে দিন।\n_English: B&W A4 {bw}/page · Color A4 {color}/page · 4x6 photo {photo} · Passport sheet (4x6) {passport}. Please send a photo or file to print._"
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "RajeshPrintAgent")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "settings.json")
 
@@ -3539,12 +3539,12 @@ class Api:
         tg_n = sum(1 for o in orders if o.get("source") == "telegram" and int(o.get("created_at") or 0) >= start)
         pend = [o for o in orders if o.get("status") == "cash_wait"]
         total = float(upi.get("amount") or 0) + float(cash.get("amount") or 0)
-        lines = [f"📊 *Today's report* · {time.strftime('%d-%m-%Y')}", f"🏪 {self._agent.shop or 'Digital Seva Kendra'}", "",
-                 f"🧾 Total orders: *{int(s.get('orders') or 0)}*", f"💬 WhatsApp orders: *{wa_n}*", f"✈️ Telegram orders: *{tg_n}*", f"📄 Total pages printed: *{int(s.get('pages') or 0)}*", "",
-                 f"📲 UPI: *{_money(upi.get('amount') or 0)}* ({int(upi.get('orders') or 0)} orders)",
-                 f"💵 Cash: *{_money(cash.get('amount') or 0)}* ({int(cash.get('orders') or 0)} orders)",
-                 "━━━━━━━━━━", f"💰 *Total income: {_money(total)}*"]
-        if pend: lines += ["", f"⏳ Cash still pending: *{len(pend)}* orders ({_money(sum(float(o.get('amount') or 0) for o in pend))})"]
+        lines = [f"*Today's report* · {time.strftime('%d-%m-%Y')}", f"{self._agent.shop or 'Digital Seva Kendra'}", "",
+                 f"Total orders: *{int(s.get('orders') or 0)}*", f"WhatsApp orders: *{wa_n}*", f"Telegram orders: *{tg_n}*", f"Total pages printed: *{int(s.get('pages') or 0)}*", "",
+                 f"UPI: *{_money(upi.get('amount') or 0)}* ({int(upi.get('orders') or 0)} orders)",
+                 f"Cash: *{_money(cash.get('amount') or 0)}* ({int(cash.get('orders') or 0)} orders)",
+                 "━━━━━━━━━━", f"*Total income: {_money(total)}*"]
+        if pend: lines += ["", f"Cash still pending: *{len(pend)}* orders ({_money(sum(float(o.get('amount') or 0) for o in pend))})"]
         return "\n".join(lines)
 
     def _send_report(self):
@@ -3561,8 +3561,8 @@ class Api:
         if wa_ok and self._wa.send_cmd("send", {"to": to, "text": text}): sent.append("WhatsApp +" + to[-4:].rjust(len(to), "•"))
         if tg_ok and self._wa.send_cmd("tgsend", {"chat": "owner", "text": text}): sent.append("Telegram")
         if not sent: return False, "The bot is not running."
-        self._wa.log("📊 Daily report sent to " + " & ".join(sent))
-        return True, "✔ Report sent to " + " & ".join(sent)
+        self._wa.log("Daily report sent to " + " & ".join(sent))
+        return True, "Report sent to " + " & ".join(sent)
 
     def _report_loop(self):
         # Once a day, at the chosen time (or at the first moment after it when the PC / bot was off): the day's numbers go to the owner (WhatsApp and/or Telegram).
@@ -3610,7 +3610,7 @@ class Api:
         if "alerts" in d: c["tg_alerts"] = bool(d["alerts"])
         if not c.get("tg_pin"): c["tg_pin"] = self._new_pin()
         save_cfg(c); self._wa.push_cfg()
-        msg = "✔ Telegram bot is connecting…" if on else "Telegram bot turned off"
+        msg = "Telegram bot is connecting…" if on else "Telegram bot turned off"
         if on and not (self._wa.proc and self._wa.proc.poll() is None): msg += " (start the bot process from the WhatsApp tab first)"
         return {"ok": True, "msg": msg}
 
@@ -3621,12 +3621,12 @@ class Api:
         c = self._cfg; c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg(); return True
 
     def tg_unlink(self):
-        c = self._cfg; c["tg_owner"] = ""; c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg(); self._wa.log("👑 Telegram owner unlinked"); return True
+        c = self._cfg; c["tg_owner"] = ""; c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg(); self._wa.log("Telegram owner unlinked"); return True
 
     def tg_test(self):
         if not self._tg_ready(): return {"ok": False, "msg": "Telegram is not online, or no owner is linked yet"}
-        ok = self._wa.send_cmd("tgsend", {"chat": "owner", "text": "✅ *Test message* — the Telegram bot is working."})
-        return {"ok": ok, "msg": "📨 Test message sent" if ok else "The bot is not running"}
+        ok = self._wa.send_cmd("tgsend", {"chat": "owner", "text": "*Test message* — the Telegram bot is working."})
+        return {"ok": ok, "msg": "Test message sent" if ok else "The bot is not running"}
 
     def _tg_owner_linked(self, uid, name):                 # the owner sent the right PIN to the bot
         c = self._cfg; c["tg_owner"] = str(uid); c["tg_pin"] = self._new_pin(); save_cfg(c); self._wa.push_cfg()
@@ -3638,12 +3638,12 @@ class Api:
             elif cmd == "status": txt = self._tg_status()
             elif cmd == "cash": txt = self._tg_cash()
             elif cmd == "cashok": txt = self._tg_cashok(arg)
-            elif cmd == "open": self.wa_set_closed(False); txt = "🏪 *Shop open* — the bot is taking orders normally."
-            elif cmd == "close": self.wa_set_closed(True); txt = "🌙 *Shop closed* — customers will get the closed message. Send /open to reopen."
+            elif cmd == "open": self.wa_set_closed(False); txt = "*Shop open* — the bot is taking orders normally."
+            elif cmd == "close": self.wa_set_closed(True); txt = "*Shop closed* — customers will get the closed message. Send /open to reopen."
             elif cmd == "report": txt = self._build_report()
             else: return
         except Exception as e:
-            txt = "⚠️ " + str(e)[:150]
+            txt = "Error: " + str(e)[:150]
         self._wa.send_cmd("tgsend", {"chat": chat, "text": txt})
 
     def _tg_status(self):
@@ -3651,15 +3651,15 @@ class Api:
         pend = [o for o in m.orders if o.get("status") == "cash_wait"]
         busy = [o for o in m.orders if o.get("status") in ("approved", "printing")]
         total = float(upi.get("amount") or 0) + float(cash.get("amount") or 0)
-        wa = "Connected ✅" if self._wa.state == "ready" else "Disconnected ⚠️"
-        return "\n".join(["📊 *Current status*", "🏪 Shop: " + ("*Closed* 🌙" if self._cfg.get("wa_closed") else "*Open*"), "💬 WhatsApp: " + wa,
-                          f"🖨 In print queue: *{len(busy)}*", f"💵 Cash pending: *{len(pend)}* ({_money(sum(float(o.get('amount') or 0) for o in pend))})", "",
-                          f"📲 Today UPI: *{_money(upi.get('amount') or 0)}*", f"💵 Today cash: *{_money(cash.get('amount') or 0)}*", f"💰 Total: *{_money(total)}*"])
+        wa = "Connected" if self._wa.state == "ready" else "Disconnected"
+        return "\n".join(["*Current status*", "Shop: " + ("*Closed*" if self._cfg.get("wa_closed") else "*Open*"), "WhatsApp: " + wa,
+                          f"In print queue: *{len(busy)}*", f"Cash pending: *{len(pend)}* ({_money(sum(float(o.get('amount') or 0) for o in pend))})", "",
+                          f"Today UPI: *{_money(upi.get('amount') or 0)}*", f"Today cash: *{_money(cash.get('amount') or 0)}*", f"Total: *{_money(total)}*"])
 
     def _tg_cash(self):
         pend = [o for o in self._mirror.orders if o.get("status") == "cash_wait"]
-        if not pend: return "✅ No cash pending."
-        now = int(time.time() * 1000); rows = ["💵 *Cash pending: %d*" % len(pend)]
+        if not pend: return "No cash pending."
+        now = int(time.time() * 1000); rows = ["*Cash pending: %d*" % len(pend)]
         for o in pend[:12]:
             mins = max(0, (now - int(o.get("created_at") or now)) // 60000)
             rows.append(f"#{o.get('token') or o.get('id')} · {_money(o.get('amount') or 0)} · {mins} minutes ago")
@@ -3669,15 +3669,15 @@ class Api:
         key = re.sub(r"[^A-Za-z0-9]", "", arg or "").upper()
         if not key: return "Usage: /cashok TOKEN  (e.g. /cashok AB12) — send /cash to see tokens."
         o = next((x for x in self._mirror.orders if x.get("status") == "cash_wait" and key in (str(x.get("token") or "").upper(), str(x.get("id") or "").upper())), None)
-        if not o: return f"⚠️ No cash-pending order found for #{key}. Send /cash to check."
+        if not o: return f"No cash-pending order found for #{key}. Send /cash to check."
         r = self.order_action(o["id"], "cash")
-        return f"✅ #{o.get('token') or o['id']} — cash received, printing started." if r.get("ok") else "⚠️ Failed: " + str(r.get("error") or "")
+        return f"#{o.get('token') or o['id']} — cash received, printing started." if r.get("ok") else "Failed: " + str(r.get("error") or "")
 
     def _tg_alert_text(self, kind, o):
         tok = o.get("token") or o.get("id"); amt = _money(o.get("amount") or 0)
         src = "Telegram" if str(o.get("wa_chat") or "").startswith("tg:") else ("WhatsApp" if o.get("source") == "whatsapp" else "Website")
         nm = re.sub(r"[*_`]", "", str(o.get("name") or "")).strip(); who = src + (" · " + nm if nm else "")
-        if kind == "cash": return f"💵 *Cash pending* · #{tok}\n{who}\nAmount: *{amt}*\n\nWhen paid: /cashok {tok}"
+        if kind == "cash": return f"*Cash pending* · #{tok}\n{who}\nAmount: *{amt}*\n\nWhen paid: /cashok {tok}"
         if kind == "paid": return f"✅ *Payment received* · #{tok}\n{who}\n*{amt}* (UPI)"
         if kind == "error": return f"⚠️ *Print problem* · #{tok}\n{who}\nCheck the Live Queue in the app."
         return f"🆕 *New web order* · #{tok}\n{who}\n*{amt}* — waiting for approval"

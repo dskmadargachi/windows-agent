@@ -257,7 +257,7 @@ async function poll() {
 let waState = 'starting', waNumber = '', waClient = null;
 // ---- shop open/closed switch + the shop's own messages (pushed live from the Windows Agent's WhatsApp tab:  "cfg {json}") ----
 let WS = { closed: false, msgClosed: '', welcome: '', price: '', ready: '' };
-const DEFAULT_CLOSED = '🌙 *দোকান এখন বন্ধ আছে।*\nকাল সকাল ১০টায় খুলবে — তখন আবার মেসেজ করুন 🙏\n_The shop is closed now. We open tomorrow at 10 AM._';
+const DEFAULT_CLOSED = '*দোকান এখন বন্ধ আছে।*\nদোকান খোলা থাকে প্রতিদিন সকাল ৭:৩০ থেকে রাত ৮টা পর্যন্ত। অনুগ্রহ করে খোলার সময় আবার মেসেজ করুন।\n_The shop is closed now. We are open daily from 7:30 AM to 8:00 PM. Please message us during opening hours._';
 const fillTpl = (t, v) => String(t).replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m));
 const PRICE_RX = /(দাম|রেট|কত\s*টাকা)|\b(prices?|rates?|rate\s*list|charges?|cost|how\s*much)\b/i;
 const closedSeen = new Map();          // customer -> last time we told them "closed" (once per hour, so nobody is spammed)
@@ -394,19 +394,19 @@ function pwHint(name, buf) {
   const hay = (String(name || '') + ' ' + raw).toLowerCase().replace(/[_-]+/g, ' ');
   const has = (...ks) => ks.some((k) => hay.includes(k));
   if (has('aadhaar', 'aadhar', 'uidai', 'unique identification authority'))
-    return '💡 e-Aadhaar হলে পাসওয়ার্ড: নামের প্রথম ৪ অক্ষর CAPITAL + জন্মের বছর, যেমন SURE1990।\n_e-Aadhaar: first 4 letters of name in CAPITALS + birth year, e.g. SURE1990._\n';
+    return 'e-Aadhaar হলে পাসওয়ার্ড: নামের প্রথম ৪ অক্ষর CAPITAL + জন্মের বছর, যেমন SURE1990।\n_e-Aadhaar: first 4 letters of name in CAPITALS + birth year, e.g. SURE1990._\n';
   if (has('e pan', 'epan', 'pan card', 'permanent account number', 'income tax department', 'protean', 'nsdl', 'utiitsl'))
-    return '💡 e-PAN হলে পাসওয়ার্ড: জন্মতারিখ DDMMYYYY, যেমন 15031990।\n_e-PAN: date of birth DDMMYYYY, e.g. 15031990._\n';
+    return 'e-PAN হলে পাসওয়ার্ড: জন্মতারিখ DDMMYYYY, যেমন 15031990।\n_e-PAN: date of birth DDMMYYYY, e.g. 15031990._\n';
   if (has('itr', 'annual information statement', 'taxpayer information summary', 'intimation'))
-    return '💡 ITR/AIS হলে সাধারণত: ছোট হাতের PAN + জন্মতারিখ DDMMYYYY, যেমন abcde1234f15081990।\n_ITR/AIS usually: PAN in small letters + date of birth DDMMYYYY._\n';
+    return 'ITR/AIS হলে সাধারণত: ছোট হাতের PAN + জন্মতারিখ DDMMYYYY, যেমন abcde1234f15081990।\n_ITR/AIS usually: PAN in small letters + date of birth DDMMYYYY._\n';
   if (has('bank statement', 'e statement', 'account statement', 'credit card statement', 'hdfc', 'icici', 'axis bank', 'state bank', 'punjab national'))
-    return '💡 ব্যাংক স্টেটমেন্টের পাসওয়ার্ড ব্যাংক অনুযায়ী আলাদা — যে email-এ ফাইল এসেছে সেটা দেখুন (Customer ID / অ্যাকাউন্ট নম্বর / নামের ৪ অক্ষর + DDMM)।\n_Bank statements vary by bank — check the email that sent it._\n';
+    return 'ব্যাংক স্টেটমেন্টের পাসওয়ার্ড ব্যাংক অনুযায়ী আলাদা — যে email-এ ফাইল এসেছে সেটা দেখুন (Customer ID / অ্যাকাউন্ট নম্বর / নামের ৪ অক্ষর + DDMM)।\n_Bank statements vary by bank — check the email that sent it._\n';
   if (has('ration', 'birth certificate', 'death certificate', 'janma', 'caste certificate', 'income certificate', 'domicile', 'banglarbhumi', 'khatian', 'marksheet', 'voter', 'epic', 'ayushman', 'abha', 'apaar'))
-    return '💡 এই ধরনের সার্টিফিকেটে সাধারণত পাসওয়ার্ড থাকে না — আসল ডাউনলোড করা ফাইলটা পাঠালে ভালো হয়।\n_These certificates normally have no password — the original download works best._\n';
-  return '💡 সাধারণ পাসওয়ার্ড — e-Aadhaar: নামের ৪ অক্ষর CAPITAL + জন্মের বছর (SURE1990); e-PAN: জন্মতারিখ DDMMYYYY (15031990)।\n_Common: e-Aadhaar SURE1990 style; e-PAN date of birth DDMMYYYY._\n';
+    return 'এই ধরনের সার্টিফিকেটে সাধারণত পাসওয়ার্ড থাকে না — আসল ডাউনলোড করা ফাইলটা পাঠালে ভালো হয়।\n_These certificates normally have no password — the original download works best._\n';
+  return 'সাধারণ পাসওয়ার্ড — e-Aadhaar: নামের ৪ অক্ষর CAPITAL + জন্মের বছর (SURE1990); e-PAN: জন্মতারিখ DDMMYYYY (15031990)।\n_Common: e-Aadhaar SURE1990 style; e-PAN date of birth DDMMYYYY._\n';
 }
-const T_ASK = (name, buf) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত।\n${pwHint(name, buf)}দয়া করে ফাইলের *পাসওয়ার্ডটা* এখানে লিখে পাঠান।\n🛡️ পাসওয়ার্ড কোথাও সেভ হয় না — শুধু ফাইল খুলতে ব্যবহার হয়।\nবাতিল করতে *0* লিখুন।\n_This PDF is password-protected. Reply with its password to continue (0 = cancel). The password is never saved._`;
-const T_REFUSE = (name) => `🔒 *${name}* পাসওয়ার্ড দিয়ে সুরক্ষিত, তাই এখানে খোলা যাচ্ছে না।\nপাসওয়ার্ড সরিয়ে (unlock করে) ফাইলটা আবার পাঠান।\n_This PDF is password-protected. Please remove the password and send it again._`;
+const T_ASK = (name, buf) => `*${name}* ফাইলটি পাসওয়ার্ড দিয়ে সুরক্ষিত।\n${pwHint(name, buf)}অনুগ্রহ করে ফাইলের *পাসওয়ার্ডটি* এখানে লিখে পাঠান।\nপাসওয়ার্ড কোথাও সংরক্ষণ করা হয় না — শুধু ফাইলটি খুলতে ব্যবহার করা হয়। তবে Telegram-এ পাসওয়ার্ডের message মুছে দেওয়া হলেও WhatsApp-এ তা chat-এ থেকে যায়; কাজ শেষে চাইলে message-টি delete করে দেবেন।\nবাতিল করতে *0* লিখুন।\n_This PDF is password-protected. Reply with its password to continue (0 = cancel). The password is never saved; on WhatsApp it remains in this chat, so you may delete that message afterwards._`;
+const T_REFUSE = (name) => `*${name}* ফাইলটি পাসওয়ার্ড দিয়ে সুরক্ষিত, তাই এখানে খোলা যাচ্ছে না।\nঅনুগ্রহ করে পাসওয়ার্ড সরিয়ে (unlock করে) ফাইলটি আবার পাঠান।\n_This PDF is password-protected. Please remove the password and send it again._`;
 // a file arrives: { status: 'ok' } = go on as usual,  { status: 'wait', text } = the customer was asked for the password (send text)
 async function lockIntake(key, part) {
   if (sniff(part.buf) !== 'pdf') return { status: 'ok' };
@@ -414,9 +414,9 @@ async function lockIntake(key, part) {
   if (lock === 'none' || lock === 'owner') return { status: 'ok' };
   if (lock === 'unknown') { log('ℹ️  an encrypted PDF was refused - install qpdf (INSTALL_QPDF.bat) so the bot can ask the customer for the password'); return { status: 'wait', text: T_REFUSE(part.name) }; }
   const e = lockPending.get(key) || { items: [], tries: 0, ts: Date.now() };
-  if (e.items.length >= LOCK_MAX_FILES) return { status: 'wait', text: '⚠️ একসাথে বেশি পাসওয়ার্ড-সুরক্ষিত ফাইল হয়ে গেছে — আগের ফাইলের পাসওয়ার্ড আগে দিন, বাতিল করতে *0* লিখুন।' };
+  if (e.items.length >= LOCK_MAX_FILES) return { status: 'wait', text: 'একসাথে অনেকগুলো পাসওয়ার্ড-সুরক্ষিত ফাইল এসেছে। অনুগ্রহ করে আগের ফাইলের পাসওয়ার্ড আগে দিন; বাতিল করতে *0* লিখুন।\n_Please give the password for the previous file first (0 = cancel)._'};
   e.items.push(part); e.ts = Date.now(); lockPending.set(key, e);
-  return { status: 'wait', text: e.items.length === 1 ? T_ASK(part.name, part.buf) : `📥 *${part.name}* ও পাসওয়ার্ড-সুরক্ষিত — আগের ফাইলের পর এটারও পাসওয়ার্ড চাইব।` };
+  return { status: 'wait', text: e.items.length === 1 ? T_ASK(part.name, part.buf) : `*${part.name}* ফাইলটিও পাসওয়ার্ড-সুরক্ষিত। আগের ফাইলের পর এটির পাসওয়ার্ডও চাওয়া হবে।\n_This file is also password-protected; its password will be asked next._` };
 }
 // a text message arrives: if this customer owes a password it IS the password -> { texts, parts }  (null = not for us, handle as usual)
 async function lockAnswer(key, text) {
@@ -425,7 +425,7 @@ async function lockAnswer(key, text) {
   if (Date.now() - e.ts > LOCK_TTL) { lockPending.delete(key); return null; }
   const pw = String(text || '').trim();
   if (!pw) return null;
-  if (/^(0|cancel|stop|বাতিল)$/i.test(pw)) { lockPending.delete(key); return { texts: ['🚫 ফাইলটা বাতিল করা হলো।\n_Cancelled._'], parts: [] }; }
+  if (/^(0|cancel|stop|বাতিল)$/i.test(pw)) { lockPending.delete(key); return { texts: ['ফাইলটি বাতিল করা হয়েছে।\n_Cancelled._'], parts: [] }; }
   const parts = [], texts = [];
   while (e.items.length) {                                             // the same password is tried on every waiting file
     const out = await pdfUnlock(e.items[0].buf, pw).catch(() => null);
@@ -435,11 +435,11 @@ async function lockAnswer(key, text) {
     // decrypted output is the printable copy the badge is stamped onto
     parts.push(await sigProcessPart({ buf: out, name: it.name, mime: it.mime || 'application/pdf' }, it.buf, pw));
   }
-  if (parts.length) { e.tries = 0; e.ts = Date.now(); texts.push('🔓 পাসওয়ার্ড ঠিক আছে ✅'); }
+  if (parts.length) { e.tries = 0; e.ts = Date.now(); texts.push('*পাসওয়ার্ড সঠিক হয়েছে।*\n_Password accepted._'); }
   else {
     e.tries++;
-    if (e.tries >= LOCK_TRIES) { lockPending.delete(key); return { texts: ['❌ বেশ কয়েকবার পাসওয়ার্ড ভুল হয়েছে — ফাইলটা বাদ দেওয়া হলো। পাসওয়ার্ড জেনে আবার ফাইল পাঠান।\n_Too many wrong passwords - the file was dropped. Please send it again._'], parts: [] }; }
-    return { texts: [`❌ পাসওয়ার্ড মেলেনি। আবার লিখুন (আর ${LOCK_TRIES - e.tries} বার চেষ্টা করা যাবে), বাতিল করতে *0* লিখুন।\n_Wrong password - try again (0 = cancel)._`], parts: [] };
+    if (e.tries >= LOCK_TRIES) { lockPending.delete(key); return { texts: ['বেশ কয়েকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে, তাই ফাইলটি বাদ দেওয়া হয়েছে। সঠিক পাসওয়ার্ড জেনে অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Too many wrong passwords, so the file was dropped. Please send it again with the correct password._'], parts: [] }; }
+    return { texts: [`পাসওয়ার্ড মেলেনি। অনুগ্রহ করে আবার লিখুন (আরও ${LOCK_TRIES - e.tries} বার চেষ্টা করা যাবে); বাতিল করতে *0* লিখুন।\n_Wrong password. Please try again (0 = cancel)._`], parts: [] };
   }
   if (e.items.length) texts.push(T_ASK(e.items[0].name, e.items[0].buf)); else lockPending.delete(key);
   return { texts, parts };
@@ -492,7 +492,7 @@ async function onMessage(msg) {
   if (isMedia && !WS.closed) {
     if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
       waAcked.set(msg.from, Date.now());
-      waClient.sendMessage(msg.from, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_')
+      waClient.sendMessage(msg.from, 'ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._')
         .catch((e) => log('⚠️  instant ack failed: ' + e.message));   // fire-and-forget: never blocks the download
     }
     dlPromise = withTimeout(msg.downloadMedia(), 90000, 'download timed out');
@@ -517,11 +517,11 @@ async function onMessage(msg) {
   if (isMedia) {
     let m = null;
     try { m = await (dlPromise || withTimeout(msg.downloadMedia(), 90000, 'download timed out')); }
-    catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা নামানো গেল না, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
-    if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ ফাইলটা পাওয়া যায়নি, আবার পাঠান।\n_Could not get the file - please send it again._'); } catch {} return; }
+    catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, 'দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
+    if (!m) { try { await waClient.sendMessage(msg.from, 'দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
-      await waClient.sendMessage(msg.from, '⚠️ ফাইলটা ২৫ MB-এর বেশি — WhatsApp-এ এত বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য therajesh.shop ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত যাবে)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on therajesh.shop (P2P allows up to 200 MB)._');
+      await waClient.sendMessage(msg.from, 'ফাইলটি ২৫ MB-এর বেশি। WhatsApp-এ এর চেয়ে বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য অনুগ্রহ করে therajesh.shop ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত পাঠানো যায়)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on therajesh.shop (P2P allows up to 200 MB)._');
       log(`⚠️  ${number} sent a file over 25 MB on WhatsApp – told to use the website`);
       return;
     }
@@ -543,12 +543,12 @@ async function onMessage(msg) {
   const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [] };
   let j;
   try { j = await siteIncoming(meta, parts); }
-  catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
+  catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, 'দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
   log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);          // payment problems from the website show up in the Bot Log
   for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
   for (let t of j.replies || []) {
-    if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    if (typeof t === 'string' && WS.welcome && /^\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
     await sendReply(msg.from, t); await sleep(150);
   }
 }
@@ -588,7 +588,7 @@ async function tgSendPhoto(chat, png, caption, kb) {
 async function tgSendReply(chat, r) {                              // a string, or { text, card, kb } (UPI payment card + inline keyboard)
   if (typeof r === 'string') return tgSendText(chat, r);
   const payUrl = r.card && (r.card.payUrl || (/^https:\/\//.test(r.card.url || '') ? r.card.url : ''));
-  const kb = (/^https:\/\//.test(payUrl || '') ? [[{ text: '💳 Pay now / এখনই পেমেন্ট', url: payUrl }]] : []).concat(r.kb || []);
+  const kb = (/^https:\/\//.test(payUrl || '') ? [[{ text: 'Pay now / এখনই পেমেন্ট করুন', url: payUrl }]] : []).concat(r.kb || []);
   if (r.card) {
     let png = null;
     try { png = await renderPayCard(r.card); }                        // the same card WhatsApp gets ...
@@ -616,9 +616,9 @@ async function tgOwnerCmd(m, text) {                                // -> true w
     if (TG.pin && arg === TG.pin) {
       TG.owner = chat; tgBad.delete(chat);
       emit({ tg: { owner: chat, name: [m.from.first_name, m.from.last_name].filter(Boolean).join(' ') } });
-      await tgSendText(chat, '✅ *You are now the owner of this shop!*\nNew order, cash-pending and payment alerts will arrive here.\n\nSend /help to see all commands.');
+      await tgSendText(chat, '*আপনি এখন এই দোকানের owner হিসেবে যুক্ত হয়েছেন।*\nনতুন অর্ডার, ক্যাশ-বাকি ও পেমেন্টের alert এখানে আসবে।\n\nসব command দেখতে /help পাঠান।\n_You are now linked as the shop owner. Send /help to see all commands._');
       log('👑 Telegram owner linked');
-    } else { b.push(now); tgBad.set(chat, b); await tgSendText(chat, '❌ Wrong PIN. Send the PIN shown in the Windows Agent Telegram tab: /owner PIN'); }
+    } else { b.push(now); tgBad.set(chat, b); await tgSendText(chat, 'ভুল PIN। Windows Agent-এর Telegram tab-এ দেখানো PIN পাঠান: /owner PIN\n_Wrong PIN. Please send the PIN shown in the Windows Agent Telegram tab._'); }
     return true;
   }
   if (chat === TG.owner && OWNER_CMDS.includes(cmd)) { emit({ tgcmd: { chat, cmd, arg } }); return true; }
@@ -669,13 +669,13 @@ async function tgOnUpdate(u) {
   let parts = [];
   if (fileId) {
     const size = m.document ? (m.document.file_size || 0) : ((m.photo[m.photo.length - 1] || {}).file_size || 0);
-    if (size > 20 * 1024 * 1024) { await tgSendText(chat, '⚠️ ফাইলটা ২০ MB-এর বেশি — Telegram-এ এত বড় ফাইল নেওয়া যায় না। ছোট করে বা WhatsApp-এ পাঠান।\n_Files over 20 MB can not be received on Telegram._'); return; }
+    if (size > 20 * 1024 * 1024) { await tgSendText(chat, 'ফাইলটি ২০ MB-এর বেশি। Telegram-এ এর চেয়ে বড় ফাইল নেওয়া যায় না; অনুগ্রহ করে ছোট করে বা WhatsApp-এ পাঠান।\n_Files over 20 MB cannot be received on Telegram._'); return; }
     if (!m.media_group_id || !tgAcked.has(m.media_group_id)) {   // instant reply: a photo must never meet silence
       if (m.media_group_id) { tgAcked.add(m.media_group_id); setTimeout(() => tgAcked.delete(m.media_group_id), 120000); }
-      try { await tgSendText(chat, '📥 ফাইল পেয়েছি, একটু অপেক্ষা করুন…\n_File received, one moment…_'); } catch {}
+      try { await tgSendText(chat, 'ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._'); } catch {}
     }
     let buf;
-    try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); await tgSendText(chat, '⚠️ ফাইলটা নামানো গেল না, আবার পাঠান।\n_Could not get the file - please send it again._'); return; }
+    try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); await tgSendText(chat, 'দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); return; }
     const mime = (m.document ? m.document.mime_type : 'image/jpeg') || 'application/octet-stream';
     const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp' }[mime] || 'bin';
     const part = { buf, name: (m.document && m.document.file_name) || `telegram-${Date.now()}.${ext}`, mime };
@@ -695,13 +695,13 @@ async function tgOnUpdate(u) {
   const meta = { channel: 'telegram', from: number, chat: chatKey, name: safeName(tname), text, files: [] };
   let j;
   try { j = await siteIncoming(meta, parts); }
-  catch (e) { log('⚠️ telegram order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটা নেওয়া যায়নি — ফাইলটা আবার পাঠান।\n_Sorry, the order could not be taken - please send the file again._'); } catch {} return; }
+  catch (e) { log('⚠️ telegram order failed: ' + e.message); try { await tgSendText(chat, 'দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
   for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} }
-  if (!j.replies || !j.replies.length) { try { await tgSendText(chat, '📥 পেয়েছি। প্রিন্ট করতে ছবি/ফাইল পাঠান, দাম জানতে *price* লিখুন।\n_Received. Send a photo/file to print, or write price._'); } catch {} return; }
+  if (!j.replies || !j.replies.length) { try { await tgSendText(chat, 'বার্তা পাওয়া গেছে। প্রিন্টের জন্য ছবি বা ফাইল পাঠান; দাম জানতে *price* লিখুন।\n_Received. Please send a photo or file to print, or write price for rates._'); } catch {} return; }
   log(`💬 ✈️ ${label} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
   for (let t of j.replies || []) {
-    if (typeof t === 'string' && WS.welcome && /^👋 \*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    if (typeof t === 'string' && WS.welcome && /^\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
     await tgSendReply(chat, t); await sleep(150);
   }
 }
@@ -783,7 +783,7 @@ async function pumpOutboxInner() {
       const isTg = /^tg:/.test(m.to_id || '');
       if (isTg ? !TG.running : waState !== 'ready') continue;          // that channel is offline right now: leave the message in the queue
       let text = m.text;
-      if (WS.ready && /^🎉 \*আপনার প্রিন্ট রেডি!\*/.test(text)) {
+      if (WS.ready && /^\*আপনার প্রিন্ট তৈরি\*/.test(text)) {
         const tk = /টোকেন \*([^*]+)\*/.exec(text), am = /মোট \*([^*]+)\*/.exec(text);
         text = fillTpl(WS.ready, { token: tk ? tk[1] : '', amount: am ? am[1] : '' });
       }
