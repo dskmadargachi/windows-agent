@@ -1,4 +1,4 @@
-Windows Agent v2.9 - tray icon fix (forced win32 backend, visible errors, retry), sidebar tidy (Settings icon-only), Counter grid tidy, in-app update (watch Downloads, stage EXE, restart to apply).
+Windows Agent v2.10 - real Live Queue previews: WhatsApp/Telegram/web image + PDF first-page thumbnails (PyMuPDF bundled), multi-file grouped box with stacked effect, mini-thumb grid and +N badge.
 
 Windows Agent v2.8 - Counter redesigned like the website (today stat cards, statement, bot status, suggestion read/delete, no top header), Update button beside Settings, faster WhatsApp intake + Live Queue (instant ack fire-and-forget, parallel download, 2s queue refresh).
 

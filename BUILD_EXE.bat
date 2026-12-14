@@ -1,8 +1,8 @@
 @echo off
 cd /d "%~dp0"
-title Building Windows Agent v2.9
+title Building Windows Agent v2.10
 echo.
-echo  ===== Windows Agent v2.9 - build .exe =====
+echo  ===== Windows Agent v2.10 - build .exe =====
 echo.
 set PY=
 for %%V in (3.12 3.11 3.13 3.10) do if not defined PY ( py -%%V -c "import sys" >nul 2>nul && set PY=py -%%V )
@@ -16,7 +16,7 @@ if not exist SumatraPDF.exe (
   pause & exit /b 1
 )
 echo [1/4] Installing builder ^(internet needed the first time^)...
-%PY% -m pip install "pyinstaller>=6,<7" "pywebview>=5,<6" "pystray>=0.19,<1" "pillow>=10,<12"
+%PY% -m pip install "pyinstaller>=6,<7" "pywebview>=5,<6" "pystray>=0.19,<1" "pillow>=10,<12" "pymupdf>=1.24,<2"
 if errorlevel 1 ( echo  Could not install the builder. Check the internet and try again. & pause & exit /b 1 )
 echo.
 if not exist assets\printer.ico (
@@ -30,8 +30,8 @@ taskkill /f /im RajeshPrintAgent.exe >nul 2>nul
 echo.
 set VF=
 if exist version_info.txt set VF=--version-file version_info.txt
-echo [3/4] Building WindowsAgent.exe  ^(Windows Agent v2.9^) ...
-%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent %VF% --collect-all webview --collect-all pystray --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
+echo [3/4] Building WindowsAgent.exe  ^(Windows Agent v2.10^) ...
+%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent %VF% --collect-all webview --collect-all pystray --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
 if not exist dist\WindowsAgent.exe ( echo. & echo  Build failed - send a photo of this window. & pause & exit /b 1 )
 copy /y dist\WindowsAgent.exe WindowsAgent.exe >nul
 if exist RajeshPrintAgent.exe del /q RajeshPrintAgent.exe
@@ -42,7 +42,7 @@ if exist local-print-server.js if not exist node_modules (
   echo  WhatsApp bot: one-time setup needed - run INSTALL_WHATSAPP.bat once ^(needs Node.js^).
 )
 echo.
-echo  DONE!  WindowsAgent.exe ^(Windows Agent v2.9^) is in this folder.
+echo  DONE!  WindowsAgent.exe ^(Windows Agent v2.10^) is in this folder.
 echo  - It starts by itself every time this PC starts ^(minimised^).
 echo  - Double-click it now to open it. Enter your Agent key in Settings the first time.
 echo.

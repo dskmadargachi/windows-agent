@@ -6,14 +6,27 @@ with the right printer & settings, and shows which printers are live.
 
 Build the .exe with BUILD_EXE.bat (see README.txt).
 """
-import base64, json, os, platform, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import base64, hashlib, json, os, platform, queue, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.9"
+APP_VERSION = "2.10"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
+UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
+UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
+
+def parse_version(v):
+    """'v2.10' / '2.10.1' -> (2, 10, 1); unparseable -> ()."""
+    m = re.match(r"v?(\d+(?:\.\d+)*)", str(v or "").strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+def version_newer(latest, current=APP_VERSION):
+    a, b = parse_version(latest), parse_version(current)
+    if not a or not b: return False
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
 DRY_RUN = os.environ.get("DRY_RUN") == "1"             # test mode: show commands, print nothing
@@ -331,31 +344,73 @@ def order_kind(o):
     if "id_card" in name or "idcard" in name: return "id"
     return "doc"
 
-# ------------------------------------------------------------------ queue thumbnails (v1.6)
-_THUMB_CACHE, _THUMB_LOCK, _THUMB_BUSY = {}, threading.Lock(), set()
+# ------------------------------------------------------------------ queue thumbnails (v1.6, real previews v2.10)
+# WhatsApp/Telegram/web files live on the server; the agent downloads a copy once,
+# renders a small JPEG (image itself, or PDF first page via PyMuPDF bundled in the
+# EXE) and caches it on disk so the Live Queue shows a real preview, not a tile.
+_THUMB_CACHE, _THUMB_LOCK, _THUMB_BUSY, _THUMB_FAIL = {}, threading.Lock(), set(), {}
+THUMB_DIR = os.path.join(CONFIG_DIR, "thumbs")
 
-def make_thumb(path, name):
-    """Small JPEG data-URI preview of the first file, or '' (caller shows a file-type tile).
-    Images via Pillow; PDF first page via PyMuPDF when installed, else ''."""
+def make_thumb_bytes(path, name):
+    """Small JPEG bytes preview of a file, or None (caller shows a file-type tile)."""
     try:
-        x = ext(name)
+        x = ext(name) or ext(path)
         if x == "pdf":
-            import fitz                                   # PyMuPDF, optional
+            import fitz                                   # PyMuPDF, bundled in the EXE since v2.10
             doc = fitz.open(path)
-            pix = doc[0].get_pixmap(dpi=60)
-            raw = pix.tobytes("jpg")
-            doc.close()
-        elif x in IMG or x in ("bmp", "tif", "tiff"):
+            try:
+                if doc.needs_pass or not len(doc): return None
+                page = doc[0]
+                zoom = max(0.2, min(2.0, 240.0 / max(1.0, page.rect.width)))
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                return pix.tobytes("jpg", jpg_quality=72)
+            finally:
+                doc.close()
+        if x in IMG or x in ("bmp", "tif", "tiff", "gif"):
             from PIL import Image, ImageOps
             import io
             im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-            im.thumbnail((220, 220))
-            buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); raw = buf.getvalue()
-        else:
-            return ""
-        return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+            im.thumbnail((240, 240))
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); return buf.getvalue()
+    except Exception:
+        return None
+    return None
+
+def make_thumb(path, name):
+    raw = make_thumb_bytes(path, name)
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode() if raw else ""
+
+def _thumb_key(identity):
+    return hashlib.sha1(str(identity).encode()).hexdigest()[:24]
+
+def _thumb_disk_get(key):
+    try:
+        fp = os.path.join(THUMB_DIR, key + ".jpg")
+        if os.path.getmtime(fp) < time.time() - 86400:      # previews never linger (privacy)
+            os.remove(fp); return ""
+        with open(fp, "rb") as f: raw = f.read()
+        return "data:image/jpeg;base64," + base64.b64encode(raw).decode() if raw else ""
     except Exception:
         return ""
+
+def _thumb_disk_put(key, raw):
+    try:
+        os.makedirs(THUMB_DIR, exist_ok=True)
+        fp = os.path.join(THUMB_DIR, key + ".jpg")
+        with open(fp + ".tmp", "wb") as f: f.write(raw)
+        os.replace(fp + ".tmp", fp)
+        # keep the cache small + fresh: drop anything older than a day
+        for n in os.listdir(THUMB_DIR):
+            q = os.path.join(THUMB_DIR, n)
+            if time.time() - os.path.getmtime(q) > 86400: os.remove(q)
+    except Exception:
+        pass
+
+def _thumb_forget(identity):
+    key = _thumb_key(identity)
+    with _THUMB_LOCK: _THUMB_CACHE.pop(key, None); _THUMB_FAIL.pop(key, None)
+    try: os.remove(os.path.join(THUMB_DIR, key + ".jpg"))
+    except Exception: pass
 
 
 # ------------------------------------------------------------------ icon / taskbar identity
@@ -2718,7 +2773,7 @@ def check_tools(printers=None):
                        "This opens the official LibreOffice download page. Install it there, then press Recheck here."))
     # Optional Python extras used only when present
     for tid, name, purpose, mod, pkg in (
-            ("pymupdf", "PyMuPDF", "PDF first-page thumbnails in the Live Queue.", "fitz", "PyMuPDF"),
+            ("pymupdf", "PyMuPDF", "PDF first-page previews in the Live Queue (built into the EXE).", "fitz", "PyMuPDF"),
             ("opencv", "OpenCV", "More accurate face-centred passport crop.", "cv2", "opencv-python-headless")):
         ok = bool(importlib.util.find_spec(mod)) or pkg in _py_pkg_versions(py, [pkg])
         items.append(_tool(tid, name, purpose, "Optional", ok,
@@ -2777,33 +2832,59 @@ class Api:
             return {"msg": "Could not read printer capabilities from Windows - your saved choices are unchanged."}
         return {"msg": ("Auto-detected: " + ", ".join(filled)) if filled else "Profiles already set - nothing changed. Your choices stay."}
 
-    def _thumb_for(self, o):
-        files = o.get("files") or []
-        if not files or o.get("status") in ("rejected",): return ""
-        oid, name = o["id"], files[0].get("name") or ""
-        with _THUMB_LOCK:
-            if oid in _THUMB_CACHE: return _THUMB_CACHE[oid]
-            if oid in _THUMB_BUSY: return ""
-            _THUMB_BUSY.add(oid)
-        def store(v):
+    def _thumbs_for(self, o):
+        """Up to 4 real preview thumbnails (data URIs, '' while loading/unsupported).
+        Async + disk-cached; a failure retries after 45 s instead of sticking forever."""
+        files = (o.get("files") or [])[:4]
+        if not files or o.get("status") in ("rejected",): return []
+        paths = P2P.paths(o["id"]) if o.get("p2p") else []
+        out = []
+        for i, f in enumerate(files):
+            name = f.get("name") or ""
+            local = paths[i] if i < len(paths) and paths[i] and os.path.exists(paths[i]) else ""
+            identity = f.get("id") or local or (o["id"] + ":" + str(i))
+            key = _thumb_key(identity)
             with _THUMB_LOCK:
-                if len(_THUMB_CACHE) > 80: _THUMB_CACHE.clear()
-                _THUMB_CACHE[oid] = v; _THUMB_BUSY.discard(oid)
-        if o.get("p2p"):
-            paths = [p for p in P2P.paths(oid) if p]
-            v = make_thumb(paths[0], name) if paths else ""
-            store(v); return v
-        def fetch():
-            tmp = tempfile.mkdtemp(prefix="thumb_")
-            try:
-                dest = os.path.join(tmp, "f"); download(self._cfg, files[0]["id"], dest)
-                store(make_thumb(dest, name))
-            except Exception:
-                store("")
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)   # preview copy never lingers
-        threading.Thread(target=fetch, daemon=True).start()
-        return ""
+                hit = _THUMB_CACHE.get(key)
+                busy = key in _THUMB_BUSY
+                retry_at = _THUMB_FAIL.get(key, 0)
+            if hit:
+                out.append(hit); continue
+            disk = _thumb_disk_get(key)
+            if disk:
+                with _THUMB_LOCK: _THUMB_CACHE[key] = disk
+                out.append(disk); continue
+            out.append("")
+            if busy or time.time() < retry_at: continue
+            with _THUMB_LOCK: _THUMB_BUSY.add(key)
+            def fetch(key=key, f=f, name=name, local=local):
+                raw = None; tmp = ""
+                try:
+                    if local:
+                        raw = make_thumb_bytes(local, name or local)
+                    elif f.get("id"):
+                        tmp = tempfile.mkdtemp(prefix="thumb_")
+                        dest = os.path.join(tmp, "f"); download(self._cfg, f["id"], dest)
+                        raw = make_thumb_bytes(dest, name)
+                except Exception:
+                    raw = None
+                finally:
+                    if tmp: shutil.rmtree(tmp, ignore_errors=True)   # preview copy never lingers
+                with _THUMB_LOCK:
+                    _THUMB_BUSY.discard(key)
+                    if raw:
+                        if len(_THUMB_CACHE) > 160: _THUMB_CACHE.clear()
+                        _THUMB_CACHE[key] = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+                        _THUMB_FAIL.pop(key, None)
+                    else:
+                        _THUMB_FAIL[key] = time.time() + 45
+                if raw: _thumb_disk_put(key, raw)
+            threading.Thread(target=fetch, daemon=True).start()
+        return out
+
+    def _thumb_for(self, o):
+        t = self._thumbs_for(o)
+        return t[0] if t else ""
 
     def _queue(self):
         with self._st.lock: local = dict(self._st.jobs)
@@ -2813,6 +2894,9 @@ class Api:
                   if o.get("status") not in ("printed", "rejected") or (o.get("created_at") or 0) >= day0]
         for o in sorted(orders, key=queue_priority_key):   # newest active first, finished at the bottom, yesterday's finished auto-cleared
             files = o.get("files") or []
+            if o.get("status") in ("printed", "rejected"):
+                for f in files: _thumb_forget(f.get("id") or "")
+            thumbs = self._thumbs_for(o) if o.get("status") not in ("printed", "rejected") else []
             out.append({"id": o["id"], "source": o.get("source") or "web", "token": o.get("token") or "", "name": o.get("name") or "",
                         "phone": o.get("wa_number") or o.get("phone") or "", "status": o.get("status") or "", "color": int(o.get("color") or 0),
                         "copies": int(o.get("copies") or 1), "amount": o.get("amount") or 0, "paper": o.get("paper") or "A4",
@@ -2820,7 +2904,7 @@ class Api:
                         "created_at": o.get("created_at") or 0, "note": o.get("note") or "", "has_files": bool(files), "p2p": bool(o.get("p2p")),
                         "pay_ref": o.get("pay_ref") or "", "local": (local.get(o["id"]) or ("", ""))[1],
                         "kind": order_kind(o), "file_count": len(files), "photos": passport_counts(o)[0] if order_kind(o) == "passport" else 0, "sheets": passport_counts(o)[1] if order_kind(o) == "passport" else 0,
-                        "file_name": (files[0].get("name") or "") if files else "", "thumb": self._thumb_for(o)})
+                        "file_name": (files[0].get("name") or "") if files else "", "thumb": thumbs[0] if thumbs else "", "thumbs": thumbs, "file_exts": [ext(f.get("name") or "").upper()[:4] for f in files[:4]]})
         return out
 
     def get_state(self):
@@ -3032,18 +3116,82 @@ class Api:
     def nc_update_status(self):
         return dict(self._upd)
 
+    def nc_check_update(self, manual=False):
+        """Ask GitHub (public repo, no login) for the latest release. Fail-open."""
+        if self._upd.get("state") in ("downloading", "ready"):
+            return {"ok": True, "current": APP_VERSION, **self._upd}
+        try:
+            req = urllib.request.Request(UPDATE_API, headers={
+                "accept": "application/vnd.github+json", "user-agent": "WindowsAgent/" + APP_VERSION})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                rel = json.loads(r.read().decode() or "{}")
+        except urllib.error.HTTPError as e:
+            msg = ("No update published yet - you are on v" + APP_VERSION + ".") if e.code == 404 else \
+                  ("Could not check for updates (GitHub said " + str(e.code) + "). You are on v" + APP_VERSION + ".")
+            return {"ok": False, "current": APP_VERSION, "state": "", "msg": msg}
+        except Exception:
+            return {"ok": False, "current": APP_VERSION, "state": "",
+                    "msg": "Could not check for updates - check the internet. You are on v" + APP_VERSION + "."}
+        tag = str(rel.get("tag_name") or "").strip()
+        asset = next((a for a in (rel.get("assets") or []) if a.get("name") == "WindowsAgent.zip"), None)
+        if tag and version_newer(tag):
+            if not asset or not asset.get("browser_download_url"):
+                return {"ok": False, "current": APP_VERSION, "state": "",
+                        "msg": "Update " + tag + " exists but its download file is missing - try again later."}
+            self._upd = {"state": "available", "latest": tag.lstrip("v"), "url": asset["browser_download_url"],
+                         "progress": 0, "msg": "Update available - " + tag + " (you have v" + APP_VERSION + ")"}
+            return {"ok": True, "current": APP_VERSION, **self._upd}
+        self._upd = {"state": "", "msg": ""}
+        return {"ok": True, "current": APP_VERSION, "state": "latest", "latest": tag.lstrip("v"),
+                "msg": "You are on the latest version (v" + APP_VERSION + ")."}
+
+    def nc_download_update(self):
+        """Download WindowsAgent.zip from the release and stage it (existing swap helper)."""
+        url = self._upd.get("url") or ""
+        if self._upd.get("state") == "downloading":
+            return {"ok": True, "msg": "Downloading update…"}
+        if not url:
+            r = self.nc_check_update(True)
+            url = self._upd.get("url") or ""
+            if not url: return {"ok": False, "msg": r.get("msg") or "No update available."}
+        latest = self._upd.get("latest") or ""
+        self._upd = {"state": "downloading", "latest": latest, "url": url, "progress": 0,
+                     "msg": "Downloading update v" + latest + "…"}
+        def go():
+            try:
+                folder = os.path.join(CONFIG_DIR, "update"); os.makedirs(folder, exist_ok=True)
+                dest = os.path.join(folder, "WindowsAgent.zip")
+                req = urllib.request.Request(url, headers={"user-agent": "WindowsAgent/" + APP_VERSION})
+                with urllib.request.urlopen(req, timeout=60) as r, open(dest + ".part", "wb") as f:
+                    total = int(r.headers.get("Content-Length") or 0); done = 0
+                    while True:
+                        chunk = r.read(262144)
+                        if not chunk: break
+                        f.write(chunk); done += len(chunk)
+                        if total: self._upd["progress"] = min(99, round(done * 100 / total))
+                os.replace(dest + ".part", dest)
+                self._upd["progress"] = 100
+                self._apply_update(dest)
+                self._upd["latest"] = latest
+            except Exception as e:
+                self._upd = {"state": "error", "latest": latest, "url": url, "progress": 0,
+                             "msg": "Update download failed: " + str(e)[:110] + " - check the internet and try again."}
+                self._st.log("⚠️ " + self._upd["msg"])
+        threading.Thread(target=go, daemon=True).start()
+        return {"ok": True, "msg": self._upd["msg"]}
+
     def nc_update_agent(self):
-        """Open Actions page + watch Downloads for the artifact zip; stage it in-app."""
+        """Fallback only: open the releases page + watch Downloads for a manual zip."""
         try:
             import webbrowser
-            webbrowser.open("https://github.com/dskmadargachi/windows-agent/actions")
+            webbrowser.open(UPDATE_PAGE)
         except Exception:
             pass
-        if self._upd.get("state") != "watching":
-            self._upd = {"state": "watching", "msg": "Download the newest green build - I will apply it here automatically."}
+        if self._upd.get("state") not in ("watching", "downloading", "ready"):
+            self._upd = {"state": "watching", "msg": "Download WindowsAgent.zip - I will apply it here automatically."}
             threading.Thread(target=self._update_watch, daemon=True).start()
         return {"ok": True, "version": APP_VERSION,
-                "msg": f"You are on v{APP_VERSION}. Download the newest green build (WindowsAgent artifact) - the Agent will apply it automatically."}
+                "msg": "Download WindowsAgent.zip from the page that opened - the Agent will apply it automatically."}
 
     def _update_watch(self):
         import glob as _glob
@@ -3955,10 +4103,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* v1.6: queue thumbnails + profile badges */
 .job{grid-template-columns:84px 1fr auto}
 .jthumb{grid-column:1;grid-row:1/4;position:relative;width:84px;height:104px;border-radius:14px;overflow:hidden;background:var(--card2);border:1px solid var(--line2);cursor:pointer;padding:0}
-.jthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.jthumb img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block}
 .jthumb .tile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--mute);font-size:11px;font-weight:850;letter-spacing:.06em}
 .jthumb .tile b{font-size:15px;color:var(--orange-d)}
-.jthumb .cnt{position:absolute;right:6px;bottom:6px;background:rgba(17,17,16,.82);color:#fff;font-size:11px;font-weight:850;padding:3px 8px;border-radius:999px}
+.jthumb .cnt{position:absolute;right:6px;bottom:6px;z-index:3;background:rgba(234,88,12,.94);color:#fff;font-size:12px;font-weight:900;padding:3px 9px;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.jthumb.multi{box-shadow:4px 4px 0 var(--card2),4px 4px 0 1px var(--line2),8px 8px 0 var(--card),8px 8px 0 1px var(--line2)}
+.jthumb .grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;height:100%;background:var(--line2)}
+.jthumb .grid.g2{grid-template-rows:1fr}.jthumb .grid.g3 .cell:first-child{grid-row:1/3}
+.jthumb .grid .cell{position:relative;overflow:hidden;background:var(--card2);min-height:0}
+.jthumb .grid .cell img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block}
+.jthumb .grid .cell .tile{height:100%;font-size:9px;gap:2px}.jthumb .grid .cell .tile b{font-size:11px}
+.jthumb .grid .cell.more:after{content:attr(data-more);position:absolute;inset:0;display:grid;place-items:center;background:rgba(17,17,16,.62);color:#fff;font-size:17px;font-weight:900}
 .jthumb:hover{border-color:var(--orange)}
 .tok,.who,.meta{grid-column:2}.jh{grid-column:3}
 .autob{display:inline-block;margin-left:7px;background:var(--green-soft);color:var(--green);font-size:10px;font-weight:850;letter-spacing:.05em;padding:3px 8px;border-radius:999px;vertical-align:2px}
@@ -4372,6 +4527,12 @@ html.paused .fade,html.paused .pulse{animation:none}
   <div class="row" style="justify-content:space-between;margin-top:18px"><button class="btn" id="toolsRecheck">↻ Recheck</button><button class="btn pri" id="toolsClose">Close</button></div>
 </div></div>
 <iframe id="p2pRx" title="P2P receiver" tabindex="-1" aria-hidden="true"></iframe>
+<div class="ov hidden" id="updOv"><div class="modal" style="width:min(460px,100%)">
+  <h3 id="updTitle">Update available</h3><p id="updText"></p>
+  <div id="updBarWrap" class="hidden" style="height:10px;border-radius:999px;background:var(--line2);overflow:hidden;margin:4px 0 8px"><div id="updBar" style="height:100%;width:0;background:var(--orange);border-radius:999px;transition:width .3s"></div></div>
+  <p id="updMsg" style="margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:650"></p>
+  <div class="row" style="justify-content:space-between;margin-top:14px"><button class="btn" id="updGithub" style="border:0;background:none;color:var(--orange-d);font-weight:800">Open GitHub</button><span class="row"><button class="btn" id="updLater">Later</button><button class="btn pri" id="updGo">Download &amp; Install</button></span></div>
+</div></div>
 <div class="toast hidden" id="toast"></div>
 <div id="alerts"></div>
 
@@ -4466,7 +4627,29 @@ async function loadNativeCounter(){
 }
 $("ncRefresh").onclick=loadNativeCounter;
 $("ncSug").onclick=async e=>{const b=e.target.closest("[data-sug]");if(!b)return;if(b.dataset.sug==="delete"&&!confirm("Delete this suggestion?"))return;const r=await ncCall("nc_suggestion_action",Number(b.dataset.id),b.dataset.sug);if(r.ok)loadNativeCounter()};
-$("bUpdate").onclick=async()=>{if(S.update&&S.update.state==="ready"){if(confirm("Update downloaded. Restart the Agent now to apply it?")){const r=await call("nc_restart_for_update");toast(r&&r.msg||"Restarting…")}return}const r=await call("nc_update_agent");toast(r&&r.msg||"Opening GitHub Actions…")};setInterval(()=>{if(S.update&&S.update.state==="ready"&&!window.__updToast){window.__updToast=1;toast("Update downloaded - tap Update to restart and apply");$("bUpdate").textContent="⬆ Restart"}},3000);
+let updLatest="",updDismissed="";
+function showUpdate(r){updLatest=r.latest||"";$("updTitle").textContent="Update available — v"+updLatest;
+  $("updText").textContent="A new Windows Agent is ready. You have v"+(r.current||"")+". Downloading takes a minute; your settings, WhatsApp login and orders stay untouched.";
+  $("updMsg").textContent="";$("updBarWrap").classList.add("hidden");$("updGo").textContent="Download & Install";$("updGo").disabled=false;$("updLater").textContent="Later";
+  $("updOv").classList.remove("hidden")}
+async function checkUpdate(manual){const r=await call("nc_check_update",!!manual);
+  if(r&&r.state==="available"){if(manual||updDismissed!==r.latest)showUpdate(r)}
+  else if(manual)toast((r&&r.msg)||"Could not check for updates.")}
+$("bUpdate").onclick=async()=>{if(S.update&&S.update.state==="ready"){showUpdate({latest:S.update.latest||"",current:""});$("updTitle").textContent="Update downloaded";$("updText").textContent="Restart the Agent to finish updating. Printing pauses for a few seconds.";$("updGo").textContent="Restart now";return}
+  if(S.update&&S.update.state==="downloading"){$("updOv").classList.remove("hidden");return}
+  $("bUpdate").textContent="Checking…";await checkUpdate(true);$("bUpdate").textContent="⬆ Update"};
+$("updLater").onclick=()=>{updDismissed=updLatest;$("updOv").classList.add("hidden")};
+$("updGithub").onclick=()=>call("nc_update_agent");
+$("updGo").onclick=async()=>{if(S.update&&S.update.state==="ready"){const r=await call("nc_restart_for_update");toast(r&&r.msg||"Restarting…");return}
+  $("updGo").disabled=true;$("updGo").textContent="Downloading…";$("updBarWrap").classList.remove("hidden");
+  const r=await call("nc_download_update");if(r&&r.ok===false){$("updMsg").textContent=r.msg||"Download failed.";$("updGo").disabled=false;$("updGo").textContent="Try again"}};
+setInterval(()=>{const u=S&&S.update;if(!u)return;
+  if(u.state==="downloading"){$("updBarWrap").classList.remove("hidden");$("updBar").style.width=(u.progress||0)+"%";$("updMsg").textContent="Downloading update v"+(u.latest||"")+"… "+(u.progress||0)+"%";$("bUpdate").textContent="⬆ "+(u.progress||0)+"%"}
+  else if(u.state==="ready"){$("bUpdate").textContent="⬆ Restart";
+    if(!$("updOv").classList.contains("hidden")){$("updBar").style.width="100%";$("updMsg").textContent="Downloaded. Restart to finish.";$("updGo").disabled=false;$("updGo").textContent="Restart now";$("updTitle").textContent="Update downloaded — v"+(u.latest||"")}
+    else if(!window.__updToast){window.__updToast=1;toast("Update downloaded - tap Update to restart and apply")}}
+  else if(u.state==="error"&&!$("updOv").classList.contains("hidden")){$("updMsg").textContent=u.msg||"Update failed.";$("updGo").disabled=false;$("updGo").textContent="Try again"}},1500);
+setTimeout(()=>checkUpdate(false),8000);
 $("bBrowser").onclick=()=>call("open_counter_browser");
 $("ncSend").onclick=async()=>{const r=await ncCall("nc_send_announce",$("ncTitle").value,$("ncBody").value);if(r.ok){$("ncTitle").value="";$("ncBody").value="";loadNativeCounter()}};
 $("ncClearAnn").onclick=async()=>{if(!confirm("Clear the current announcement from the website?"))return;const r=await ncCall("nc_clear_announce");if(r.ok)loadNativeCounter()};
@@ -4541,13 +4724,16 @@ function renderQueue(){
   if(!list.length)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>${S.server_ok?"🌤️":"📡"}</big>${S.server_ok?"No print jobs here yet. New website, WhatsApp and cash orders appear instantly.":esc(S.server_err||"Connecting…")}</div>`);
   setHtml($("jobs"),"jobs",list.map(o=>{const src=o.p2p?["⚡ P2P Direct","p2p"]:o.source==="whatsapp"?["💬 WhatsApp","wa"]:o.source==="telegram"?["✈️ Telegram","tg"]:o.source==="counter"?["🖥 Counter","ct"]:["🌐 Web","web"],sb=STAT[o.status]||[o.status,"mute"],pb=payBadge(o);
     const ext=((o.file_name||"").split(".").pop()||"").toUpperCase().slice(0,4),kindT={passport:"PASSPORT",id:"ID CARD",photo:"PHOTO"}[o.kind]||"FILE";
-    const thumb=o.has_files?`<button class="jthumb" data-a="preview" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}" title="Preview">${o.thumb?`<img src="${o.thumb}" alt="">`:`<span class="tile"><b>${esc(ext||kindT)}</b>${kindT}</span>`}${o.file_count>1?`<span class="cnt">+${o.file_count-1}</span>`:""}</button>`:"";
+    const thumbs=o.thumbs&&o.thumbs.length?o.thumbs:(o.thumb?[o.thumb]:[]),exts=o.file_exts||[ext];
+    const cell=(t,i,more)=>`<span class="cell${more?" more":""}"${more?` data-more="+${o.file_count-3}"`:""}>${t?`<img src="${t}" alt="">`:`<span class="tile"><b>${esc(exts[i]||kindT)}</b>${kindT}</span>`}</span>`;
+    const thumbInner=o.file_count>1?`<span class="grid g${Math.min(o.file_count,4)}">${Array.from({length:Math.min(o.file_count,4)},(_,i)=>cell(thumbs[i]||"",i,false)).join("")}</span>`:(thumbs[0]?`<img src="${thumbs[0]}" alt="">`:`<span class="tile"><b>${esc(ext||kindT)}</b>${kindT}</span>`);
+    const thumb=o.has_files?`<button class="jthumb${o.file_count>1?" multi":""}" data-a="preview" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}" title="Preview${o.file_count>1?" · "+o.file_count+" files":""}">${thumbInner}${o.file_count>1?`<span class="cnt">+${o.file_count-1}</span>`:""}</button>`:"";
     return `<div class="job glass a-${o.status==="cash_wait"?"cash":src[1]} ${seenJobs.has(o.id)?"still":"fade"} ${o.status==="cash_wait"?"cash":""}">
       ${thumb}
       <div class="jh"><span class="src ${src[1]}">${src[0]}</span><div class="amt">${rs(o.amount)}</div></div>
       <div class="tok">${o.token?"#"+esc(o.token):esc(o.id)}</div>
       <div class="who">${esc(o.name||"Customer")}${o.phone?" · 📞 +"+esc(o.phone.replace(/^\+/,"")):""} · 🕒 ${ago(o.created_at)}</div>
-      <div class="meta"><span class="b">${o.kind==="passport"?"🪪 "+(o.photos?o.photos+" photos · ":"")+(o.sheets||o.copies)+" sheet(s)":"📄 "+(o.pages||"–")+" pg × "+o.copies}</span><span class="b ${o.color?"col":"bw"}">${o.color?"🌈 Color":"⚫ B&W"}</span><span class="b">${esc(o.paper)}</span><span class="b ${pb[1]}">${pb[0]}</span><span class="b ${sb[1]}">${o.status==="cash_wait"?"💵 Cash Pending: "+rs(o.amount):sb[0]}</span>${o.local&&!["approved","printing"].includes(o.status)?`<span class="b mute">${esc(o.local)}</span>`:""}${o.note?`<span class="b bad">${esc(o.note)}</span>`:""}</div>
+      <div class="meta"><span class="b">${o.kind==="passport"?"🪪 "+(o.photos?o.photos+" photos · ":"")+(o.sheets||o.copies)+" sheet(s)":"📄 "+(o.pages||"–")+" pg × "+o.copies}</span>${o.file_count>1?`<span class="b">🗂 ${o.file_count} files</span>`:""}<span class="b ${o.color?"col":"bw"}">${o.color?"🌈 Color":"⚫ B&W"}</span><span class="b">${esc(o.paper)}</span><span class="b ${pb[1]}">${pb[0]}</span><span class="b ${sb[1]}">${o.status==="cash_wait"?"💵 Cash Pending: "+rs(o.amount):sb[0]}</span>${o.local&&!["approved","printing"].includes(o.status)?`<span class="b mute">${esc(o.local)}</span>`:""}${o.note?`<span class="b bad">${esc(o.note)}</span>`:""}</div>
       <div class="acts">${actions(o).map(([l,a,c])=>`<button class="btn ${c}" data-a="${a}" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}">${l}</button>`).join("")}</div></div>`}).join(""));
 }
 $("jobs").onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;const id=b.dataset.id,a=b.dataset.a;
@@ -4829,7 +5015,7 @@ class Tray:
             M("Open Counter (therajesh.shop)", bg(h["open_counter"])),
             M("Open Website (therajesh.shop)", bg(h["open_web"])),
             M("Open Agent Folder", bg(h["open_folder"])),
-            M("Download Latest EXE (GitHub)", bg(h["open_update"])),
+            M("Check for Update (GitHub)", bg(h["open_update"])),
             M("Start with Windows (Auto-Startup)", bg(lambda: h["startup_set"](not h["startup_get"]())), checked=lambda item: bool(h["startup_get"]())),
             SEP,
             M("Quit Agent Completely", lambda icon, item: h["quit"]()))

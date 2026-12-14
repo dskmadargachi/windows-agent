@@ -12,5 +12,5 @@ onnxruntime>=1.16,<2
 # optional: more accurate face-centred crop (without it the crop is centred on the cut-out person)
 # opencv-python-headless>=4.8
 
-# optional: PDF first-page thumbnails in the Live Queue (without it, PDFs show a clean file tile)
-# pymupdf>=1.24,<2
+# PDF first-page previews in the Live Queue (bundled into the EXE since v2.10)
+pymupdf>=1.24,<2
