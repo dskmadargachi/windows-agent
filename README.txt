@@ -1,3 +1,5 @@
+Windows Agent v2.7 - NATIVE Counter tab (no web page load): announcement send/clear, manual document/photo print, prices editor (A3 highlighted), shop rules, visitors, suggestions, WhatsApp restart, remove-all. Web counter button kept for Manual Studio passport/ID/scanner.
+
 Windows Agent v2.6 - Live Queue: newest order first, print-complete at bottom; yesterday's finished orders + collections auto-clear at midnight (IST). Unfinished orders stay until done.
 
 Windows Agent v2.5 - tray menu: Pause Printing, Shop Closed toggle, Open Counter/Website/Agent Folder, Download Latest EXE.

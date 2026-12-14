@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.6"
+APP_VERSION = "2.7"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
@@ -2956,6 +2956,111 @@ class Api:
     def open_counter_browser(self):
         import webbrowser; webbrowser.open(counter_url(self._cfg)); return True
 
+    # ---- native Counter tab (v2.7): same website APIs the web counter uses, no web page load
+    def _nc(self, fn):
+        try:
+            r = fn()
+            return r if isinstance(r, dict) else {"ok": True, "data": r}
+        except Exception as e:
+            msg = str(e)[:120]
+            try:
+                import urllib.error as _ue
+                if isinstance(e, _ue.HTTPError):
+                    try: msg = (json.loads(e.read().decode() or "{}").get("error") or msg)[:120]
+                    except Exception: pass
+            except Exception: pass
+            return {"ok": False, "msg": msg}
+
+    def counter_state(self):
+        def grab(path):
+            try: return api(self._cfg, "GET", path, timeout=20)
+            except Exception as e: return {"error": str(e)[:80]}
+        return {"ok": True, "stats": grab("/api/admin/stats"), "prices": grab("/api/admin/prices"),
+                "notify": grab("/api/admin/notify"), "visitors": grab("/api/admin/visitors"),
+                "suggestions": grab("/api/admin/suggestions"), "flags": self._mirror.flags or {}}
+
+    def nc_send_announce(self, title, body):
+        title, body = str(title or "").strip()[:90], str(body or "").strip()[:240]
+        if not title or not body: return {"ok": False, "msg": "Title and message are both needed."}
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/notify", {"title": title, "body": body, "link": "/"}))
+        if r.get("ok") is not False: self._st.log("Announcement sent to website + push subscribers.")
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "Announcement is live on the website."}
+
+    def nc_clear_announce(self):
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/notify/clear", {}))
+        if r.get("ok") is not False: self._st.log("Announcement cleared from the website.")
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "Announcement cleared."}
+
+    def nc_save_prices(self, prices):
+        clean = {}
+        for k in ("bw", "color", "a3", "photo4x6", "passport4x6", "passportA4"):
+            try:
+                v = float((prices or {}).get(k))
+            except Exception:
+                return {"ok": False, "msg": "Every price must be a number."}
+            if v < 0 or v > 10000: return {"ok": False, "msg": "A price looks wrong - check the numbers."}
+            clean[k] = v
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/prices", {"prices": clean}))
+        if r.get("ok") is not False:
+            self._mirror._pr_ts = 0; self._mirror.wake.set()
+            self._st.log("Prices saved" + (" (A3 multiplier " + str(clean["a3"]) + ")" if clean["a3"] > 10 else "") + ".")
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "Prices saved - website updated."}
+
+    def nc_wa_restart(self):
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/wa-restart", {}))
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "WhatsApp bot restart requested."}
+
+    def nc_clear_orders(self):
+        r = self._nc(lambda: api(self._cfg, "POST", "/api/admin/clear", {}))
+        if r.get("ok") is not False:
+            self._mirror.wake.set(); self._st.log("ALL orders removed from the counter (owner action).")
+        return {"ok": r.get("ok") is not False, "msg": r.get("msg") or "All orders removed."}
+
+    def nc_manual_upload(self, meta, files):
+        """Counter manual document/photo: files arrive base64 from the page, posted multipart like counter.html."""
+        try:
+            import base64 as _b64, uuid as _uuid
+            meta = meta or {}; files = files or []
+            if not files: return {"ok": False, "msg": "Choose at least one file."}
+            if len(files) > 20: return {"ok": False, "msg": "Max 20 files."}
+            boundary = "----agent" + _uuid.uuid4().hex
+            body = b""
+            def part(name, value, filename=None, ctype=None):
+                h = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+                if filename: h += f'; filename="{filename}"'
+                h += "\r\n"
+                if ctype: h += f"Content-Type: {ctype}\r\n"
+                return h.encode() + b"\r\n" + (value if isinstance(value, bytes) else str(value).encode()) + b"\r\n"
+            m = {"name": str(meta.get("name") or "Counter customer")[:60],
+                 "color": 1 if meta.get("color") else 0,
+                 "copies": min(max(int(meta.get("copies") or 1), 1), 100),
+                 "paper": meta.get("paper") if meta.get("paper") in ("A4", "A3", "4x6") else "A4",
+                 "pay": meta.get("pay") if meta.get("pay") in ("cash", "upi", "free") else "cash",
+                 "kind": "doc", "info": "Added at the counter (Agent)"}
+            body += part("meta", json.dumps(m))
+            for f in files:
+                data = _b64.b64decode(f.get("data") or "")
+                if len(data) > 25 * 1024 * 1024: return {"ok": False, "msg": "A file is larger than 25 MB."}
+                name = re.sub(r"[^A-Za-z0-9._-]", "_", str(f.get("name") or "file"))[:100]
+                body += part("files", data, filename=name, ctype=str(f.get("type") or "application/octet-stream")[:80])
+            body += f"--{boundary}--\r\n".encode()
+            req = urllib.request.Request(self._cfg["site"].rstrip("/") + "/api/admin/manual-upload", data=body, method="POST",
+                headers={"x-agent-key": self._cfg["key"], "content-type": f"multipart/form-data; boundary={boundary}",
+                         "user-agent": "WindowsAgent/" + APP_VERSION})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                d = json.loads(r.read().decode() or "{}")
+            self._mirror.wake.set(); self._agent.wake.set()
+            self._st.log(f"Manual counter order added: {len(files)} file(s), amount Rs {d.get('amount')}.")
+            return {"ok": True, "msg": f"Order added - amount \u20b9{d.get('amount')}. It will print from the Live Queue.", "amount": d.get("amount")}
+        except Exception as e:
+            msg = str(e)[:140]
+            try:
+                import urllib.error as _ue
+                if isinstance(e, _ue.HTTPError):
+                    msg = (json.loads(e.read().decode() or "{}").get("error") or msg)[:140]
+            except Exception: pass
+            return {"ok": False, "msg": msg}
+
     # ---- Tools / Dependencies check (v2.1): background thread, never blocks printing/P2P/WhatsApp
     def tools_state(self):
         with self._tools_lock:
@@ -3765,6 +3870,30 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 [data-theme=dark] #frame{background:#14110E;color-scheme:dark}
 #p2pRx{position:fixed;left:-20px;bottom:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none}
 
+
+/* native counter (v2.7) */
+#pCounter{padding:22px 30px;overflow:auto;display:block}
+.nc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;align-items:start}
+.nc-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:var(--shadow)}
+.nc-card h3{margin:0 0 4px;font-size:16.5px;font-weight:850}
+.nc-card p.sub{margin:0 0 14px;color:var(--mute);font-size:12.5px;line-height:1.5}
+.nc-card label{display:block;font-weight:750;font-size:12.5px;margin:12px 0 6px}
+.nc-card input[type=text],.nc-card input[type=number],.nc-card select,.nc-card textarea{width:100%;box-sizing:border-box;padding:12px 13px;font-size:14px;min-height:46px}
+.nc-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.nc-row .btn{min-height:46px;padding:10px 18px;font-size:14px}
+.nc-cur{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.55}
+.nc-prices{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.nc-prices label{margin:0}
+.nc-prices .a3wrap{grid-column:1/-1;background:#FFF3E8;border:1.5px solid var(--orange);border-radius:12px;padding:10px 12px}
+[data-theme=dark] .nc-prices .a3wrap{background:#2A1D10}
+.nc-stat{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;text-align:center}
+.nc-stat b{display:block;font-size:20px}
+.nc-stat span{font-size:11px;color:var(--mute);font-weight:750;letter-spacing:.04em}
+.nc-sug{border-top:1px solid var(--line);padding:10px 0;font-size:13.5px;line-height:1.55}
+.nc-sug:first-of-type{border-top:0}
+.nc-sug .who2{color:var(--mute);font-size:12px;font-weight:700}
+.nc-msg{margin-top:12px;font-size:13.5px;font-weight:700;min-height:18px}
+.nc-danger{border-color:#F3C2C2}
 /* ---------- modal / toast / alerts ---------- */
 .ov{position:fixed;inset:0;background:rgba(23,20,16,.55);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:60;padding:24px}
 .modal{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow-lg);padding:30px;width:min(520px,100%);max-height:calc(100vh - 48px);overflow:auto}
@@ -4041,12 +4170,42 @@ html.paused .fade,html.paused .pulse{animation:none}
  </div></div>
  <!-- ============ COUNTER ============ -->
  <div class="page hidden" id="pCounter">
-  <div class="cbar"><span id="cstat">Loading counter…</span><span class="sp"></span><button class="btn sm" id="bReload">↻ Reload</button><button class="btn sm" id="bBrowser">Open in browser</button></div>
-  <div id="cwrap"><iframe id="frame" title="Counter"></iframe>
-   <div id="cover"><div class="cbox"><div class="cspin"></div><h3 id="ctitle">Loading counter…</h3><p id="cmsg">Connecting to therajesh.shop</p>
-   <div class="row" style="justify-content:center"><button class="btn" id="bRetry">↻ Retry</button><button class="btn ghost" id="bBrowser2">Open in browser</button></div></div></div>
+  <div class="pagehead"><h2>Counter</h2><p>Built into the Agent — no web page loading. Orders stay in Live Queue.</p></div>
+  <div class="nc-row" style="margin:0 0 16px"><button class="btn" id="ncRefresh">↻ Refresh</button><button class="btn ghost" id="bBrowser">Open web counter</button><span class="nc-msg" id="ncMsg" style="margin:0;align-self:center"></span></div>
+  <div class="nc-grid">
+   <div class="nc-card"><h3>📣 Announcement</h3><p class="sub">Shows on the website and pushes to subscribed phones.</p>
+    <div class="nc-cur" id="ncCur">Loading…</div>
+    <label>Title</label><input type="text" id="ncTitle" maxlength="90" placeholder="e.g. Shop open till 9 PM today">
+    <label>Message</label><textarea id="ncBody" rows="2" maxlength="240" placeholder="Write the announcement…"></textarea>
+    <div class="nc-row"><button class="btn pri" id="ncSend">Send announcement</button><button class="btn" id="ncClearAnn">Clear current announcement</button></div></div>
+   <div class="nc-card"><h3>🖨️ Manual print</h3><p class="sub">Document / photo from this PC — goes straight to the Live Queue and prints.</p>
+    <label>Customer name</label><input type="text" id="ncName" placeholder="Counter customer">
+    <label>Files (PDF / photo, max 20)</label><input type="file" id="ncFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx">
+    <div class="nc-prices" style="margin-top:6px">
+     <label>Print<select id="ncColor"><option value="0">Black &amp; White</option><option value="1">Colour</option></select></label>
+     <label>Paper<select id="ncPaper"><option>A4</option><option>A3</option><option value="4x6">4x6 photo</option></select></label>
+     <label>Copies<input type="number" id="ncCopies" value="1" min="1" max="100"></label>
+     <label>Payment<select id="ncPay"><option value="cash">Cash received</option><option value="upi">UPI paid</option><option value="free">Free</option></select></label>
+    </div>
+    <div class="nc-row"><button class="btn pri" id="ncUpload">Add &amp; print</button></div>
+    <p class="sub" style="margin-top:10px">Passport sheets, ID cards and scanner: use the web counter (button above).</p></div>
+   <div class="nc-card"><h3>💰 Prices</h3><p class="sub">Same prices the website charges. Save updates the website at once.</p>
+    <div class="nc-prices" id="ncPrices">Loading…</div>
+    <div class="nc-row"><button class="btn pri" id="ncSavePrices">Save prices</button></div></div>
+   <div class="nc-card"><h3>🏪 Shop rules</h3><p class="sub">Shared with the website counter.</p>
+    <label>Auto-print paid (UPI) orders</label>
+    <div class="seg" id="ncSegAuto"><button data-v="1">ON</button><button data-v="0">OFF</button></div>
+    <label>WhatsApp bot mode</label>
+    <div class="seg" id="ncSegBot"><button data-v="ask">Ask B&amp;W / Colour</button><button data-v="instant">Instant B&amp;W</button></div>
+    <div class="nc-row"><button class="btn" id="ncWaRestart">Restart WhatsApp bot</button></div></div>
+   <div class="nc-card"><h3>👥 Visitors</h3><p class="sub">Website visits (therajesh.shop).</p>
+    <div class="nc-stat"><div><b id="ncVToday">–</b><span>TODAY</span></div><div><b id="ncVWeek">–</b><span>7 DAYS</span></div><div><b id="ncVTotal">–</b><span>TOTAL</span></div><div><b id="ncVOnline">–</b><span>ONLINE</span></div></div>
+    <h3 style="margin-top:20px">💬 Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div>
+   <div class="nc-card nc-danger"><h3>⚠️ Danger zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
+    <div class="nc-row"><button class="btn red" id="ncClearAll">Remove ALL orders</button></div></div>
   </div>
  </div>
+
 </main>
 <footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 therajesh.shop</span></footer>
 </div></div>
@@ -4119,32 +4278,57 @@ $("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$(
 /* ---------- tabs ---------- */
 function showTab(t){tab=t;["queue","wa","tg","rules","counter"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter"}[k]).classList.toggle("hidden",k!==t)});
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
-  if(t==="counter"){if(S)loadCounter(false)}else if(counterLoaded){counterLoaded="";cReady=false;clearTimeout(cTimer);clearTimeout(cGrace);$("frame").src="about:blank"}   /* the Counter page only runs while its tab is open */
+  if(t==="counter")loadNativeCounter();
   if(S)render()}
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.t));
-let cTimer=null,cGrace=null,cReady=false;
-function coverErr(msg){const c=$("cover");c.classList.remove("off");c.classList.add("err");$("ctitle").textContent="Counter could not load";$("cmsg").textContent=msg;$("cstat").textContent="Counter not loaded"}
-function counterOk(){cReady=true;clearTimeout(cTimer);clearTimeout(cGrace);$("cover").classList.add("off");$("cstat").textContent="Counter · "+(S?S.site:"");postTheme()}
-function loadCounter(force){if(!S)return;const u=S.counter_url;if(force||counterLoaded!==u){counterLoaded=u;cReady=false;$("cstat").textContent="Loading counter…";
-  const c=$("cover");c.classList.remove("off","err");$("ctitle").textContent="Loading counter…";$("cmsg").textContent="Connecting to therajesh.shop";
-  clearTimeout(cTimer);clearTimeout(cGrace);cTimer=setTimeout(()=>{if(!cReady)coverErr("It is taking too long. Check the internet connection, then Retry - or open the counter in your browser.")},20000);
-  $("frame").src=u+(force?(u.includes("?")?"&":"?")+"r="+Date.now():"")}}
-function postTheme(){const f=$("frame");try{if(S&&f.contentWindow)f.contentWindow.postMessage({type:"agent-theme",theme:S.prefs.theme==="dark"?"dark":"light"},"*")}catch(e){}}
-/* The counter page (served by the local bridge) posts this when it really loaded. This window cannot read the
-   iframe document (cross-origin: contentDocument is null), so never judge "blank" from that - v1.7 did, and
-   covered a working counter with a false error. */
-addEventListener("message",e=>{try{if(e.source!==$("frame").contentWindow||!e.data)return;
-  if(e.data.type==="agent-counter-ready"&&counterLoaded)counterOk();
-  else if(e.data.type==="agent-counter-error"&&counterLoaded&&!cReady)coverErr(e.data.msg||"The counter could not load. Press Retry, or open it in your browser.")}catch(x){}});
-$("frame").onload=()=>{if(!counterLoaded||cReady)return;let d=null;try{d=$("frame").contentDocument}catch(e){}
-  if(d&&d.URL==="about:blank")return;                       /* the iframe's first empty document, not the counter */
-  if(d&&d.body&&d.body.innerText.trim().length>20)return counterOk();
-  /* cross-origin (d is null) or still painting: ask the page to confirm, and if the load event fired but no
-     confirmation comes, uncover anyway - Reload / Open in browser stay in the bar above either way. */
-  try{$("frame").contentWindow.postMessage({type:"agent-counter-ping"},"*")}catch(e){}
-  clearTimeout(cGrace);cGrace=setTimeout(()=>{if(counterLoaded&&!cReady)counterOk()},4000)};
-$("bRetry").onclick=()=>loadCounter(true);$("bBrowser2").onclick=()=>call("open_counter_browser");
-$("bReload").onclick=()=>loadCounter(true);$("bBrowser").onclick=()=>call("open_counter_browser");
+/* ---------- native counter (v2.7) ---------- */
+let ncBusy=false;
+function ncSay(m){$("ncMsg").textContent=m||""}
+async function ncCall(fn,...a){try{const r=await A()[fn](...a);ncSay(r&&r.msg||"");if(r&&r.msg)toast(r.msg);return r||{}}catch(e){ncSay("Error: "+(e&&e.message||e));return{ok:false}}}
+async function loadNativeCounter(){
+  if(ncBusy||!A())return;ncBusy=true;ncSay("Loading…");
+  try{
+    const d=await A().counter_state();ncSay("");
+    const n=d.notify||{},last=n.last;
+    $("ncCur").innerHTML=last?("<b>"+esc(last.title)+"</b><br>"+esc(last.body)+"<br><span style='color:var(--mute)'>"+new Date(last.ts).toLocaleString("en-IN")+" · "+(n.subscribers||0)+" phone(s) subscribed</span>")
+      :("No announcement on the website now."+"<br><span style='color:var(--mute)'>"+(n.subscribers||0)+" phone(s) subscribed for push</span>");
+    const pr=(d.prices&&d.prices.prices)||{},lb=(d.prices&&d.prices.labels)||{};
+    $("ncPrices").innerHTML=Object.keys(lb).map(k=>'<label class="'+(k==="a3"?"a3wrap":"")+'">'+esc(lb[k])+(k==="a3"?' — keep 2 for double price':'')+'<input type="number" step="any" min="0" id="ncp_'+k+'" value="'+esc(pr[k]==null?"":pr[k])+'"></label>').join("")||"Could not load prices.";
+    const f=d.flags||{};
+    document.querySelectorAll("#ncSegAuto button").forEach(b=>b.classList.toggle("on",(b.dataset.v==="1")===(f.autoprint!==false)));
+    document.querySelectorAll("#ncSegBot button").forEach(b=>b.classList.toggle("on",b.dataset.v===(f.wabot||"ask")));
+    const v=d.visitors||{};
+    $("ncVToday").textContent=(v.today&&v.today.v)||0;$("ncVWeek").textContent=(v.week&&v.week.v)||0;
+    $("ncVTotal").textContent=(v.total&&v.total.v)||0;$("ncVOnline").textContent=(v.online&&v.online.u)||0;
+    const sg=d.suggestions||{},list=(sg.suggestions||[]).slice(0,8);
+    $("ncSugN").textContent=sg.unread?("("+sg.unread+" unread)"):"";
+    $("ncSug").innerHTML=list.length?list.map(x=>'<div class="nc-sug">'+esc(x.message)+'<div class="who2">'+esc(x.name||"Customer")+(x.phone?" · "+esc(x.phone):"")+" · "+new Date(x.ts).toLocaleString("en-IN")+(x.read?"":" · <b>new</b>")+"</div></div>").join(""):"No suggestions yet.";
+  }catch(e){ncSay("Could not load counter data - check internet / agent key.")}
+  ncBusy=false;
+}
+$("ncRefresh").onclick=loadNativeCounter;
+$("bBrowser").onclick=()=>call("open_counter_browser");
+$("ncSend").onclick=async()=>{const r=await ncCall("nc_send_announce",$("ncTitle").value,$("ncBody").value);if(r.ok){$("ncTitle").value="";$("ncBody").value="";loadNativeCounter()}};
+$("ncClearAnn").onclick=async()=>{if(!confirm("Clear the current announcement from the website?"))return;const r=await ncCall("nc_clear_announce");if(r.ok)loadNativeCounter()};
+$("ncSavePrices").onclick=async()=>{const p={};["bw","color","a3","photo4x6","passport4x6","passportA4"].forEach(k=>{const e=$("ncp_"+k);p[k]=e?e.value:""});
+  if(Number(p.a3)>10&&!confirm("A3 multiplier is "+p.a3+" - that makes A3 "+p.a3+"x the A4 price. Normally it should be 2. Save anyway?"))return;
+  const r=await ncCall("nc_save_prices",p);if(r.ok)loadNativeCounter()};
+$("ncSegAuto").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","autoprint",b.dataset.v==="1");loadNativeCounter()}};
+$("ncSegBot").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","wabot",b.dataset.v);loadNativeCounter()}};
+$("ncWaRestart").onclick=()=>ncCall("nc_wa_restart");
+$("ncClearAll").onclick=async()=>{if(!confirm("Remove ALL orders and delete all uploaded files?\nOrders waiting or printing right now will be lost."))return;await ncCall("nc_clear_orders")};
+$("ncUpload").onclick=async()=>{
+  const inp=$("ncFiles"),fs=[...inp.files];
+  if(!fs.length){ncSay("Choose at least one file first.");return}
+  if(fs.length>20){ncSay("Max 20 files.");return}
+  ncSay("Uploading "+fs.length+" file(s)…");
+  const files=[];
+  for(const f of fs){const buf=await f.arrayBuffer();let bin="";const u=new Uint8Array(buf);
+    for(let i=0;i<u.length;i+=32768)bin+=String.fromCharCode.apply(null,u.subarray(i,i+32768));
+    files.push({name:f.name,type:f.type,data:btoa(bin)})}
+  const r=await ncCall("nc_manual_upload",{name:$("ncName").value,color:$("ncColor").value==="1",paper:$("ncPaper").value,copies:Number($("ncCopies").value)||1,pay:$("ncPay").value},files);
+  if(r.ok)inp.value="";
+};
 
 /* ---------- live queue ---------- */
 const FIN=["printed","rejected","error"];let cleared=new Set();try{cleared=new Set(JSON.parse(localStorage.getItem("clrIds")||"[]"))}catch(e){}
@@ -4363,7 +4547,7 @@ $("toolsClose").onclick=()=>{$("toolsOv").classList.add("hidden");if(toolsTimer)
 $("toolsOv").onclick=e=>{if(e.target===$("toolsOv"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
-$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");counterLoaded="";if(tab==="counter")loadCounter(true);
+$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
   const p=r&&r.pin;toast(p==="wrong"?"⚠ Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"✔ Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
 function render(){
   if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";postTheme()}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"☀️":"🌙";$("bSound").textContent=S.prefs.sound?"🔔":"🔕";
@@ -4377,8 +4561,7 @@ function render(){
   notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
   if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="tg")renderTg();else if(tab==="rules")renderRules()}
 let active=true,tick=null,busy=false;
-async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_state();render();if(tab==="counter"&&counterLoaded&&S.counter_url.replace(/theme=(dark|light)/,"theme=x")!==counterLoaded.replace(/theme=(dark|light)/,"theme=x"))loadCounter(false);
-  if(firstState){firstState=false;if(S.open_counter&&S.has_key)showTab("counter");if(!S.has_key){$("bSettings").click();toast("Enter your Agent key to start")}}}catch(e){}busy=false}
+async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_state();render();  if(firstState){firstState=false;if(S.open_counter&&S.has_key)showTab("counter");if(!S.has_key){$("bSettings").click();toast("Enter your Agent key to start")}}}catch(e){}busy=false}
 function schedule(){clearInterval(tick);tick=active?setInterval(refresh,2000):null}
 window.__setActive=function(on){active=!!on;document.documentElement.classList.toggle("paused",!active);if(active)refresh();schedule()};   /* called by the app when the window is hidden / shown */
 document.addEventListener("visibilitychange",()=>window.__setActive(!document.hidden));
