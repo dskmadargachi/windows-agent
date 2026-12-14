@@ -1194,7 +1194,12 @@
       for (var t = 0; t < trustedRoots.length; t++) {
         if (trustedRoots[t].cert.fingerprint === current.fingerprint) trusted = trustedRoots[t];
       }
-      if (trusted) return { chain: chain, trust: trusted.source === "cca" ? "trusted-cca" : "trusted-user", root: trusted };
+      if (trusted && trusted.source === "cca") return { chain: chain, trust: "trusted-cca", root: trusted };
+      /* A user-added trust for this cert must not stop the walk: if the
+         chain can still reach a CCA root, that official result wins
+         (owner death-cert case: signer was manually trusted earlier,
+         then sub-CA intermediates were bundled). User trust is only
+         the fallback when no issuer candidate continues the chain. */
       var candidates = [];
       pool.concat(trustedRoots.map(function (r) { return r.cert; })).forEach(function (cand) {
         if (cand.fingerprint === current.fingerprint) return;
@@ -1214,6 +1219,7 @@
         if (ok === null) unsupported = true;
       }
       if (!issuer) {
+        if (trusted) return { chain: chain, trust: "trusted-user", root: trusted };
         var topInfo = {
           topCert: current,
           missingIssuerName: current.issuer.attrs.CN || current.issuer.display,
