@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.20"
+APP_VERSION = "2.21"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -5047,7 +5047,331 @@ def single_instance():
 SHOW_FLAG = os.path.join(CONFIG_DIR, "show.flag")
 
 
-class Tray:
+class Win32Tray:
+    """Native Windows notification-area icon via ctypes Shell_NotifyIcon.
+    No pystray/Pillow dependency: the icon always appears even if the
+    PyInstaller bundle missed pystray (owner report: tray icon never came).
+    Rich menu, live status tooltip, paused/offline badge dot, re-adds itself
+    when Explorer restarts (TaskbarCreated)."""
+    WM_TRAY = 0x8001            # WM_APP + 1
+    # menu command ids
+    ID_OPEN, ID_COUNTER, ID_WEB, ID_PAUSE, ID_SHOP, ID_RESTART_WA = 1001, 1002, 1003, 1004, 1005, 1006
+    ID_UPDATE, ID_FOLDER, ID_QUIT, ID_AUTO, ID_SOUND, ID_STARTUP = 1007, 1008, 1009, 1010, 1011, 1012
+    ID_MODE_ASK, ID_MODE_INSTANT = 1013, 1014
+
+    def __init__(self, h):
+        self.h = h; self.ok = False; self.error = ""; self._stopped = False
+        self._log = h.get("log") or (lambda m: None)
+        self._hwnd = None; self._hicon = None; self._icons = {}; self._state = None
+        self._ready = threading.Event(); self._taskbar_msg = 0; self._nid = None
+        self._ct = None
+
+    # ---------- helpers ----------
+    def _say(self, m):
+        try: self._log(m)
+        except Exception: pass
+
+    def _bg(self, fn):
+        threading.Thread(target=lambda: self._safe(fn), daemon=True).start()
+
+    @staticmethod
+    def _safe(fn):
+        try: fn()
+        except Exception: pass
+
+    def _status_tip(self):
+        try:
+            paused = bool(self.h["pause_get"]()); wa = bool(self.h["wa_connected"]())
+            closed = bool(self.h["shop_get"]())
+        except Exception:
+            paused = wa = closed = False
+        bits = ["Windows Agent v" + APP_VERSION,
+                "Paused" if paused else "Printing ON",
+                "WhatsApp online" if wa else "WhatsApp offline"]
+        if closed: bits.append("Shop CLOSED")
+        return " · ".join(bits)[:127]
+
+    def _state_key(self):
+        try:
+            if self.h["pause_get"](): return "paused"
+            if not self.h["wa_connected"](): return "waoff"
+        except Exception: pass
+        return "normal"
+
+    def _make_icons(self, u32):
+        """Base printer icon + badge variants (orange dot=paused, red dot=WA off).
+        Badge drawing uses Pillow if present; without it every state uses base."""
+        import ctypes
+        from ctypes import wintypes
+        ico = icon_path()
+        base = None
+        if ico:
+            base = u32.LoadImageW(None, ico, 1, 32, 32, 0x10)      # IMAGE_ICON, LR_LOADFROMFILE
+        if not base:
+            base = u32.LoadIconW(None, ctypes.cast(32512, wintypes.LPCWSTR))  # IDI_APPLICATION
+        self._icons = {"normal": base, "paused": base, "waoff": base}
+        if not ico:
+            return
+        try:
+            from PIL import Image, ImageDraw
+            src = Image.open(ico).convert("RGBA").resize((64, 64), Image.LANCZOS)
+            for key, colour in (("paused", (234, 88, 12, 255)), ("waoff", (220, 38, 38, 255))):
+                img = src.copy(); d = ImageDraw.Draw(img)
+                d.ellipse((38, 38, 62, 62), fill=colour, outline=(255, 255, 255, 255), width=4)
+                p = os.path.join(tempfile.gettempdir(), "therajesh-tray-%s.ico" % key)
+                img.save(p, format="ICO", sizes=[(32, 32), (64, 64)])
+                hicon = u32.LoadImageW(None, p, 1, 32, 32, 0x10)
+                if hicon: self._icons[key] = hicon
+        except Exception as e:
+            self._say("Tray badge icons unavailable (%s) - using plain icon" % e)
+
+    # ---------- lifecycle ----------
+    def start(self):
+        if not IS_WIN:
+            self.error = "Native tray is Windows-only"; return False
+        threading.Thread(target=self._loop, daemon=True).start()
+        if not self._ready.wait(8):
+            self.error = "Native tray icon timed out starting"
+            self._say("⚠️ " + self.error); return False
+        if self.ok:
+            self._say("Tray icon: visible in the notification area (native Windows tray)")
+            threading.Thread(target=self._watchdog, daemon=True).start()
+        return self.ok
+
+    def _loop(self):
+        import ctypes
+        from ctypes import wintypes
+        ct = self._ct = ctypes
+        u32, shell, k32 = ct.windll.user32, ct.windll.shell32, ct.windll.kernel32
+        LRESULT = ct.c_ssize_t
+        WNDPROC = ct.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+        class WNDCLASSW(ct.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ct.c_int),
+                        ("cbWndExtra", ct.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+        class NOTIFYICONDATAW(ct.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                        ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", ct.c_wchar * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", ct.c_wchar * 256), ("uTimeout", wintypes.UINT), ("szInfoTitle", ct.c_wchar * 64),
+                        ("dwInfoFlags", wintypes.DWORD), ("guidItem", ct.c_byte * 16), ("hBalloonIcon", wintypes.HICON)]
+
+        class POINT(ct.Structure):
+            _fields_ = [("x", ct.c_long), ("y", ct.c_long)]
+
+        class MSG(ct.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT), ("wParam", wintypes.WPARAM),
+                        ("lParam", wintypes.LPARAM), ("time", wintypes.DWORD), ("pt", POINT)]
+
+        self._NID = NOTIFYICONDATAW; self._POINT = POINT
+        u32.DefWindowProcW.restype = LRESULT
+        u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u32.CreateWindowExW.restype = wintypes.HWND
+        u32.LoadImageW.restype = wintypes.HANDLE
+        u32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ct.c_int, ct.c_int, wintypes.UINT]
+        u32.LoadIconW.restype = wintypes.HICON
+        shell.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ct.POINTER(NOTIFYICONDATAW)]
+        shell.Shell_NotifyIconW.restype = wintypes.BOOL
+        self._shell = shell
+        self._taskbar_msg = u32.RegisterWindowMessageW("TaskbarCreated")
+
+        def wndproc(hwnd, msg, wparam, lparam):
+            try:
+                if msg == self.WM_TRAY:
+                    ev = lparam & 0xFFFF
+                    if ev in (0x0205, 0x007B):          # WM_RBUTTONUP / WM_CONTEXTMENU
+                        self._menu(u32)
+                    elif ev in (0x0203, 0x0202):        # WM_LBUTTONDBLCLK / WM_LBUTTONUP
+                        self._bg(self.h["open"])
+                    return 0
+                if msg == 0x0111:                       # WM_COMMAND
+                    self._command(wparam & 0xFFFF); return 0
+                if self._taskbar_msg and msg == self._taskbar_msg:
+                    self._add(); self._say("Tray icon: restored after Explorer restart"); return 0
+                if msg == 0x0010:                       # WM_CLOSE
+                    u32.DestroyWindow(hwnd); return 0
+                if msg == 0x0002:                       # WM_DESTROY
+                    self._delete(); u32.PostQuitMessage(0); return 0
+            except Exception as e:
+                self._say("⚠️ Tray message error: %s" % e)
+            return u32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._wndproc = WNDPROC(wndproc)                # keep alive for the loop's lifetime
+        hinst = k32.GetModuleHandleW(None)
+        wc = WNDCLASSW(0, self._wndproc, 0, 0, hinst, None, None, None, None, "TherajeshAgentTray")
+        if not u32.RegisterClassW(ct.byref(wc)):
+            err = k32.GetLastError()
+            if err != 1410:                             # 1410 = class already registered (restart in-process)
+                self.error = "Native tray window class failed (%s)" % err
+                self._say("⚠️ " + self.error); self._ready.set(); return
+        hwnd = u32.CreateWindowExW(0, "TherajeshAgentTray", "Windows Agent Tray", 0, 0, 0, 0, 0,
+                                   ct.cast(-3, wintypes.HWND), None, hinst, None)   # HWND_MESSAGE
+        if not hwnd:
+            self.error = "Native tray window failed (%s)" % k32.GetLastError()
+            self._say("⚠️ " + self.error); self._ready.set(); return
+        self._hwnd = hwnd
+        self._make_icons(u32)
+        self.ok = self._add()
+        if not self.ok:
+            self.error = "Shell_NotifyIcon could not add the tray icon"
+            self._say("⚠️ " + self.error)
+        self._ready.set()
+        msg = MSG()
+        while u32.GetMessageW(ct.byref(msg), None, 0, 0) > 0:
+            u32.TranslateMessage(ct.byref(msg)); u32.DispatchMessageW(ct.byref(msg))
+        self.ok = False
+
+    def _nid_struct(self, flags, tip=None, info=None, info_title=None):
+        nid = self._NID()
+        nid.cbSize = self._ct.sizeof(nid); nid.hWnd = self._hwnd; nid.uID = 1
+        nid.uFlags = flags; nid.uCallbackMessage = self.WM_TRAY
+        state = self._state_key(); self._state = state
+        nid.hIcon = self._icons.get(state) or self._icons.get("normal")
+        nid.szTip = tip if tip is not None else self._status_tip()
+        if info is not None:
+            nid.szInfo = str(info)[:255]; nid.szInfoTitle = str(info_title or "Windows Agent")[:63]
+            nid.dwInfoFlags = 0x01                      # NIIF_INFO
+        return nid
+
+    def _add(self):
+        # NIF_MESSAGE | NIF_ICON | NIF_TIP ; NIM_ADD, retry as NIM_MODIFY if already there
+        nid = self._nid_struct(0x01 | 0x02 | 0x04)
+        if self._shell.Shell_NotifyIconW(0x00, self._ct.byref(nid)):
+            self.ok = True; return True
+        if self._shell.Shell_NotifyIconW(0x01, self._ct.byref(nid)):
+            self.ok = True; return True
+        self.ok = False; return False
+
+    def _delete(self):
+        try:
+            nid = self._nid_struct(0)
+            self._shell.Shell_NotifyIconW(0x02, self._ct.byref(nid))   # NIM_DELETE
+        except Exception:
+            pass
+        self.ok = False
+
+    def ensure_visible(self):
+        if not self._hwnd:
+            return False
+        try:
+            nid = self._nid_struct(0x01 | 0x02 | 0x04)
+            if self._shell.Shell_NotifyIconW(0x01, self._ct.byref(nid)):   # NIM_MODIFY
+                self.ok = True; return True
+            return self._add()
+        except Exception as e:
+            self.ok = False; self.error = "Tray icon not visible: %s" % e; return False
+
+    def _watchdog(self):
+        while not self._stopped:
+            time.sleep(20)
+            try:
+                before = self._state
+                if not self.ensure_visible():
+                    self._say("⚠️ Tray icon missing - re-adding it")
+                    self._add()
+                elif before != self._state:
+                    self._say("Tray icon: status changed to %s" % self._state)
+            except Exception:
+                pass
+
+    def refresh(self):
+        if self.ok:
+            self.ensure_visible()
+
+    def notify(self, msg, title="Windows Agent"):
+        if not (self.ok and self._hwnd):
+            return
+        try:
+            nid = self._nid_struct(0x10, info=msg, info_title=title)   # NIF_INFO balloon
+            self._shell.Shell_NotifyIconW(0x01, self._ct.byref(nid))
+        except Exception:
+            pass
+
+    def stop(self):
+        self._stopped = True
+        try:
+            if self._hwnd:
+                self._ct.windll.user32.PostMessageW(self._hwnd, 0x0010, 0, 0)   # WM_CLOSE
+        except Exception:
+            pass
+
+    # ---------- menu ----------
+    def _command(self, cid):
+        h = self.h
+        acts = {
+            self.ID_OPEN: lambda: h["open"](),
+            self.ID_COUNTER: lambda: h["open_counter"](),
+            self.ID_WEB: lambda: h["open_web"](),
+            self.ID_PAUSE: lambda: h["pause_set"](not h["pause_get"]()),
+            self.ID_SHOP: lambda: h["shop_set"](not h["shop_get"]()),
+            self.ID_RESTART_WA: lambda: h["restart_wa"](),
+            self.ID_UPDATE: lambda: h["open_update"](),
+            self.ID_FOLDER: lambda: h["open_folder"](),
+            self.ID_QUIT: lambda: h["quit"](),
+            self.ID_AUTO: lambda: h["auto_set"](not h["auto_get"]()),
+            self.ID_SOUND: lambda: h["sound_set"](not h["sound_get"]()),
+            self.ID_STARTUP: lambda: h["startup_set"](not h["startup_get"]()),
+            self.ID_MODE_ASK: lambda: h["mode_set"]("ask"),
+            self.ID_MODE_INSTANT: lambda: h["mode_set"]("instant"),
+        }
+        fn = acts.get(cid)
+        if fn:
+            self._bg(fn)
+            threading.Timer(0.6, self.refresh).start()   # tooltip/badge follow the new state
+
+    def _menu(self, u32):
+        import ctypes
+        h = self.h
+        MF_STRING, MF_SEPARATOR, MF_CHECKED, MF_GRAYED, MF_POPUP = 0x0, 0x800, 0x8, 0x1, 0x10
+        def chk(on): return MF_STRING | (MF_CHECKED if on else 0)
+        def safe(fn, default=False):
+            try: return fn()
+            except Exception: return default
+        menu = u32.CreatePopupMenu()
+        if not menu:
+            return
+        paused = safe(lambda: bool(h["pause_get"]()))
+        closed = safe(lambda: bool(h["shop_get"]()))
+        wa = safe(lambda: bool(h["wa_connected"]()))
+        today = safe(lambda: h.get("today_get", lambda: "")(), "")
+        add = lambda flags, cid, text: u32.AppendMenuW(menu, flags, cid, text)
+        add(MF_STRING, self.ID_OPEN, "Open Windows Agent")
+        add(MF_STRING | MF_GRAYED, 0, "● Agent Online" if safe(lambda: h["agent_online"]()) else "● Agent Offline")
+        add(MF_STRING | MF_GRAYED, 0, "● WhatsApp Connected" if wa else "● WhatsApp Disconnected")
+        if today:
+            add(MF_STRING | MF_GRAYED, 0, str(today)[:90])
+        add(MF_SEPARATOR, 0, None)
+        add(MF_STRING, self.ID_PAUSE, "Resume Printing" if paused else "Pause Printing")
+        add(chk(closed), self.ID_SHOP, "Shop Closed (WhatsApp closed message)")
+        add(MF_STRING, self.ID_RESTART_WA, "Restart WhatsApp Bot")
+        add(MF_SEPARATOR, 0, None)
+        add(MF_STRING, self.ID_COUNTER, "Open Counter (therajesh.shop)")
+        add(MF_STRING, self.ID_WEB, "Open Website (therajesh.shop)")
+        add(chk(safe(lambda: bool(h["auto_get"]()))), self.ID_AUTO, "Auto-Print Paid Orders (UPI)")
+        sub = u32.CreatePopupMenu()
+        instant = safe(lambda: h["mode_get"]() == "instant")
+        u32.AppendMenuW(sub, chk(not instant), self.ID_MODE_ASK, "Ask B&W / Color")
+        u32.AppendMenuW(sub, chk(instant), self.ID_MODE_INSTANT, "Instant B&W")
+        add(MF_POPUP, sub, "WhatsApp Bot Mode")
+        add(chk(safe(lambda: bool(h["sound_get"]()))), self.ID_SOUND, "Sound Alerts")
+        add(chk(safe(lambda: bool(h["startup_get"]()))), self.ID_STARTUP, "Start with Windows (Auto-Startup)")
+        add(MF_SEPARATOR, 0, None)
+        add(MF_STRING, self.ID_UPDATE, "Check for Update (GitHub)")
+        add(MF_STRING, self.ID_FOLDER, "Open Agent Folder")
+        add(MF_SEPARATOR, 0, None)
+        add(MF_STRING, self.ID_QUIT, "Quit Agent Completely")
+        pt = self._POINT(); u32.GetCursorPos(ctypes.byref(pt))
+        u32.SetForegroundWindow(self._hwnd)             # required or the menu won't dismiss on outside click
+        u32.TrackPopupMenu(menu, 0x0002, pt.x, pt.y, 0, self._hwnd, None)  # TPM_RIGHTBUTTON; selection arrives as WM_COMMAND
+        u32.PostMessageW(self._hwnd, 0x0000, 0, 0)      # WM_NULL: classic menu-dismiss fix
+        u32.DestroyMenu(menu)
+
+
+
+class PystrayTray:
     """Notification-area icon (needs 'pystray' + 'pillow'). If they are missing, ok stays False and the X button simply quits like before.
     `h` is a dict of callables supplied by run_webview_gui: open, quit, agent_online, wa_connected, auto_get/auto_set, mode_get/mode_set,
     sound_get/sound_set, restart_wa, open_web, startup_get/startup_set."""
@@ -5182,6 +5506,43 @@ class Tray:
             pass
 
 
+
+class Tray:
+    """Tray facade: native Win32 icon first (always present, no pystray
+    dependency), pystray only as fallback if the native icon fails."""
+    def __init__(self, h):
+        self._h = h; self._impl = Win32Tray(h) if IS_WIN else PystrayTray(h)
+        self.error = ""
+    @property
+    def ok(self):
+        return bool(getattr(self._impl, "ok", False))
+    def start(self):
+        if self._impl.start():
+            self.error = ""; return True
+        first = getattr(self._impl, "error", "") or "native tray failed"
+        if IS_WIN and isinstance(self._impl, Win32Tray):
+            log = self._h.get("log") or (lambda m: None)
+            try: log("⚠️ %s - trying pystray tray instead" % first)
+            except Exception: pass
+            self._impl = PystrayTray(self._h)
+            if self._impl.start():
+                self.error = ""; return True
+        self.error = getattr(self._impl, "error", "") or first
+        return False
+    def ensure_visible(self):
+        try: return bool(self._impl.ensure_visible())
+        except Exception: return False
+    def refresh(self):
+        try: self._impl.refresh()
+        except Exception: pass
+    def notify(self, msg, title="Windows Agent"):
+        try: self._impl.notify(msg, title)
+        except Exception: pass
+    def stop(self):
+        try: self._impl.stop()
+        except Exception: pass
+
+
 def run_webview_gui():
     global PHOTO_FIT, PROXY_PORT
     set_app_user_model_id()                                # before any window is created
@@ -5292,6 +5653,13 @@ def run_webview_gui():
             fn(*a); tray.refresh()
         return go
 
+    def today_text():
+        stt = mirror.stats or {}
+        if stt.get("_day") != ist_day_start_ms():
+            return "Today: no orders yet"
+        total = float((stt.get("upi") or {}).get("amount") or 0) + float((stt.get("cash") or {}).get("amount") or 0)
+        return "Today: %d orders · ₹%d" % (int(stt.get("orders") or 0), int(total))
+
     tray = Tray({
         "open": show_window, "quit": quit_all, "agent_online": agent_online, "wa_connected": wa_connected,
         "auto_get": lambda: (mirror.flags or {}).get("autoprint") is not False, "auto_set": after(lambda v: api.set_flag("autoprint", bool(v))),
@@ -5303,9 +5671,10 @@ def run_webview_gui():
         "open_counter": lambda: __import__("webbrowser").open("https://therajesh.shop/counter"),
         "open_folder": lambda: os.startfile(app_dir()) if IS_WIN else None,
         "open_update": lambda: __import__("webbrowser").open("https://github.com/dskmadargachi/windows-agent/actions"),
-        "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set, "log": st.log})
+        "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set, "log": st.log,
+        "today_get": today_text})
     api._on_quit = quit_all
-    background = "--background" in sys.argv and tray.ok     # started by Windows at boot: go straight to the tray (never hide if there is no tray icon to bring it back)
+    background = "--background" in sys.argv     # boot start: hidden in tray; tray.start() below shows the window if no icon could be created
     shown[0] = not background; agent.idle = mirror.idle = background
 
     def on_cash(new):                                      # a customer chose cash while the window is hidden: tell the owner
