@@ -106,9 +106,10 @@ class BaileysClient extends EventEmitter {
     else if (c.extendedTextMessage) { type = 'chat'; body = c.extendedTextMessage.text || ''; }
     else if (c.imageMessage) { type = 'image'; body = c.imageMessage.caption || ''; media = c.imageMessage; }
     else if (c.documentMessage) { type = 'document'; body = c.documentMessage.caption || ''; media = c.documentMessage; }
+    else if (c.audioMessage) { type = 'audio'; media = c.audioMessage; }   // v2.26 voice note (ptt) / audio -> Gemini help
     const self = this;
     return {
-      from: fromJid(jid), _key: m.key, fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media,
+      from: fromJid(jid), _key: m.key, fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media, ptt: !!(media && media.ptt), seconds: (media && media.seconds) || 0, mimetype: (media && media.mimetype) || '',
       async getContact() {
         let number = '';
         if (/@s\.whatsapp\.net$/.test(jid)) number = digitsOf(jid);
