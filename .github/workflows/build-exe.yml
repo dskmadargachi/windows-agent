@@ -31,20 +31,20 @@ jobs:
       - name: Build EXE
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name WindowsAgent --collect-all webview --collect-all pystray  --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
-          if (-not (Test-Path dist\WindowsAgent\WindowsAgent.exe)) { throw "Build failed" }
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent --collect-all webview --collect-all pystray  --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
+          if (-not (Test-Path dist\WindowsAgent.exe)) { throw "Build failed" }
       - name: Pack agent folder zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
-          Copy-Item dist\WindowsAgent\* package\ -Recurse
+          Copy-Item dist\WindowsAgent.exe package\
           Copy-Item local-print-server.js, wa-baileys.js, pay-card.js, sig-verify.js, pdf-verify-core.js, pdf-trust-store.js, package.json, README.txt package\
           Compress-Archive -Path package\* -DestinationPath WindowsAgent-package.zip
       - uses: actions/upload-artifact@v4
         with:
           name: WindowsAgent
           path: |
-            dist/WindowsAgent/WindowsAgent.exe
+            dist/WindowsAgent.exe
             WindowsAgent-package.zip
           retention-days: 30
       - name: Publish release for in-app update
