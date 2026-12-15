@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.26"
+APP_VERSION = "2.27"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -379,6 +379,38 @@ def make_thumb_bytes(path, name):
 def make_thumb(path, name):
     raw = make_thumb_bytes(path, name)
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode() if raw else ""
+
+def render_viewer_page(path, name, page=0):
+    """Native in-app viewer (v2.27): render one PDF page / image to a JPEG data
+    URI at reading size. Returns (data_uri, page_count, page_index) or raises
+    ValueError with an owner-readable message. No external app is opened."""
+    x = ext(name) or ext(path)
+    if x == "pdf":
+        import fitz                                   # PyMuPDF, bundled in the EXE
+        doc = fitz.open(path)
+        try:
+            if doc.needs_pass: raise ValueError("This PDF is password-protected - it cannot be previewed here.")
+            if not len(doc): raise ValueError("This PDF has no pages.")
+            i = max(0, min(int(page or 0), len(doc) - 1))
+            pg = doc[i]
+            zoom = max(0.5, min(3.0, 1500.0 / max(1.0, pg.rect.width)))
+            pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            raw = pix.tobytes("jpg", jpg_quality=82)
+            return "data:image/jpeg;base64," + base64.b64encode(raw).decode(), len(doc), i
+        finally:
+            doc.close()
+    if x in IMG or x in ("bmp", "tif", "tiff", "gif"):
+        from PIL import Image, ImageOps
+        import io
+        im0 = Image.open(path)
+        frames = getattr(im0, "n_frames", 1) or 1
+        i = max(0, min(int(page or 0), frames - 1))
+        if frames > 1: im0.seek(i)
+        im = ImageOps.exif_transpose(im0).convert("RGB")
+        im.thumbnail((1700, 1700))
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i
+    raise ValueError("Preview is available for PDF and image files only.")
 
 def _thumb_key(identity):
     return hashlib.sha1(str(identity).encode()).hexdigest()[:24]
@@ -3492,33 +3524,63 @@ class Api:
         if ok: self._st.log({"approve": "Approved & sent to printer", "cash": "💵 Cash received – printing", "reject": "Cancelled", "reprint": "Reprint started"}[action] + f": {oid} (P2P)")
         return {"ok": True} if ok else {"ok": False, "error": msg}
 
-    def p2p_preview(self, oid):
-        o = P2P.get(oid); paths = [p for p in P2P.paths(oid) if p] if o else []
-        if not paths: return {"ok": False, "error": "The file is already deleted (privacy) – nothing to preview."}
-        try:
-            tmp = tempfile.mkdtemp(prefix="preview_"); dest = os.path.join(tmp, os.path.basename(paths[0]).split("_", 1)[-1] or "file")
-            shutil.copyfile(paths[0], dest)
-            tm = threading.Timer(600, shutil.rmtree, args=(tmp,), kwargs={"ignore_errors": True}); tm.daemon = True; tm.start()
-            if IS_WIN: os.startfile(dest)
-            elif shutil.which("xdg-open"): subprocess.Popen(["xdg-open", dest])
-            return {"ok": True}
-        except Exception as ex:
-            return {"ok": False, "error": str(ex)[:80]}
-
-    def preview(self, oid):
+    # ---- native in-app viewer (v2.27): image + PDF preview inside the Agent
+    # window, rendered locally (PyMuPDF/Pillow). Nothing opens externally, so
+    # preview is instant; the downloaded copy is cached only while viewing and
+    # deleted on close / after 10 minutes (privacy).
+    def _viewer_resolve(self, oid, p2p, file_idx):
+        """(local_path, file_name, file_names, status, token, tmpdir_to_clean)"""
+        if p2p:
+            o = P2P.get(oid); paths = [x for x in P2P.paths(oid) if x] if o else []
+            if not paths: raise ValueError("The file is already deleted (privacy) - nothing to preview.")
+            names = [os.path.basename(x).split("_", 1)[-1] or os.path.basename(x) for x in paths]
+            i = max(0, min(int(file_idx or 0), len(paths) - 1))
+            return paths[i], names[i], names, (o or {}).get("status", ""), (o or {}).get("token", ""), ""
         o = next((x for x in self._mirror.orders if x.get("id") == oid), None)
         files = (o or {}).get("files") or []
-        if not files: return {"ok": False, "error": "The file is already deleted (privacy) – nothing to preview."}
+        if not files: raise ValueError("The file is already deleted (privacy) - nothing to preview.")
+        names = [f.get("name") or "file" for f in files]
+        i = max(0, min(int(file_idx or 0), len(files) - 1))
+        cache = getattr(self, "_viewer_cache", None)
+        if cache is None: cache = self._viewer_cache = {}
+        key = (str(oid), i)
+        hit = cache.get(key)
+        if hit and os.path.exists(hit[0]):
+            return hit[0], names[i], names, o.get("status", ""), o.get("token", ""), ""
+        tmp = tempfile.mkdtemp(prefix="viewer_")
+        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in names[i]) or "file"
+        dest = os.path.join(tmp, safe)
+        download(self._cfg, files[i]["id"], dest)
+        cache[key] = (dest, tmp)
+        tm = threading.Timer(600, self._viewer_evict, args=(key,)); tm.daemon = True; tm.start()
+        return dest, names[i], names, o.get("status", ""), o.get("token", ""), tmp
+
+    def _viewer_evict(self, key):
+        hit = getattr(self, "_viewer_cache", {}).pop(key, None)
+        if hit: shutil.rmtree(hit[1], ignore_errors=True)
+
+    def viewer_open(self, oid, p2p=False, file_idx=0, page=0):
         try:
-            tmp = tempfile.mkdtemp(prefix="preview_")
-            safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in files[0]["name"]) or "file"
-            dest = os.path.join(tmp, safe); download(self._cfg, files[0]["id"], dest)
-            tm = threading.Timer(600, shutil.rmtree, args=(tmp,), kwargs={"ignore_errors": True}); tm.daemon = True; tm.start()      # customer file: not left on the PC
-            if IS_WIN: os.startfile(dest)
-            elif shutil.which("xdg-open"): subprocess.Popen(["xdg-open", dest])
-            return {"ok": True}
+            path, name, names, status, token, _ = self._viewer_resolve(oid, bool(p2p), file_idx)
+            img, pages, i = render_viewer_page(path, name, page)
+            fi = max(0, min(int(file_idx or 0), len(names) - 1))
+            return {"ok": True, "img": img, "name": name, "pages": pages, "page": i,
+                    "file_idx": fi, "files": names, "status": status, "token": token}
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:80]}
+            return {"ok": False, "error": "Could not preview this file (" + str(e)[:70] + ")"}
+
+    def viewer_close(self, oid):
+        for key in [k for k in getattr(self, "_viewer_cache", {}) if k[0] == str(oid)]:
+            self._viewer_evict(key)
+        return {"ok": True}
+
+    def p2p_preview(self, oid):
+        return self.viewer_open(oid, True)
+
+    def preview(self, oid):
+        return self.viewer_open(oid, False)
 
     # ---- WhatsApp bot
     def wa_start(self):
@@ -4016,6 +4078,7 @@ textarea{resize:vertical;line-height:1.55;min-height:64px}
 .led.warn{background:#F59E0B;box-shadow:0 0 0 5px rgba(245,158,11,.16)}
 .led.bad{background:#EF4444;box-shadow:0 0 0 5px rgba(239,68,68,.14)}
 
+
 /* ---------- live queue ---------- */
 .statusstrip{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}
 .statusstrip .b{
@@ -4350,6 +4413,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .toolsmsg.err{color:var(--red)}
 .toolconfirm{margin-top:14px;padding:15px;border:1px solid var(--orange);border-radius:14px;background:var(--orange-soft);font-size:13.5px;line-height:1.55;color:var(--ink2)}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+/* native viewer (v2.27) */
+#viewerOv{padding:18px;z-index:75}
+.viewer{width:min(1060px,100%);height:min(92vh,100%);display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow-lg);overflow:hidden}
+.vw-bar{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.vw-title{flex:1;min-width:140px;font-weight:850;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vw-title small{display:block;font-weight:650;color:var(--mute);font-size:12px}
+.vw-btn{border:1px solid var(--line);background:var(--card2);border-radius:10px;min-width:38px;height:38px;padding:0 10px;font-weight:800;font-size:14px;cursor:pointer;color:var(--ink)}
+.vw-btn:disabled{opacity:.4;cursor:default}
+.vw-btn.pri{background:var(--orange);border-color:var(--orange);color:#fff}
+.vw-stage{flex:1;overflow:auto;background:#3a352e;display:grid;place-items:center;padding:18px}
+.vw-stage img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 10px 34px rgba(0,0,0,.45);transition:transform .15s}
+.vw-msg{color:#F7F2EA;font-weight:700;font-size:15px;text-align:center}
 .toast{
   position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:80;
   background:var(--ink);color:var(--bg);font-weight:700;font-size:14px;
@@ -4625,7 +4701,7 @@ html.paused .fade,html.paused .pulse{animation:none}
    <div class="nc-card nc-danger"><h3><span class="nc-ic"><svg class="vi"><use href="#i-alert"/></svg></span>Danger zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
     <div class="nc-row"><button class="btn red" id="ncClearAll">Remove ALL orders</button></div></div>
   </div>
-  <div class="nc-foot"><span>Passport / ID / scanner studio and order preview live in the web counter.</span><button id="bBrowser">Open web counter</button></div>
+  <div class="nc-foot"><span>Passport / ID / scanner studio lives in the web counter. Order preview opens inside this app (Live Queue).</span><button id="bBrowser">Open web counter</button></div>
  </div>
 
 </main>
@@ -4655,6 +4731,16 @@ html.paused .fade,html.paused .pulse{animation:none}
   <div id="updBarWrap" class="hidden" style="height:10px;border-radius:999px;background:var(--line2);overflow:hidden;margin:4px 0 8px"><div id="updBar" style="height:100%;width:0;background:var(--orange);border-radius:999px;transition:width .3s"></div></div>
   <p id="updMsg" style="margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:650"></p>
   <div class="row" style="justify-content:space-between;margin-top:14px"><button class="btn" id="updGithub" style="border:0;background:none;color:var(--orange-d);font-weight:800">Open GitHub</button><span class="row"><button class="btn" id="updLater">Later</button><button class="btn pri" id="updGo">Download &amp; Install</button></span></div>
+</div></div>
+<div class="ov hidden" id="viewerOv"><div class="viewer">
+  <div class="vw-bar"><div class="vw-title"><span id="vwName">Preview</span><small id="vwSub"></small></div>
+  <button class="vw-btn" id="vwFilePrev" title="Previous file">‹ File</button><button class="vw-btn" id="vwFileNext" title="Next file">File ›</button>
+  <button class="vw-btn" id="vwPrev" title="Previous page">‹</button><span id="vwPage" style="font-weight:800;min-width:64px;text-align:center">–</span><button class="vw-btn" id="vwNext" title="Next page">›</button>
+  <button class="vw-btn" id="vwZoomOut" title="Zoom out">−</button><button class="vw-btn" id="vwFit" title="Fit">Fit</button><button class="vw-btn" id="vwZoomIn" title="Zoom in">+</button>
+  <button class="vw-btn" id="vwRotate" title="Rotate">⟳</button>
+  <button class="vw-btn pri" id="vwPrint">🖨 Print</button>
+  <button class="vw-btn" id="vwClose" title="Close">✕</button></div>
+  <div class="vw-stage" id="vwStage"><div class="vw-msg" id="vwMsg">Loading…</div><img id="vwImg" class="hidden" alt=""></div>
 </div></div>
 <div class="toast hidden" id="toast"></div>
 <div id="alerts"></div>
@@ -4796,6 +4882,46 @@ $("ncUpload").onclick=async()=>{
   if(r.ok)inp.value="";
 };
 
+/* ---------- native viewer (v2.27): in-app image/PDF preview, no external app ---------- */
+let VW=null;
+function vwTransform(){const im=$("vwImg");if(!VW)return;im.style.transform=`rotate(${VW.rot}deg) scale(${VW.zoom})`}
+function vwShow(r){VW.page=r.page;VW.pages=r.pages;VW.file_idx=r.file_idx;VW.files=r.files;VW.status=r.status;
+  $("vwName").textContent=(r.token?"#"+r.token+" · ":"")+r.name;
+  $("vwSub").textContent=(r.files.length>1?("File "+(r.file_idx+1)+" of "+r.files.length+" · "):"")+(r.pages>1?r.pages+" pages":"");
+  $("vwPage").textContent=(r.page+1)+" / "+r.pages;
+  $("vwPrev").disabled=r.page<=0;$("vwNext").disabled=r.page>=r.pages-1;
+  $("vwFilePrev").disabled=r.file_idx<=0;$("vwFileNext").disabled=r.file_idx>=r.files.length-1;
+  const act={cash_wait:"cash",pay_wait:"cash",wa_wait:"cash",pay_choose:"cash",pending:"approve",error:"approve",printed:"reprint"}[r.status];
+  VW.printAct=act||"";$("vwPrint").disabled=!act;
+  $("vwPrint").textContent=r.status==="printed"?"🔄 Reprint":r.status==="cash_wait"?"💵 Cash Received — Print":"🖨 Print";
+  const im=$("vwImg");im.src=r.img;im.classList.remove("hidden");$("vwMsg").classList.add("hidden");vwTransform()}
+async function vwLoad(file_idx,page){if(!VW)return;$("vwMsg").textContent="Loading…";$("vwMsg").classList.remove("hidden");
+  const r=await A().viewer_open(VW.id,VW.p2p,file_idx,page).catch(e=>({ok:false,error:String(e&&e.message||e)}));
+  if(r&&r.ok)vwShow(r);else{$("vwImg").classList.add("hidden");$("vwMsg").textContent="⚠ "+((r&&r.error)||"Could not preview this file")}}
+function openViewer(id,p2p){VW={id,p2p:!!p2p,page:0,pages:1,file_idx:0,files:[],zoom:1,rot:0,status:"",printAct:""};
+  $("viewerOv").classList.remove("hidden");$("vwImg").classList.add("hidden");vwLoad(0,0)}
+function closeViewer(){if(VW&&A())A().viewer_close(VW.id).catch(()=>{});VW=null;$("viewerOv").classList.add("hidden");$("vwImg").src=""}
+$("vwClose").onclick=closeViewer;
+$("viewerOv").addEventListener("click",e=>{if(e.target.id==="viewerOv")closeViewer()});
+$("vwPrev").onclick=()=>VW&&vwLoad(VW.file_idx,VW.page-1);
+$("vwNext").onclick=()=>VW&&vwLoad(VW.file_idx,VW.page+1);
+$("vwFilePrev").onclick=()=>VW&&(VW.rot=0,VW.zoom=1,vwLoad(VW.file_idx-1,0));
+$("vwFileNext").onclick=()=>VW&&(VW.rot=0,VW.zoom=1,vwLoad(VW.file_idx+1,0));
+$("vwZoomIn").onclick=()=>{if(VW){VW.zoom=Math.min(4,VW.zoom*1.25);vwTransform()}};
+$("vwZoomOut").onclick=()=>{if(VW){VW.zoom=Math.max(.25,VW.zoom/1.25);vwTransform()}};
+$("vwFit").onclick=()=>{if(VW){VW.zoom=1;VW.rot=0;vwTransform()}};
+$("vwRotate").onclick=()=>{if(VW){VW.rot=(VW.rot+90)%360;vwTransform()}};
+$("vwPrint").onclick=async()=>{if(!VW||!VW.printAct)return;const id=VW.id,p2p=VW.p2p,act=VW.printAct;closeViewer();
+  const r=await call(p2p?"p2p_action":"order_action",id,act);
+  if(r&&r.ok===false)toast("⚠ "+(r.error||"Failed"));else toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reprint:"🔄 Reprint started"}[act]||"Sent to printer")};
+document.addEventListener("keydown",e=>{if(!VW)return;
+  if(e.key==="Escape")closeViewer();
+  else if(e.key==="ArrowRight")vwLoad(VW.file_idx,VW.page+1);
+  else if(e.key==="ArrowLeft")vwLoad(VW.file_idx,VW.page-1);
+  else if(e.key==="+"||e.key==="=")$("vwZoomIn").click();
+  else if(e.key==="-")$("vwZoomOut").click()});
+
+
 /* ---------- live queue ---------- */
 const FIN=["printed","rejected","error"];let cleared=new Set();try{cleared=new Set(JSON.parse(localStorage.getItem("clrIds")||"[]"))}catch(e){}
 const isHidden=o=>cleared.has(o.id)&&FIN.includes(o.status);
@@ -4860,9 +4986,10 @@ function renderQueue(){
       <div class="acts">${actions(o).map(([l,a,c])=>`<button class="btn ${c}" data-a="${a}" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}">${l}</button>`).join("")}</div></div>`}).join(""));
 }
 $("jobs").onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;const id=b.dataset.id,a=b.dataset.a;
+  if(a==="preview"){openViewer(id,b.dataset.p2p==="1");return}
   if(a==="reject"&&!confirm("Cancel this order and delete the file?"))return;
-  const p2p=b.dataset.p2p==="1";b.disabled=true;const r=await call(a==="preview"?(p2p?"p2p_preview":"preview"):(p2p?"p2p_action":"order_action"),...(a==="preview"?[id]:[id,a]));
-  if(r&&r.ok===false){toast("⚠ "+(r.error||"Failed"));b.disabled=false}else if(a==="preview")b.disabled=false;else if(a!=="preview")toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reject:"Cancelled",reprint:"🔄 Reprint started"}[a])};
+  const p2p=b.dataset.p2p==="1";b.disabled=true;const r=await call(p2p?"p2p_action":"order_action",id,a);
+  if(r&&r.ok===false){toast("⚠ "+(r.error||"Failed"));b.disabled=false}else toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reject:"Cancelled",reprint:"🔄 Reprint started"}[a])};
 function notifyNew(){
   const cur={};S.queue.forEach(o=>cur[o.id]=o.status);
   if(seen){let hit=null;S.queue.forEach(o=>{const was=seen[o.id];
