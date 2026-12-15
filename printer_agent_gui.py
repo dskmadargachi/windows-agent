@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.19"
+APP_VERSION = "2.20"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -3171,6 +3171,7 @@ class Api:
                         if not chunk: break
                         f.write(chunk); done += len(chunk)
                         if total: self._upd["progress"] = min(99, round(done * 100 / total))
+                if total and done != total: raise RuntimeError("download incomplete (" + str(done) + "/" + str(total) + " bytes)")
                 os.replace(dest + ".part", dest)
                 self._upd["progress"] = 100
                 self._apply_update(dest)
@@ -3221,6 +3222,8 @@ class Api:
         import zipfile, shutil as _sh
         dest = dest or app_dir()
         with zipfile.ZipFile(zip_path) as zf:
+            bad = zf.testzip()
+            if bad: raise RuntimeError("update zip is damaged (" + bad + ") - download again")
             names = zf.namelist()
             def find(base):
                 c = [n for n in names if os.path.basename(n) == base]
@@ -3246,15 +3249,25 @@ class Api:
                     applied.append(base)
             exe = find("WindowsAgent.exe")
             if exe:
-                with open(os.path.join(dest, "WindowsAgent.new.exe"), "wb") as f:
-                    f.write(zf.read(exe))
+                data = zf.read(exe)
+                info = zf.getinfo(exe)
+                if len(data) != info.file_size or len(data) < 10_000_000:
+                    raise RuntimeError("update EXE incomplete - download again")
+                tmp_exe = os.path.join(dest, "WindowsAgent.new.exe.part")
+                with open(tmp_exe, "wb") as f:
+                    f.write(data); f.flush(); os.fsync(f.fileno())
+                if os.path.getsize(tmp_exe) != len(data):
+                    raise RuntimeError("update EXE write incomplete - try again")
+                os.replace(tmp_exe, os.path.join(dest, "WindowsAgent.new.exe"))
                 bat = os.path.join(dest, "apply-update.bat")
                 with open(bat, "w", encoding="utf-8") as f:
                     f.write("@echo off\r\n"
                             "timeout /t 2 /nobreak >nul\r\n"
                             ":wait\r\n"
                             "tasklist /fi \"imagename eq WindowsAgent.exe\" | find /i \"WindowsAgent.exe\" >nul && (timeout /t 2 /nobreak >nul & goto wait)\r\n"
+                            "if exist WindowsAgent.exe copy /y WindowsAgent.exe WindowsAgent.old.exe >nul\r\n"
                             "move /y WindowsAgent.new.exe WindowsAgent.exe >nul\r\n"
+                            "if errorlevel 1 (copy /y WindowsAgent.old.exe WindowsAgent.exe >nul)\r\n"
                             "start \"\" WindowsAgent.exe\r\n"
                             "del \"%~f0\"\r\n")
                 applied.append("WindowsAgent.exe (staged)")
