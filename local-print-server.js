@@ -633,9 +633,19 @@ async function tgDownload(fileId) {
 async function tgOnUpdate(u) {
   if (u.callback_query) {                                            // inline keyboard tap = typing that digit
     const cq = u.callback_query, cm = cq.message;
+    if (!cm || !cm.chat || cm.chat.type !== 'private' || !cq.from || cq.from.is_bot) { tgCall('answerCallbackQuery', { callback_query_id: cq.id }, { timeout: 10000 }).catch(() => {}); return; }
+    const cashCb = /^c([ar]):([A-Za-z0-9-]+)$/.exec(String(cq.data || ''));   // V2.18 owner cash approval buttons
+    if (cashCb) {
+      if (!TG.owner || cm.chat.id !== TG.owner || cq.from.id !== TG.owner) {   // ONLY the paired owner may approve/reject
+        tgCall('answerCallbackQuery', { callback_query_id: cq.id, text: '⛔ Owner only' }, { timeout: 10000 }).catch(() => {}); return;
+      }
+      tgCall('answerCallbackQuery', { callback_query_id: cq.id, text: cashCb[1] === 'a' ? '✅ Approved' : '❌ Rejected' }, { timeout: 10000 }).catch(() => {});
+      tgCall('editMessageReplyMarkup', { chat_id: cm.chat.id, message_id: cm.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 10000 }).catch(() => {});
+      emit({ tgcmd: { chat: cm.chat.id, cmd: cashCb[1] === 'a' ? 'cashapprove' : 'cashreject', arg: cashCb[2] } });
+      return;
+    }
     tgCall('answerCallbackQuery', { callback_query_id: cq.id }, { timeout: 10000 }).catch(() => {});
-    if (!cm || !cm.chat || cm.chat.type !== 'private' || !cq.from || cq.from.is_bot) return;
-    const mm = /^([mspwkc])([0-5])$/.exec(String(cq.data || ''));
+    const mm = /^([mspwkcv])([0-5])$/.exec(String(cq.data || ''));
     if (!mm) return;
     tgCall('editMessageReplyMarkup', { chat_id: cm.chat.id, message_id: cm.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 10000 }).catch(() => {});
     return tgOnUpdate({ message: { message_id: cm.message_id, date: Math.floor(Date.now() / 1000), chat: cm.chat, from: cq.from, text: mm[2] } });
@@ -747,11 +757,17 @@ function tgApply(j) {                                               // "tgcfg {t
   TG.token = token; TG.gen++; TG.running = false; TG.me = '';
   if (token) tgBoot(TG.gen); else emit({ tg: { state: 'off' } });
 }
-async function tgSendOwner(chat, text) {
+async function tgSendOwner(chat, text, kb) {
   const to = chat === 'owner' ? TG.owner : chat;
   if (!to) throw new Error('no Telegram owner linked yet');
   if (!TG.running) throw new Error('Telegram bot is not running');
-  await tgSendText(to, text);
+  await tgSendText(to, text, kb);
+}
+async function waSendImage(to, filePath, caption) {   // V2.18 passport sheet preview to the customer
+  if (waState !== 'ready' || !waClient) throw new Error('WhatsApp not ready');
+  const { MessageMedia } = require('./wa-baileys');
+  const buf = fs.readFileSync(filePath);
+  await waClient.sendMessage(to, new MessageMedia('image/png', buf.toString('base64'), 'passport-preview.png'), { caption: String(caption || '').slice(0, 900) });
 }
 // Live wake for the outbox: the website holds this request (<= 20 s) and answers as soon as a NEW message is queued.
 let outboxLive = 0, obKnown = 0;
@@ -854,7 +870,8 @@ function startWhatsApp() {
         if (cmd === 'quit') { try { await Promise.race([waClient.destroy(), sleep(2500)]); } catch {} process.exit(0); }
         if (cmd.startsWith('cfg ')) { try { WS = { ...WS, ...JSON.parse(cmd.slice(4)) }; } catch {} }
         if (cmd.startsWith('tgcfg ')) { try { tgApply(JSON.parse(cmd.slice(6))); } catch (e) { log('⚠️  telegram settings: ' + e.message); } }
-        if (cmd.startsWith('tgsend ')) { try { const j = JSON.parse(cmd.slice(7)); await tgSendOwner(j.chat, j.text); } catch (e) { log('⚠️  telegram message not sent: ' + e.message); } }
+        if (cmd.startsWith('tgsend ')) { try { const j = JSON.parse(cmd.slice(7)); await tgSendOwner(j.chat, j.text, j.kb); } catch (e) { log('⚠️  telegram message not sent: ' + e.message); } }
+        if (cmd.startsWith('waimg ')) { try { const j = JSON.parse(cmd.slice(6)); await waSendImage(j.to, j.path, j.caption); log('🪪 passport preview sent'); } catch (e) { log('⚠️  passport preview not sent: ' + e.message); } }
         if (cmd.startsWith('send ')) { try { const j = JSON.parse(cmd.slice(5)); await sendToNumber(j.to, j.text); log('📨 message sent to your number'); } catch (e) { log('⚠️  could not send the message: ' + e.message); } }
       }
     });

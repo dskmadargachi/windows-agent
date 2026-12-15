@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.17"
+APP_VERSION = "2.18"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2796,6 +2796,8 @@ class Api:
         wa.tg_fn = self._tg_payload; wa.on_tgcmd = self._tg_command; wa.on_tgowner = self._tg_owner_linked
         if not self._cfg.get("tg_pin"): self._cfg["tg_pin"] = self._new_pin(); save_cfg(self._cfg)
         threading.Thread(target=self._tg_alert_loop, daemon=True).start()        # alerts to the owner's Telegram
+        self._pp_preview_done = set(); self._pp_preview_tries = {}
+        threading.Thread(target=self._pp_preview_loop, daemon=True).start()      # V2.18 WhatsApp passport preview -> customer confirmation
 
     def quit_app(self):
         if self._on_quit: self._on_quit()
@@ -3638,6 +3640,7 @@ class Api:
             elif cmd == "status": txt = self._tg_status()
             elif cmd == "cash": txt = self._tg_cash()
             elif cmd == "cashok": txt = self._tg_cashok(arg)
+            elif cmd in ("cashapprove", "cashreject"): txt = self._tg_cash_decide(arg, cmd == "cashapprove")
             elif cmd == "open": self.wa_set_closed(False); txt = "*Shop open* — the bot is taking orders normally."
             elif cmd == "close": self.wa_set_closed(True); txt = "*Shop closed* — customers will get the closed message. Send /open to reopen."
             elif cmd == "report": txt = self._build_report()
@@ -3673,11 +3676,75 @@ class Api:
         r = self.order_action(o["id"], "cash")
         return f"#{o.get('token') or o['id']} — cash received, printing started." if r.get("ok") else "Failed: " + str(r.get("error") or "")
 
+    def _tg_cash_decide(self, oid, approve):
+        # V2.18: owner tapped Approve/Reject under a cash-order Telegram alert.
+        o = next((x for x in self._mirror.orders if str(x.get("id")) == str(oid) and x.get("status") == "cash_wait"), None)
+        if not o: return "⌛ That cash order is already handled (or no longer waiting)."
+        tok = o.get("token") or oid
+        if str(oid).startswith("P2P-"): r = self.p2p_action(oid, "cash" if approve else "reject")
+        else: r = self.order_action(oid, "cash" if approve else "reject")
+        if not r.get("ok"): return "Failed: " + str(r.get("error") or "")
+        return (f"✅ *#{tok} approved* — cash received, printing started." if approve
+                else f"❌ *#{tok} rejected* — order cancelled, customer informed.")
+
+    def _pp_preview_loop(self):
+        # V2.18: WhatsApp passport order waiting for preview -> build the sheet here,
+        # send the preview image to the customer's WhatsApp, mark it sent on the website.
+        # The customer then replies 1 (confirm -> payment) or 2 (change size). No reply = no print.
+        while True:
+            time.sleep(4)
+            try:
+                if self._wa.state != "ready": continue
+                for o in list(self._mirror.orders):
+                    if o.get("status") != "pp_preview" or o.get("source") != "whatsapp": continue
+                    oid = o.get("id")
+                    if not oid or oid in self._pp_preview_done: continue
+                    try: opt = json.loads(o.get("opts") or "{}") or {}
+                    except Exception: opt = {}
+                    if opt.get("preview_sent"): self._pp_preview_done.add(oid); continue
+                    if self._pp_preview_tries.get(oid, 0) >= 3: continue
+                    self._pp_preview_tries[oid] = self._pp_preview_tries.get(oid, 0) + 1
+                    try:
+                        self._pp_send_preview(o, opt)
+                        self._pp_preview_done.add(oid)
+                    except Exception as e:
+                        self._wa.log(f"⚠️ passport preview failed for {oid}: {str(e)[:100]}")
+            except Exception:
+                pass
+
+    def _pp_send_preview(self, o, opt):
+        files = o.get("files") or []
+        if not files: raise RuntimeError("no file on order")
+        chat = o.get("wa_chat") or ((o.get("wa_number") or "") + "@c.us")
+        if not chat or chat == "@c.us": raise RuntimeError("no customer chat")
+        tmp = tempfile.mkdtemp(prefix="pp_preview_")
+        try:
+            src = os.path.join(tmp, "src_" + re.sub(r"[^A-Za-z0-9._-]", "_", str(files[0].get("name") or "photo.jpg")))
+            download(self._cfg, files[0]["id"], src)
+            sheets = passport_sheets(src, max(1, int(o.get("copies") or 6)), tmp, self._cfg, self._wa.log, passport_size(o))
+            if not sheets: raise RuntimeError("sheet build returned nothing")
+            tok = o.get("token") or o.get("id")
+            cap = (f"🪪 *আপনার পাসপোর্ট শিটের প্রিভিউ*\nটোকেন: *#{tok}* · মোট {_money(o.get('amount') or 0)}\n"
+                   "ছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\nবদলাতে চাইলে *2* লিখুন · বাতিল *0*\n"
+                   "_This is your passport sheet preview. Reply 1 to confirm, 2 to change, 0 to cancel._")
+            if not self._wa.send_cmd("waimg", {"to": chat, "path": sheets[0], "caption": cap}):
+                raise RuntimeError("WhatsApp bot not running")
+            time.sleep(2)   # let the image go out before the website unlocks confirmation
+            api(self._cfg, "POST", f"/api/agent/pp-preview-sent/{o['id']}", timeout=20)
+            self._wa.log(f"🪪 passport preview sent for #{tok}")
+        finally:
+            threading.Timer(120, shutil.rmtree, args=(tmp,), kwargs={"ignore_errors": True}).start()
+
     def _tg_alert_text(self, kind, o):
         tok = o.get("token") or o.get("id"); amt = _money(o.get("amount") or 0)
         src = "Telegram" if str(o.get("wa_chat") or "").startswith("tg:") else ("WhatsApp" if o.get("source") == "whatsapp" else "Website")
         nm = re.sub(r"[*_`]", "", str(o.get("name") or "")).strip(); who = src + (" · " + nm if nm else "")
-        if kind == "cash": return f"*Cash pending* · #{tok}\n{who}\nAmount: *{amt}*\n\nWhen paid: /cashok {tok}"
+        if kind == "cash":
+            files = o.get("files") or []
+            what = f"{o.get('copies')} passport photos" if o.get("kind") == "passport" else f"{o.get('pages') or '?'} page(s) × {o.get('copies')} · {'Colour' if o.get('color') else 'B&W'}"
+            fnames = ", ".join(str(f.get("name") or "") for f in files)[:160]
+            return (f"💵 *Cash order — approve?*\nToken: *#{tok}*\n{who}\n{what}" + (f"\nFiles: {fnames}" if fnames else "") +
+                    f"\nAmount: *{amt}* (cash at counter)\n\nApprove = cash received, print starts. Reject = cancel + inform customer.")
         if kind == "paid": return f"✅ *Payment received* · #{tok}\n{who}\n*{amt}* (UPI)"
         if kind == "error": return f"⚠️ *Print problem* · #{tok}\n{who}\nCheck the Live Queue in the app."
         return f"🆕 *New web order* · #{tok}\n{who}\n*{amt}* — waiting for approval"
@@ -3704,7 +3771,11 @@ class Api:
                     if (oid, kind) in done: continue
                     done.add((oid, kind))
                     if self._cfg.get("tg_alerts", True) and self._tg_ready():
-                        self._wa.send_cmd("tgsend", {"chat": "owner", "text": self._tg_alert_text(kind, o)})
+                        msg = {"chat": "owner", "text": self._tg_alert_text(kind, o)}
+                        if kind == "cash":   # V2.18 Approve/Reject buttons (owner-only in the bot)
+                            msg["kb"] = [[{"text": "✅ Approve — cash received, print", "callback_data": "ca:" + str(oid)},
+                                          {"text": "❌ Reject", "callback_data": "cr:" + str(oid)}]]
+                        self._wa.send_cmd("tgsend", msg)
                 if len(done) > 5000: done = set(list(done)[-2000:])
             except Exception:
                 pass
@@ -4681,7 +4752,7 @@ function doClear(){if(!S)return;const ids=S.queue.filter(o=>FIN.includes(o.statu
 const FILTERS=[["all","All"],["web","🌐 Web"],["p2p","⚡ P2P"],["whatsapp","💬 WhatsApp"],["telegram","✈️ Telegram"],["cash","💵 Cash pending"],["active","🖨 Printing"]];
 $("filters").innerHTML=clearBtn(0)+FILTERS.map(([k,l])=>`<button class="fl" data-f="${k}">${l}</button>`).join("");
 $("filters").onclick=e=>{if(e.target.closest("[data-clear]")){doClear();return}const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;if(S)renderQueue()}};
-const STAT={wa_wait:["Choosing B&W / Color","info"],pay_choose:["Choosing payment","info"],pay_wait:["Waiting for UPI","info pulse"],cash_wait:["💵 Cash Pending","amber pulse"],pending:["Waiting approval","amber"],approved:["Printing…","blue pulse"],printing:["Printing…","blue pulse"],printed:["Printed","ok"],error:["Failed","bad"],rejected:["Cancelled","mute"]};
+const STAT={wa_wait:["Choosing B&W / Color","info"],pay_choose:["Choosing payment","info"],pay_wait:["Waiting for UPI","info pulse"],cash_wait:["💵 Cash Pending","amber pulse"],pp_preview:["🪪 Preview sent — waiting confirm","info pulse"],pending:["Waiting approval","amber"],approved:["Printing…","blue pulse"],printing:["Printing…","blue pulse"],printed:["Printed","ok"],error:["Failed","bad"],rejected:["Cancelled","mute"]};
 function payBadge(o){if(o.pay_status==="paid")return["✅ Paid via UPI","ok"];if(o.status==="cash_wait")return["💵 Cash - Waiting Approval","amber pulse"];
   if(o.pay_status==="cash_received")return["💵 Cash received","ok"];if(o.pay_status==="free")return["🎁 No charge","info"];if(o.status==="pay_wait")return["⏳ Unpaid","mute"];return["⏳ Unpaid","mute"]}
 function actions(o){const a=[],f=o.has_files;
