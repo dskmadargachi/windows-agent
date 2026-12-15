@@ -31,9 +31,9 @@ echo.
 set VF=
 if exist version_info.txt set VF=--version-file version_info.txt
 echo [3/4] Building WindowsAgent.exe  ^(Windows Agent v2.10^) ...
-%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent %VF% --collect-all webview --collect-all pystray --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
-if not exist dist\WindowsAgent.exe ( echo. & echo  Build failed - send a photo of this window. & pause & exit /b 1 )
-copy /y dist\WindowsAgent.exe WindowsAgent.exe >nul
+%PY% -m PyInstaller --noconfirm --clean --onedir --windowed --name WindowsAgent %VF% --collect-all webview --collect-all pystray --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
+if not exist dist\WindowsAgent\WindowsAgent.exe ( echo. & echo  Build failed - send a photo of this window. & pause & exit /b 1 )
+xcopy /e /i /y dist\WindowsAgent\* . >nul
 if exist RajeshPrintAgent.exe del /q RajeshPrintAgent.exe
 echo.
 echo [4/4] Turning on "start with Windows"...

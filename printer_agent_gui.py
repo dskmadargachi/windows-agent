@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.22"
+APP_VERSION = "2.23"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -3247,7 +3247,41 @@ class Api:
                     with open(os.path.join(dest, base), "wb") as f:
                         f.write(zf.read(n))
                     applied.append(base)
+            # onedir layout: WindowsAgent.exe + _internal/ (no temp extraction, no DLL error)
+            internal = [n for n in names if "/_internal/" in ("/"+n) or n.startswith("_internal/")]
             exe = find("WindowsAgent.exe")
+            if exe and internal:
+                if not any(n.endswith("_internal/python312.dll") or n.endswith("_internal\\python312.dll") for n in names):
+                    raise RuntimeError("update incomplete (python312.dll missing) - download again")
+                prefix = exe[: -len("WindowsAgent.exe")]
+                stage = os.path.join(dest, "_update_new")
+                import shutil as _sh2
+                _sh2.rmtree(stage, ignore_errors=True); os.makedirs(stage)
+                for n in names:
+                    if n.startswith(prefix) and not n.endswith("/"):
+                        rel = n[len(prefix):]
+                        if rel.startswith("config") or rel.startswith(".wa-session") or rel.startswith("node_modules"):
+                            continue
+                        out = os.path.join(stage, rel); os.makedirs(os.path.dirname(out), exist_ok=True)
+                        with open(out, "wb") as f: f.write(zf.read(n))
+                if not os.path.exists(os.path.join(stage, "_internal", "python312.dll")):
+                    raise RuntimeError("update incomplete (python312.dll missing) - download again")
+                bat = os.path.join(dest, "apply-update.bat")
+                with open(bat, "w", encoding="utf-8") as f:
+                    f.write("@echo off\r\n"
+                            "timeout /t 2 /nobreak >nul\r\n"
+                            ":wait\r\n"
+                            "tasklist /fi \"imagename eq WindowsAgent.exe\" | find /i \"WindowsAgent.exe\" >nul && (timeout /t 2 /nobreak >nul & goto wait)\r\n"
+                            "if exist WindowsAgent.exe copy /y WindowsAgent.exe WindowsAgent.old.exe >nul\r\n"
+                            "if exist _internal (rmdir /s /q _internal_old 2>nul & move _internal _internal_old >nul)\r\n"
+                            "move /y _update_new\\WindowsAgent.exe WindowsAgent.exe >nul\r\n"
+                            "move _update_new\\_internal _internal >nul\r\n"
+                            "if not exist _internal\\python312.dll (copy /y WindowsAgent.old.exe WindowsAgent.exe >nul & if exist _internal_old move _internal_old _internal >nul)\r\n"
+                            "rmdir /s /q _update_new 2>nul\r\n"
+                            "start \"\" WindowsAgent.exe\r\n"
+                            "del \"%~f0\"\r\n")
+                applied.append("WindowsAgent.exe + _internal (staged)")
+                exe = None
             if exe:
                 data = zf.read(exe)
                 info = zf.getinfo(exe)
