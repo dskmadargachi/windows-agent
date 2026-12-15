@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.27"
+APP_VERSION = "2.28"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -113,7 +113,7 @@ def download(cfg, file_id, dest):
     req = urllib.request.Request(cfg["site"].rstrip("/") + f"/api/agent/file/{file_id}",
                                  headers={"x-agent-key": cfg["key"], "user-agent": "WindowsAgent/" + APP_VERSION})
     with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
-        shutil.copyfileobj(r, f)
+        shutil.copyfileobj(r, f, 262144)          # big buffer: fewer syscalls, faster stream
 
 
 # ------------------------------------------------------------------ printers (live status)
@@ -380,10 +380,19 @@ def make_thumb(path, name):
     raw = make_thumb_bytes(path, name)
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode() if raw else ""
 
-def render_viewer_page(path, name, page=0):
-    """Native in-app viewer (v2.27): render one PDF page / image to a JPEG data
-    URI at reading size. Returns (data_uri, page_count, page_index) or raises
-    ValueError with an owner-readable message. No external app is opened."""
+_VIEWER_PAGE_CACHE, _VIEWER_PAGE_LOCK = {}, threading.Lock()   # v2.28 rendered-page cache
+
+def render_viewer_page(path, name, page=0, width=1500):
+    """Native in-app viewer: render one PDF page / image to a JPEG data URI.
+    width=800 is the instant first paint, 1500 the sharp follow-up (v2.28).
+    Rendered pages are cached in memory so back/forward is instant.
+    Returns (data_uri, page_count, page_index) or raises ValueError."""
+    try: stamp = (os.path.getsize(path), int(os.path.getmtime(path)))
+    except Exception: stamp = (0, 0)
+    ckey = (path, stamp, int(page or 0), int(width))
+    with _VIEWER_PAGE_LOCK:
+        hit = _VIEWER_PAGE_CACHE.get(ckey)
+    if hit: return hit
     x = ext(name) or ext(path)
     if x == "pdf":
         import fitz                                   # PyMuPDF, bundled in the EXE
@@ -393,13 +402,13 @@ def render_viewer_page(path, name, page=0):
             if not len(doc): raise ValueError("This PDF has no pages.")
             i = max(0, min(int(page or 0), len(doc) - 1))
             pg = doc[i]
-            zoom = max(0.5, min(3.0, 1500.0 / max(1.0, pg.rect.width)))
-            pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-            raw = pix.tobytes("jpg", jpg_quality=82)
-            return "data:image/jpeg;base64," + base64.b64encode(raw).decode(), len(doc), i
+            zoom = max(0.3, min(3.0, float(width) / max(1.0, pg.rect.width)))
+            pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            raw = pix.tobytes("jpg", jpg_quality=72 if width <= 900 else 82)
+            out = ("data:image/jpeg;base64," + base64.b64encode(raw).decode(), len(doc), i)
         finally:
             doc.close()
-    if x in IMG or x in ("bmp", "tif", "tiff", "gif"):
+    elif x in IMG or x in ("bmp", "tif", "tiff", "gif"):
         from PIL import Image, ImageOps
         import io
         im0 = Image.open(path)
@@ -407,10 +416,15 @@ def render_viewer_page(path, name, page=0):
         i = max(0, min(int(page or 0), frames - 1))
         if frames > 1: im0.seek(i)
         im = ImageOps.exif_transpose(im0).convert("RGB")
-        im.thumbnail((1700, 1700))
-        buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
-        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i
-    raise ValueError("Preview is available for PDF and image files only.")
+        im.thumbnail((int(width), int(width * 1.6)))
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=74 if width <= 900 else 85)
+        out = ("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i)
+    else:
+        raise ValueError("Preview is available for PDF and image files only.")
+    with _VIEWER_PAGE_LOCK:
+        if len(_VIEWER_PAGE_CACHE) > 48: _VIEWER_PAGE_CACHE.clear()
+        _VIEWER_PAGE_CACHE[ckey] = out
+    return out
 
 def _thumb_key(identity):
     return hashlib.sha1(str(identity).encode()).hexdigest()[:24]
@@ -2891,19 +2905,36 @@ class Api:
             out.append("")
             if busy or time.time() < retry_at: continue
             with _THUMB_LOCK: _THUMB_BUSY.add(key)
-            def fetch(key=key, f=f, name=name, local=local):
+            def fetch(key=key, f=f, name=name, local=local, oid=o["id"], fi=i):
                 raw = None; tmp = ""
                 try:
                     if local:
                         raw = make_thumb_bytes(local, name or local)
+                        threading.Thread(target=lambda: render_viewer_page(local, name or local, 0, 800),
+                                         daemon=True).start()          # warm viewer first page
                     elif f.get("id"):
-                        tmp = tempfile.mkdtemp(prefix="thumb_")
-                        dest = os.path.join(tmp, "f"); download(self._cfg, f["id"], dest)
-                        raw = make_thumb_bytes(dest, name)
+                        # v2.28: the queue already downloads the file for its thumbnail —
+                        # keep that copy in the viewer cache (10 min, then deleted) and
+                        # pre-render page 1, so Preview opens instantly, no re-download.
+                        cache = getattr(self, "_viewer_cache", None)
+                        if cache is None: cache = self._viewer_cache = {}
+                        hit = cache.get((str(oid), fi))
+                        if hit and os.path.exists(hit[0]):
+                            raw = make_thumb_bytes(hit[0], name)
+                        else:
+                            tmp = tempfile.mkdtemp(prefix="viewer_")
+                            safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name) or "file"
+                            dest = os.path.join(tmp, safe); download(self._cfg, f["id"], dest)
+                            cache[(str(oid), fi)] = (dest, tmp)
+                            tm = threading.Timer(600, self._viewer_evict, args=((str(oid), fi),))
+                            tm.daemon = True; tm.start(); tmp = ""     # owned by viewer cache now
+                            raw = make_thumb_bytes(dest, name)
+                            threading.Thread(target=lambda: render_viewer_page(dest, name, 0, 800),
+                                             daemon=True).start()
                 except Exception:
                     raw = None
                 finally:
-                    if tmp: shutil.rmtree(tmp, ignore_errors=True)   # preview copy never lingers
+                    if tmp: shutil.rmtree(tmp, ignore_errors=True)   # failed copy never lingers
                 with _THUMB_LOCK:
                     _THUMB_BUSY.discard(key)
                     if raw:
@@ -3547,33 +3578,62 @@ class Api:
         hit = cache.get(key)
         if hit and os.path.exists(hit[0]):
             return hit[0], names[i], names, o.get("status", ""), o.get("token", ""), ""
-        tmp = tempfile.mkdtemp(prefix="viewer_")
-        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in names[i]) or "file"
-        dest = os.path.join(tmp, safe)
-        download(self._cfg, files[i]["id"], dest)
-        cache[key] = (dest, tmp)
-        tm = threading.Timer(600, self._viewer_evict, args=(key,)); tm.daemon = True; tm.start()
-        return dest, names[i], names, o.get("status", ""), o.get("token", ""), tmp
+        lock = getattr(self, "_viewer_dl_lock", None)
+        if lock is None: lock = self._viewer_dl_lock = threading.Lock()
+        with lock:                                    # queue prefetch + viewer never download twice
+            hit = cache.get(key)
+            if hit and os.path.exists(hit[0]):
+                return hit[0], names[i], names, o.get("status", ""), o.get("token", ""), ""
+            tmp = tempfile.mkdtemp(prefix="viewer_")
+            safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in names[i]) or "file"
+            dest = os.path.join(tmp, safe)
+            try:
+                download(self._cfg, files[i]["id"], dest)
+            except Exception:
+                shutil.rmtree(tmp, ignore_errors=True); raise
+            cache[key] = (dest, tmp)
+            tm = threading.Timer(600, self._viewer_evict, args=(key,)); tm.daemon = True; tm.start()
+            return dest, names[i], names, o.get("status", ""), o.get("token", ""), tmp
 
     def _viewer_evict(self, key):
         hit = getattr(self, "_viewer_cache", {}).pop(key, None)
         if hit: shutil.rmtree(hit[1], ignore_errors=True)
 
-    def viewer_open(self, oid, p2p=False, file_idx=0, page=0):
+    def viewer_open(self, oid, p2p=False, file_idx=0, page=0, hi=False):
+        # v2.28: first paint is an 800px render (fast), the UI then asks hi=True
+        # for the sharp 1500px version and swaps it in. Next page/file prefetch
+        # runs in the background so navigation feels instant.
         try:
             path, name, names, status, token, _ = self._viewer_resolve(oid, bool(p2p), file_idx)
-            img, pages, i = render_viewer_page(path, name, page)
+            img, pages, i = render_viewer_page(path, name, page, 1500 if hi else 800)
             fi = max(0, min(int(file_idx or 0), len(names) - 1))
+            if not hi:
+                threading.Thread(target=self._viewer_prefetch,
+                                 args=(oid, bool(p2p), fi, i, pages, len(names)), daemon=True).start()
             return {"ok": True, "img": img, "name": name, "pages": pages, "page": i,
-                    "file_idx": fi, "files": names, "status": status, "token": token}
+                    "file_idx": fi, "files": names, "status": status, "token": token, "hi": bool(hi)}
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         except Exception as e:
             return {"ok": False, "error": "Could not preview this file (" + str(e)[:70] + ")"}
 
+    def _viewer_prefetch(self, oid, p2p, fi, page, pages, nfiles):
+        """Warm the cache: sharp current page, next page, next file's first page."""
+        try:
+            path, name, *_ = self._viewer_resolve(oid, p2p, fi)
+            render_viewer_page(path, name, page, 1500)
+            if page + 1 < pages:
+                render_viewer_page(path, name, page + 1, 800)
+                render_viewer_page(path, name, page + 1, 1500)
+            if fi + 1 < nfiles:
+                p2, n2, *_ = self._viewer_resolve(oid, p2p, fi + 1)
+                render_viewer_page(p2, n2, 0, 800)
+        except Exception:
+            pass
+
     def viewer_close(self, oid):
-        for key in [k for k in getattr(self, "_viewer_cache", {}) if k[0] == str(oid)]:
-            self._viewer_evict(key)
+        # v2.28: keep the cached copy for its 10-minute life so reopening the
+        # same order is instant; the timer still deletes it (privacy).
         return {"ok": True}
 
     def p2p_preview(self, oid):
@@ -4414,18 +4474,31 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .toolconfirm{margin-top:14px;padding:15px;border:1px solid var(--orange);border-radius:14px;background:var(--orange-soft);font-size:13.5px;line-height:1.55;color:var(--ink2)}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* native viewer (v2.27) */
-#viewerOv{padding:18px;z-index:75}
-.viewer{width:min(1060px,100%);height:min(92vh,100%);display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow-lg);overflow:hidden}
-.vw-bar{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.vw-title{flex:1;min-width:140px;font-weight:850;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.vw-title small{display:block;font-weight:650;color:var(--mute);font-size:12px}
-.vw-btn{border:1px solid var(--line);background:var(--card2);border-radius:10px;min-width:38px;height:38px;padding:0 10px;font-weight:800;font-size:14px;cursor:pointer;color:var(--ink)}
-.vw-btn:disabled{opacity:.4;cursor:default}
-.vw-btn.pri{background:var(--orange);border-color:var(--orange);color:#fff}
-.vw-stage{flex:1;overflow:auto;background:#3a352e;display:grid;place-items:center;padding:18px}
-.vw-stage img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 10px 34px rgba(0,0,0,.45);transition:transform .15s}
-.vw-msg{color:#F7F2EA;font-weight:700;font-size:15px;text-align:center}
+/* native viewer (v2.28 premium) */
+#viewerOv{padding:16px;z-index:75;background:rgba(24,18,12,.72);backdrop-filter:blur(6px)}
+.viewer{width:min(1120px,100%);height:min(94vh,100%);display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:0 30px 80px rgba(0,0,0,.5);overflow:hidden;animation:up .3s cubic-bezier(.16,1,.3,1)}
+.vw-bar{display:flex;align-items:center;gap:10px;padding:12px 16px;background:linear-gradient(180deg,var(--card),var(--card2));border-bottom:1px solid var(--line);flex-wrap:wrap}
+.vw-ico{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:13px;background:var(--orange-soft);color:var(--orange-d);font-size:20px}
+.vw-title{flex:1;min-width:150px}
+.vw-title b{display:block;font-weight:850;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.vw-chips{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+.vw-chip{font-size:11px;font-weight:850;letter-spacing:.02em;padding:3px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
+.vw-chip.tok{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.vw-chip.st{background:var(--amber-soft);color:var(--amber);border-color:transparent}
+.vw-chip.st.ok{background:var(--green-soft);color:var(--green)}
+.vw-group{display:flex;align-items:center;gap:4px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:4px}
+.vw-btn{border:0;background:transparent;border-radius:999px;min-width:36px;height:36px;padding:0 11px;font-weight:800;font-size:14px;cursor:pointer;color:var(--ink);transition:background .15s}
+.vw-btn:hover:not(:disabled){background:var(--orange-soft)}
+.vw-btn:disabled{opacity:.35;cursor:default}
+.vw-btn.pri{background:var(--orange);color:#fff;padding:0 20px;height:44px;border-radius:999px;box-shadow:0 6px 18px rgba(234,88,12,.35)}
+.vw-btn.pri:hover:not(:disabled){background:var(--orange-d)}
+.vw-btn.x{border:1px solid var(--line);background:var(--card2)}
+.vw-page{font-weight:850;min-width:58px;text-align:center;font-size:13.5px;color:var(--ink2)}
+.vw-stage{flex:1;overflow:auto;background:radial-gradient(900px 600px at 50% 0%,#4a4034,#2b251d 70%);display:grid;place-items:center;padding:22px;position:relative}
+.vw-stage img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:6px;box-shadow:0 18px 50px rgba(0,0,0,.55);transition:transform .15s,opacity .2s;animation:up .25s ease}
+.vw-msg{color:#F7F2EA;font-weight:700;font-size:15px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:14px}
+.vw-spin{width:42px;height:42px;border-radius:50%;border:4px solid rgba(247,242,234,.25);border-top-color:var(--orange);animation:spin .8s linear infinite}
+.vw-hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(24,18,12,.75);color:#F7F2EA;font-size:11.5px;font-weight:700;padding:6px 14px;border-radius:999px;white-space:nowrap;pointer-events:none}
 .toast{
   position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:80;
   background:var(--ink);color:var(--bg);font-weight:700;font-size:14px;
@@ -4733,14 +4806,14 @@ html.paused .fade,html.paused .pulse{animation:none}
   <div class="row" style="justify-content:space-between;margin-top:14px"><button class="btn" id="updGithub" style="border:0;background:none;color:var(--orange-d);font-weight:800">Open GitHub</button><span class="row"><button class="btn" id="updLater">Later</button><button class="btn pri" id="updGo">Download &amp; Install</button></span></div>
 </div></div>
 <div class="ov hidden" id="viewerOv"><div class="viewer">
-  <div class="vw-bar"><div class="vw-title"><span id="vwName">Preview</span><small id="vwSub"></small></div>
-  <button class="vw-btn" id="vwFilePrev" title="Previous file">‹ File</button><button class="vw-btn" id="vwFileNext" title="Next file">File ›</button>
-  <button class="vw-btn" id="vwPrev" title="Previous page">‹</button><span id="vwPage" style="font-weight:800;min-width:64px;text-align:center">–</span><button class="vw-btn" id="vwNext" title="Next page">›</button>
-  <button class="vw-btn" id="vwZoomOut" title="Zoom out">−</button><button class="vw-btn" id="vwFit" title="Fit">Fit</button><button class="vw-btn" id="vwZoomIn" title="Zoom in">+</button>
-  <button class="vw-btn" id="vwRotate" title="Rotate">⟳</button>
+  <div class="vw-bar"><div class="vw-ico">👁️</div>
+  <div class="vw-title"><b id="vwName">Preview</b><div class="vw-chips" id="vwChips"></div></div>
+  <div class="vw-group"><button class="vw-btn" id="vwFilePrev" title="Previous file">‹ File</button><button class="vw-btn" id="vwFileNext" title="Next file">File ›</button></div>
+  <div class="vw-group"><button class="vw-btn" id="vwPrev" title="Previous page">‹</button><span class="vw-page" id="vwPage">–</span><button class="vw-btn" id="vwNext" title="Next page">›</button></div>
+  <div class="vw-group"><button class="vw-btn" id="vwZoomOut" title="Zoom out">−</button><button class="vw-btn" id="vwFit" title="Fit">Fit</button><button class="vw-btn" id="vwZoomIn" title="Zoom in">+</button><button class="vw-btn" id="vwRotate" title="Rotate">⟳</button></div>
   <button class="vw-btn pri" id="vwPrint">🖨 Print</button>
-  <button class="vw-btn" id="vwClose" title="Close">✕</button></div>
-  <div class="vw-stage" id="vwStage"><div class="vw-msg" id="vwMsg">Loading…</div><img id="vwImg" class="hidden" alt=""></div>
+  <button class="vw-btn x" id="vwClose" title="Close">✕</button></div>
+  <div class="vw-stage" id="vwStage"><div class="vw-msg" id="vwMsg"><div class="vw-spin"></div><span>Loading…</span></div><img id="vwImg" class="hidden" alt=""><div class="vw-hint">← → page &nbsp;·&nbsp; + − zoom &nbsp;·&nbsp; Esc close</div></div>
 </div></div>
 <div class="toast hidden" id="toast"></div>
 <div id="alerts"></div>
@@ -4885,9 +4958,13 @@ $("ncUpload").onclick=async()=>{
 /* ---------- native viewer (v2.27): in-app image/PDF preview, no external app ---------- */
 let VW=null;
 function vwTransform(){const im=$("vwImg");if(!VW)return;im.style.transform=`rotate(${VW.rot}deg) scale(${VW.zoom})`}
+const VW_STAT={cash_wait:"💵 Cash pending",pay_wait:"⏳ Waiting UPI",pay_choose:"Choosing payment",wa_wait:"Choosing B&W / Color",pp_preview:"🪪 Waiting confirm",pending:"Waiting approval",approved:"Printing…",printing:"Printing…",printed:"✅ Printed",error:"⚠ Failed",rejected:"Cancelled"};
 function vwShow(r){VW.page=r.page;VW.pages=r.pages;VW.file_idx=r.file_idx;VW.files=r.files;VW.status=r.status;
-  $("vwName").textContent=(r.token?"#"+r.token+" · ":"")+r.name;
-  $("vwSub").textContent=(r.files.length>1?("File "+(r.file_idx+1)+" of "+r.files.length+" · "):"")+(r.pages>1?r.pages+" pages":"");
+  $("vwName").textContent=r.name;
+  $("vwChips").innerHTML=(r.token?`<span class="vw-chip tok">#${esc(r.token)}</span>`:"")
+    +(VW_STAT[r.status]?`<span class="vw-chip st${r.status==="printed"?" ok":""}">${VW_STAT[r.status]}</span>`:"")
+    +(r.files.length>1?`<span class="vw-chip">File ${r.file_idx+1} of ${r.files.length}</span>`:"")
+    +(r.pages>1?`<span class="vw-chip">${r.pages} pages</span>`:"");
   $("vwPage").textContent=(r.page+1)+" / "+r.pages;
   $("vwPrev").disabled=r.page<=0;$("vwNext").disabled=r.page>=r.pages-1;
   $("vwFilePrev").disabled=r.file_idx<=0;$("vwFileNext").disabled=r.file_idx>=r.files.length-1;
@@ -4895,11 +4972,22 @@ function vwShow(r){VW.page=r.page;VW.pages=r.pages;VW.file_idx=r.file_idx;VW.fil
   VW.printAct=act||"";$("vwPrint").disabled=!act;
   $("vwPrint").textContent=r.status==="printed"?"🔄 Reprint":r.status==="cash_wait"?"💵 Cash Received — Print":"🖨 Print";
   const im=$("vwImg");im.src=r.img;im.classList.remove("hidden");$("vwMsg").classList.add("hidden");vwTransform()}
-async function vwLoad(file_idx,page){if(!VW)return;$("vwMsg").textContent="Loading…";$("vwMsg").classList.remove("hidden");
-  const r=await A().viewer_open(VW.id,VW.p2p,file_idx,page).catch(e=>({ok:false,error:String(e&&e.message||e)}));
-  if(r&&r.ok)vwShow(r);else{$("vwImg").classList.add("hidden");$("vwMsg").textContent="⚠ "+((r&&r.error)||"Could not preview this file")}}
-function openViewer(id,p2p){VW={id,p2p:!!p2p,page:0,pages:1,file_idx:0,files:[],zoom:1,rot:0,status:"",printAct:""};
-  $("viewerOv").classList.remove("hidden");$("vwImg").classList.add("hidden");vwLoad(0,0)}
+async function vwLoad(file_idx,page){if(!VW)return;const key=file_idx+":"+page;
+  const hit=VW.cache[key];
+  if(hit){vwShow(hit);return}                                   // instant back/forward
+  if($("vwImg").classList.contains("hidden")){$("vwMsg").innerHTML='<div class="vw-spin"></div><span>Loading…</span>';$("vwMsg").classList.remove("hidden")}
+  const r=await A().viewer_open(VW.id,VW.p2p,file_idx,page,false).catch(e=>({ok:false,error:String(e&&e.message||e)}));
+  if(!VW)return;
+  if(r&&r.ok){VW.cache[key]=r;if(VW.file_idx===file_idx||page===0)vwShow(r);
+    /* sharpen in background, swap only if still on this page */
+    A().viewer_open(VW.id,VW.p2p,file_idx,r.page,true).then(h=>{if(h&&h.ok){VW.cache[key]=h;
+      if(VW&&VW.file_idx===file_idx&&VW.page===r.page)$("vwImg").src=h.img}}).catch(()=>{});
+    /* prefetch next page into JS cache */
+    if(r.page+1<r.pages&&!VW.cache[file_idx+":"+(r.page+1)])
+      A().viewer_open(VW.id,VW.p2p,file_idx,r.page+1,true).then(h=>{if(h&&h.ok&&VW)VW.cache[file_idx+":"+(r.page+1)]=h}).catch(()=>{});
+  }else{$("vwImg").classList.add("hidden");$("vwMsg").innerHTML="⚠ "+esc((r&&r.error)||"Could not preview this file");$("vwMsg").classList.remove("hidden")}}
+function openViewer(id,p2p){VW={id,p2p:!!p2p,page:0,pages:1,file_idx:0,files:[],zoom:1,rot:0,status:"",printAct:"",cache:{}};
+  $("viewerOv").classList.remove("hidden");$("vwImg").classList.add("hidden");$("vwChips").innerHTML="";vwLoad(0,0)}
 function closeViewer(){if(VW&&A())A().viewer_close(VW.id).catch(()=>{});VW=null;$("viewerOv").classList.add("hidden");$("vwImg").src=""}
 $("vwClose").onclick=closeViewer;
 $("viewerOv").addEventListener("click",e=>{if(e.target.id==="viewerOv")closeViewer()});
