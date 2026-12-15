@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.18"
+APP_VERSION = "2.19"
 APP_USER_MODEL_ID = "therajesh.shop.agent"
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -5039,7 +5039,7 @@ class Tray:
     `h` is a dict of callables supplied by run_webview_gui: open, quit, agent_online, wa_connected, auto_get/auto_set, mode_get/mode_set,
     sound_get/sound_set, restart_wa, open_web, startup_get/startup_set."""
     def __init__(self, h):
-        self.ok = False; self.icon = None; self.error = ""
+        self.ok = False; self.icon = None; self.error = ""; self._ready = threading.Event(); self._stopped = False
         self._log = h.get("log") or (lambda m: None)
         try:
             if IS_WIN:
@@ -5090,24 +5090,64 @@ class Tray:
             M("Start with Windows (Auto-Startup)", bg(lambda: h["startup_set"](not h["startup_get"]())), checked=lambda item: bool(h["startup_get"]())),
             SEP,
             M("Quit Agent Completely", lambda icon, item: h["quit"]()))
-        self.icon = pystray.Icon("Windows Agent", img, "Windows Agent v" + APP_VERSION, menu)
-        self.ok = True
+        self.icon = pystray.Icon("therajesh-windows-agent", img, "Windows Agent v" + APP_VERSION, menu)
+        # ok stays False until start() confirms the icon is actually visible in the tray
 
     def start(self):
+        """Start the tray icon and WAIT until Windows confirms it is visible.
+        v2.19 fix: previously ok=True was set before the icon existed, so closing
+        the window hid it even when no tray icon ever appeared (owner report)."""
         if not self.icon:
-            return
-        for attempt in (1, 2):                             # one retry: Explorer/tray may not be ready at boot
+            return False
+        for attempt in (1, 2, 3):                          # Explorer/tray may not be ready at boot
             try:
+                self._ready.clear()
                 def _setup(icon):
                     icon.visible = True
+                    self._ready.set()
                 self.icon.run_detached(setup=_setup)
-                self.ok = True; self.error = ""
-                return
+                if self._ready.wait(6) and getattr(self.icon, "visible", False):
+                    self.ok = True; self.error = ""
+                    try: self._log("Tray icon: visible in the notification area")
+                    except Exception: pass
+                    threading.Thread(target=self._watchdog, daemon=True).start()
+                    return True
+                raise RuntimeError("tray icon did not become visible")
             except Exception as e:
                 self.ok = False; self.error = f"Tray icon failed to start: {e}"
                 try: self._log("⚠️ " + self.error)
                 except Exception: pass
+                try: self.icon.stop()
+                except Exception: pass
                 time.sleep(1.5)
+        return False
+
+    def ensure_visible(self):
+        """Re-assert the icon (called on window close). Returns True only if visible."""
+        if not self.icon:
+            return False
+        try:
+            if not getattr(self.icon, "visible", False):
+                self.icon.visible = True
+            self.ok = bool(getattr(self.icon, "visible", False))
+            return self.ok
+        except Exception as e:
+            self.ok = False; self.error = f"Tray icon not visible: {e}"
+            return False
+
+    def _watchdog(self):
+        # Explorer restarts / icon dropped: put it back instead of leaving the owner with no way in
+        while not self._stopped:
+            time.sleep(30)
+            try:
+                if self.icon and not getattr(self.icon, "visible", False):
+                    self.icon.visible = True
+                    self.ok = bool(getattr(self.icon, "visible", False))
+                    if self.ok:
+                        try: self._log("Tray icon: restored after it disappeared")
+                        except Exception: pass
+            except Exception:
+                self.ok = False
 
     def refresh(self):
         try:
@@ -5122,6 +5162,7 @@ class Tray:
             pass
 
     def stop(self):
+        self._stopped = True
         try:
             if self.icon: self.icon.stop()
         except Exception:
@@ -5275,8 +5316,13 @@ def run_webview_gui():
     win[0] = webview.create_window(APP_NAME + " v" + APP_VERSION, html=UI_HTML.replace("%%LOGO_SVG%%", LOGO_SVG).replace("%%APP_VERSION%%", APP_VERSION), js_api=api, width=1320, height=880, min_size=(1000, 660), background_color="#FAFAF8", hidden=background)
 
     def on_closing():                                      # the X button: keep running in the tray instead of quitting
-        if quitting[0] or not tray.ok:
+        if quitting[0]:
             return True
+        if not tray.ensure_visible():                      # no tray icon -> NEVER hide (owner would lose the app); minimize instead
+            try: win[0].minimize()
+            except Exception: pass
+            st.log("⚠️ Tray icon is not visible, so the window was minimized instead of hidden. " + (tray.error or "Check the ^ overflow arrow near the clock."))
+            return False
         hide_window()                                      # only spawns a thread
         if not cfg.get("tray_hint"):
             def hint():                                    # first-time balloon + config write: off the close event
@@ -5295,6 +5341,10 @@ def run_webview_gui():
     try: win[0].events.shown += lambda: threading.Thread(target=apply_window_icon, daemon=True).start()
     except Exception: pass
     tray.start(); st.tray_error = tray.error
+    if background and not tray.ok:                         # boot-hidden but no tray icon: show the window so it is not lost
+        background = False; shown[0] = True
+        try: win[0].show()
+        except Exception: pass
     threading.Thread(target=apply_window_icon, daemon=True).start()          # also covers a window that starts hidden in the tray
     threading.Thread(target=agent.printers_loop, daemon=True).start()
     threading.Thread(target=agent.loop, daemon=True).start()
