@@ -304,9 +304,9 @@ function signerOf(verified) {
 }
 function noteFor(kind, signer) {
   const who = signer ? ` (${signer})` : '';
-  if (kind === 'valid') return `*ডিজিটাল সিগনেচার যাচাই হয়েছে*${who} — Signature valid.\nপ্রিন্টে সিগনেচার ব্যাজসহ আসবে।\n_Digital signature verified. The print will carry the signature badge._`;
-  if (kind === 'invalid') return `*ডিজিটাল সিগনেচার মেলেনি*${who} — Signature Invalid.\nফাইলটি সইয়ের পর বদলানো হয়ে থাকতে পারে। তবু প্রিন্ট করা হবে; অনুগ্রহ করে দোকানে কথা বলে নিন।\n_The signature does not match. The file may have been changed after signing._`;
-  return `*ডিজিটাল সিগনেচার আছে, কিন্তু যাচাই সম্পূর্ণ হয়নি*${who} — Signature Not Verified.\nপ্রিন্টে ব্যাজসহ আসবে।\n_Signed PDF received; the identity could not be fully verified._`;
+  if (kind === 'valid') return `✅ *ডিজিটাল সিগনেচার যাচাই হয়েছে*${who} — Signature valid.\nপ্রিন্টে সিগনেচার ব্যাজসহ আসবে।\n_Digital signature verified. The print will carry the signature badge._`;
+  if (kind === 'invalid') return `⚠️ *ডিজিটাল সিগনেচার মেলেনি*${who} — Signature Invalid.\nফাইলটি সইয়ের পর বদলানো হয়ে থাকতে পারে। তবু প্রিন্ট করা হবে; অনুগ্রহ করে দোকানে কথা বলে নিন।\n_The signature does not match. The file may have been changed after signing._`;
+  return `⚠️ *ডিজিটাল সিগনেচার আছে, কিন্তু যাচাই সম্পূর্ণ হয়নি*${who} — Signature Not Verified.\nপ্রিন্টে ব্যাজসহ আসবে।\n_Signed PDF received; the identity could not be fully verified._`;
 }
 
 module.exports = { looksSigned, isEncrypted, verifySignedPdf, stampBadge, processSignedPdf, badgeKind, overallKind, noteFor, MARKER };
