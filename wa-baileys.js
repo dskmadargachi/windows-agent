@@ -44,7 +44,7 @@ class BaileysClient extends EventEmitter {
     super();
     this.authDir = opt.authDir;
     this.log = opt.log || (() => {});
-    this.sock = null; this.info = null; this._dead = false; this._seen = new Set(); this._starting = null;
+    this.sock = null; this.info = null; this._dead = false; this._seen = new Set(); this._starting = null; this._pendingKeys = new Map(); this._presenceTimer = null;
   }
 
   async initialize() { if (!this._starting) this._starting = this._start().finally(() => { this._starting = null; }); await this._starting; }
@@ -57,7 +57,7 @@ class BaileysClient extends EventEmitter {
     let version; try { version = (await B.fetchLatestBaileysVersion()).version; } catch {}            // needs internet; falls back to the library's built-in version
     const sock = B.make({
       auth: state, ...(version ? { version } : {}), logger: silent, browser: ['RajeshPrintAgent', 'Chrome', '1.0.0'],
-      printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false, generateHighQualityLinkPreview: false,
+      printQRInTerminal: false, markOnlineOnConnect: true, syncFullHistory: false, generateHighQualityLinkPreview: false,
     });
     this.sock = sock;
     sock.ev.on('creds.update', saveCreds);
@@ -68,10 +68,15 @@ class BaileysClient extends EventEmitter {
       if (connection === 'open') {
         const id = (sock.user && sock.user.id) || '';
         this.info = { wid: { user: digitsOf(id) } };
+        this.sendPresenceAvailable();   // v2.22: online presence -> customer gets double tick (delivered)
+        if (this._presenceTimer) clearInterval(this._presenceTimer);
+        this._presenceTimer = setInterval(() => this.sendPresenceAvailable(), 45000);
+        if (this._presenceTimer.unref) this._presenceTimer.unref();
         this.emit('authenticated'); this.emit('ready');
       }
       if (connection === 'close') {
         this.info = null;
+        if (this._presenceTimer) { clearInterval(this._presenceTimer); this._presenceTimer = null; }
         const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
         if (code === B.DisconnectReason.loggedOut) { this._wipeAuth(); this.emit('disconnected', 'LOGOUT'); return; }   // phone removed the device -> a fresh QR next time
         if (code === B.DisconnectReason.restartRequired) { this.initialize().catch((e) => this.emit('disconnected', e.message)); return; }   // normal right after scanning the QR
@@ -83,7 +88,7 @@ class BaileysClient extends EventEmitter {
       for (const m of messages || []) {
         let msg = null;
         try { msg = this._wrap(B, sock, m); } catch (e) { this.log('⚠️  could not read a message: ' + e.message); }
-        if (msg) this.emit('message', msg);
+        if (msg) { this.sendSeen(msg).catch(() => {}); this.emit('message', msg); }   // v2.22: blue tick, async - never delays the reply
       }
     });
   }
@@ -103,7 +108,7 @@ class BaileysClient extends EventEmitter {
     else if (c.documentMessage) { type = 'document'; body = c.documentMessage.caption || ''; media = c.documentMessage; }
     const self = this;
     return {
-      from: fromJid(jid), fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media,
+      from: fromJid(jid), _key: m.key, fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media,
       async getContact() {
         let number = '';
         if (/@s\.whatsapp\.net$/.test(jid)) number = digitsOf(jid);
@@ -119,15 +124,42 @@ class BaileysClient extends EventEmitter {
     };
   }
 
+  // v2.22 ticks: presence available = double tick (delivered); readMessages = blue tick (seen)
+  async sendPresenceAvailable() {
+    try { if (this.sock && this.info && this.sock.sendPresenceUpdate) await this.sock.sendPresenceUpdate('available'); } catch {}
+  }
+  async sendSeen(msgOrChat) {
+    if (!this.sock || !this.sock.readMessages) return;
+    let keys = [];
+    if (msgOrChat && msgOrChat._key) {
+      const k = msgOrChat._key;
+      if (k.fromMe || k.remoteJid === 'status@broadcast') return;
+      keys = [k];
+      const arr = this._pendingKeys.get(k.remoteJid) || [];
+      arr.push(k); if (arr.length > 20) arr.splice(0, arr.length - 20);
+      this._pendingKeys.set(k.remoteJid, arr);
+    } else if (typeof msgOrChat === 'string') {
+      keys = this._pendingKeys.get(toJid(msgOrChat)) || [];
+    }
+    if (!keys.length) return;
+    this.sendPresenceAvailable().catch(() => {});
+    await this.sock.readMessages(keys);
+  }
+
   async sendMessage(chatId, content, opts = {}) {
     if (!this.sock || !this.info) throw new Error('WhatsApp is not connected');
     const jid = toJid(chatId);
     if (content instanceof MessageMedia) {
       const buf = Buffer.from(content.data, 'base64');
-      if (/^image\//.test(content.mimetype)) return this.sock.sendMessage(jid, { image: buf, mimetype: content.mimetype, caption: opts.caption || '' });
-      return this.sock.sendMessage(jid, { document: buf, mimetype: content.mimetype, fileName: content.filename || 'file', caption: opts.caption || '' });
+      const r = /^image\//.test(content.mimetype)
+        ? await this.sock.sendMessage(jid, { image: buf, mimetype: content.mimetype, caption: opts.caption || '' })
+        : await this.sock.sendMessage(jid, { document: buf, mimetype: content.mimetype, fileName: content.filename || 'file', caption: opts.caption || '' });
+      this.sendSeen(chatId).catch(() => {});   // v2.22: blue tick again after reply
+      return r;
     }
-    return this.sock.sendMessage(jid, { text: String(content == null ? '' : content) });
+    const r = await this.sock.sendMessage(jid, { text: String(content == null ? '' : content) });
+    this.sendSeen(chatId).catch(() => {});
+    return r;
   }
 
   async getNumberId(digits) {                                                                       // { _serialized } for a registered number, else null
@@ -151,6 +183,7 @@ class BaileysClient extends EventEmitter {
   async logout() { try { if (this.sock) await this.sock.logout(); } catch {} this._wipeAuth(); }
   async destroy() {
     this._dead = true;
+    if (this._presenceTimer) { clearInterval(this._presenceTimer); this._presenceTimer = null; }
     const s = this.sock; this.sock = null;
     try { if (s && s.ev && s.ev.removeAllListeners) s.ev.removeAllListeners(); } catch {}
     try { if (s) s.end(undefined); } catch {}

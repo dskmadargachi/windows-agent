@@ -485,6 +485,8 @@ async function siteIncoming(meta, parts) {
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
+  // v2.22 ticks: mark seen + presence available right away, async so reply speed is untouched
+  try { if (waClient.sendPresenceAvailable) waClient.sendPresenceAvailable().catch(() => {}); if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
   const isMedia = msg.hasMedia && ['image', 'document'].includes(msg.type);
   if (!isMedia && msg.type !== 'chat') return;
   // v2.8 speed: ack + download start immediately, in parallel with contact/phone lookup
@@ -551,6 +553,7 @@ async function onMessage(msg) {
     if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
     await sendReply(msg.from, t); await sleep(150);
   }
+  try { if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}   // v2.22: seen again after reply
 }
 
 // ================================================================ Telegram: customers (same website flow as WhatsApp) + the owner (alerts / commands)
