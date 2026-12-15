@@ -38,7 +38,7 @@ const CFG = {
   soffice: (E.SOFFICE_PATH || '').trim(),
   chrome: (E.CHROME_PATH || '').trim(),
   geminiKey: (E.GEMINI_API_KEY || '').trim(),   // v2.25 optional AI help; empty = old behaviour
-  geminiModel: (E.GEMINI_MODEL || 'gemini-flash-latest').trim(),
+  geminiModel: (E.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),   // free tier Dec 2026: Flash-Lite ~500/day vs Flash ~20/day
 };
 // Uses the Chrome or Edge already installed on the PC (no separate browser download needed)
 function findBrowser() {           // CHROME_PATH first; when it is empty/wrong: auto-detect chrome.exe / msedge.exe
@@ -519,7 +519,7 @@ async function geminiOnce(model, text) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: GEMINI_SHOP }] },
       contents: [{ role: 'user', parts: [{ text: String(text).slice(0, 500) }] }],
-      generationConfig: { temperature: 0.3, maxOutputTokens: 400 },
+      generationConfig: { maxOutputTokens: 400 },   // 3.5+ ignores sampling params
     }),
     signal: AbortSignal.timeout(20000),
   });
@@ -539,7 +539,7 @@ async function aiHelp(chatKey, text) {
   if (hits.length >= 10) return '🙏 *একটু অপেক্ষা করুন।*\nঅনেক প্রশ্ন এসেছে — দোকানের মালিক শীঘ্রই নিজে উত্তর দেবেন। জরুরি হলে দোকানে আসুন (সকাল ৭:৩০–রাত ৮টা)।\n_Please wait, the owner will reply soon._';
   hits.push(now); aiHits.set(chatKey, hits);
   // 503/429 on one model is common on the free tier: walk fallback models with backoff
-  const models = [...new Set([CFG.geminiModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'].filter(Boolean))];
+  const models = [...new Set(['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', CFG.geminiModel].filter(Boolean))];   // Lite primary (500/day free), Flash fallback
   let lastErr = null;
   for (let i = 0; i < models.length; i++) {
     try {
