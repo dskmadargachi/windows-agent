@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.32  -  rajeshshop.in
+Windows Agent (GUI) v2.33  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.32"
+APP_VERSION = "2.33"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -3248,14 +3248,70 @@ class Api:
             try:
                 folder = os.path.join(CONFIG_DIR, "update"); os.makedirs(folder, exist_ok=True)
                 dest = os.path.join(folder, "WindowsAgent.zip")
-                req = urllib.request.Request(url, headers={"user-agent": "WindowsAgent/" + APP_VERSION})
-                with urllib.request.urlopen(req, timeout=60) as r, open(dest + ".part", "wb") as f:
-                    total = int(r.headers.get("Content-Length") or 0); done = 0
-                    while True:
-                        chunk = r.read(262144)
-                        if not chunk: break
-                        f.write(chunk); done += len(chunk)
-                        if total: self._upd["progress"] = min(99, round(done * 100 / total))
+                # v2.33 fast download: GitHub's release CDN often throttles a single
+                # connection well below the shop's line speed, so fetch 4 ranges in
+                # parallel (1 MB chunks). Any range failure falls back to the old
+                # single-stream download. Size + zip CRC checks below stay as before.
+                started = time.time(); done_box = [0]; total_box = [0]; last_ui = [0.0]
+                def tick(n):
+                    done_box[0] += n
+                    now = time.time()
+                    if now - last_ui[0] < 0.5: return
+                    last_ui[0] = now
+                    total = total_box[0]
+                    if total: self._upd["progress"] = min(99, round(done_box[0] * 100 / total))
+                    mbps = done_box[0] * 8 / max(0.1, now - started) / 1e6
+                    self._upd["msg"] = ("Downloading update v" + latest + "… "
+                                        + str(round(done_box[0] / 1048576, 1)) + " MB, "
+                                        + str(round(mbps, 1)) + " Mbps")
+                def fetch_range(start, end, fh, lock):
+                    req = urllib.request.Request(url, headers={
+                        "user-agent": "WindowsAgent/" + APP_VERSION,
+                        "Range": "bytes=%d-%d" % (start, end)})
+                    got = 0
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        if getattr(r, "status", 200) != 206: raise RuntimeError("range not supported")
+                        pos = start
+                        while True:
+                            chunk = r.read(1048576)
+                            if not chunk: break
+                            with lock:
+                                fh.seek(pos); fh.write(chunk)
+                            pos += len(chunk); got += len(chunk); tick(len(chunk))
+                    if got != end - start + 1: raise RuntimeError("range incomplete")
+                total = 0
+                try:
+                    probe = urllib.request.Request(url, headers={
+                        "user-agent": "WindowsAgent/" + APP_VERSION, "Range": "bytes=0-0"})
+                    with urllib.request.urlopen(probe, timeout=30) as r:
+                        cr = r.headers.get("Content-Range") or ""
+                        if getattr(r, "status", 200) == 206 and "/" in cr:
+                            total = int(cr.rsplit("/", 1)[1])
+                        r.read()
+                except Exception:
+                    total = 0
+                done = 0
+                if total > 8 * 1048576:
+                    total_box[0] = total
+                    seg = (total + 3) // 4; lock = threading.Lock(); errors = []
+                    with open(dest + ".part", "wb") as f:
+                        f.truncate(total)
+                        def run(i):
+                            try: fetch_range(i * seg, min(total, (i + 1) * seg) - 1, f, lock)
+                            except Exception as e: errors.append(e)
+                        threads = [threading.Thread(target=run, args=(i,), daemon=True) for i in range(4)]
+                        for t in threads: t.start()
+                        for t in threads: t.join()
+                    if errors: raise RuntimeError(str(errors[0]))
+                    done = done_box[0]
+                else:
+                    req = urllib.request.Request(url, headers={"user-agent": "WindowsAgent/" + APP_VERSION})
+                    with urllib.request.urlopen(req, timeout=60) as r, open(dest + ".part", "wb") as f:
+                        total = int(r.headers.get("Content-Length") or 0); total_box[0] = total
+                        while True:
+                            chunk = r.read(1048576)
+                            if not chunk: break
+                            f.write(chunk); done += len(chunk); tick(len(chunk))
                 if total and done != total: raise RuntimeError("download incomplete (" + str(done) + "/" + str(total) + " bytes)")
                 os.replace(dest + ".part", dest)
                 self._upd["progress"] = 100
