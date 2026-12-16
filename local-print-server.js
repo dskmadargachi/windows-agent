@@ -290,9 +290,21 @@ async function postStatus(state, qr) {
   if (qr) { try { qrImg = await require('qrcode').toDataURL(qr, { margin: 1, width: 300 }); } catch {} }
   emit({ state, qr: qr || '', qrImg, number: waNumber });
   const send = async () => {
-    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default' }, timeout: 10000 });
+    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default', agent: 'windows', bot_on: true }, timeout: 10000 });
     if (!r.ok) throw new Error('website HTTP ' + r.status);
     await handleRestartCommand(await r.json().catch(() => null));
+    // v2.30 auto-coordination: tell the website the PC bot is on, so the Android
+    // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
+    // old website without agent/presence (404) must not break the heartbeat.
+    try {
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.30' }, timeout: 10000 });
+      if (pr.ok) {
+        const p = await pr.json().catch(() => null);
+        const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
+        if (phoneBotOn && !postStatus._phoneBotOn) log('📱 Phone (Android) bot is also ON - it will auto-standby while this PC bot runs');
+        postStatus._phoneBotOn = phoneBotOn;
+      }
+    } catch {}
   };
   try { await send(); }
   catch (e) {
@@ -393,17 +405,19 @@ setInterval(() => { const t = Date.now(); for (const [k, v] of lockPending) if (
 function pwHint(name, buf) {
   let raw = '';
   try { raw = buf ? buf.toString('latin1') : ''; } catch {}
-  const hay = (String(name || '') + ' ' + raw).toLowerCase().replace(/[_-]+/g, ' ');
+  const fname = String(name || '').toLowerCase().replace(/[_-]+/g, ' ');
+  const hay = fname + ' ' + raw.toLowerCase();
   const has = (...ks) => ks.some((k) => hay.includes(k));
+  const hasWord = (...ks) => ks.some((k) => new RegExp('\\b' + k + '\\b').test(fname)); // short keys: filename only, encrypted binary contains them by chance
   if (has('aadhaar', 'aadhar', 'uidai', 'unique identification authority'))
     return 'e-Aadhaar হলে পাসওয়ার্ড: নামের প্রথম ৪ অক্ষর CAPITAL + জন্মের বছর, যেমন SURE1990।\n_e-Aadhaar: first 4 letters of name in CAPITALS + birth year, e.g. SURE1990._\n';
   if (has('e pan', 'epan', 'pan card', 'permanent account number', 'income tax department', 'protean', 'nsdl', 'utiitsl'))
     return 'e-PAN হলে পাসওয়ার্ড: জন্মতারিখ DDMMYYYY, যেমন 15031990।\n_e-PAN: date of birth DDMMYYYY, e.g. 15031990._\n';
-  if (has('itr', 'annual information statement', 'taxpayer information summary', 'intimation'))
+  if (hasWord('itr', 'ais') || has('annual information statement', 'taxpayer information summary', 'income tax return'))
     return 'ITR/AIS হলে সাধারণত: ছোট হাতের PAN + জন্মতারিখ DDMMYYYY, যেমন abcde1234f15081990।\n_ITR/AIS usually: PAN in small letters + date of birth DDMMYYYY._\n';
   if (has('bank statement', 'e statement', 'account statement', 'credit card statement', 'hdfc', 'icici', 'axis bank', 'state bank', 'punjab national'))
     return 'ব্যাংক স্টেটমেন্টের পাসওয়ার্ড ব্যাংক অনুযায়ী আলাদা — যে email-এ ফাইল এসেছে সেটা দেখুন (Customer ID / অ্যাকাউন্ট নম্বর / নামের ৪ অক্ষর + DDMM)।\n_Bank statements vary by bank — check the email that sent it._\n';
-  if (has('ration', 'birth certificate', 'death certificate', 'janma', 'caste certificate', 'income certificate', 'domicile', 'banglarbhumi', 'khatian', 'marksheet', 'voter', 'epic', 'ayushman', 'abha', 'apaar'))
+  if (hasWord('epic', 'janma') || has('ration', 'birth certificate', 'death certificate', 'caste certificate', 'income certificate', 'domicile', 'banglarbhumi', 'khatian', 'marksheet', 'voter', 'ayushman', 'abha', 'apaar'))
     return 'এই ধরনের সার্টিফিকেটে সাধারণত পাসওয়ার্ড থাকে না — আসল ডাউনলোড করা ফাইলটা পাঠালে ভালো হয়।\n_These certificates normally have no password — the original download works best._\n';
   return 'সাধারণ পাসওয়ার্ড — e-Aadhaar: নামের ৪ অক্ষর CAPITAL + জন্মের বছর (SURE1990); e-PAN: জন্মতারিখ DDMMYYYY (15031990)।\n_Common: e-Aadhaar SURE1990 style; e-PAN date of birth DDMMYYYY._\n';
 }
