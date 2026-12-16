@@ -22,7 +22,7 @@ Install from v2.2: replace local-print-server.js + sig-verify.js +
 printer_agent_gui.py (BUILD_EXE.bat optional). Keep config/session/node_modules.
 From v2.1 or older: also add pdf-verify-core.js + pdf-trust-store.js (v2.2 files).
 
-therajesh.shop - Windows Agent update (v2.2)
+rajeshshop.in - Windows Agent update (v2.2)
 ================================================================
 
 What changed in v2.2
@@ -145,7 +145,7 @@ How to install (1 minute) - folder: therajesh\print-agent
 5. Check: the Scan to Print poster in the left sidebar is
    now dark like the rest of the sidebar, with the QR on a
    small white pad. Scan it once with your phone - it
-   should open therajesh.shop.
+   should open rajeshshop.in.
 6. Then press "Tools / Dependencies" (below Settings) and
    see the list. Everything Required should say
    Installed. If anything says Missing, press its

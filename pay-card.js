@@ -149,7 +149,7 @@ async function renderPayCard(card, log = () => {}) {
   g.textBaseline = 'alphabetic';
   // header: shop badge + name
   drawLogo(g, 34, 26, 64);
-  g.fillStyle = '#111110'; g.font = 'bold 34px ' + FONT; g.textAlign = 'left'; g.fillText(String(card.shop || 'therajesh.shop'), 116, 62);
+  g.fillStyle = '#111110'; g.font = 'bold 34px ' + FONT; g.textAlign = 'left'; g.fillText(String(card.shop || 'rajeshshop.in'), 116, 62);
   g.fillStyle = '#78716C'; g.font = '19px ' + FONT; g.fillText('Digital Seva Kendra · UPI Payment', 116, 94);
   // token (left) and amount (right)
   g.fillStyle = '#64748b'; g.font = '17px ' + FONT; g.textAlign = 'left';

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v1.6  -  therajesh.shop
+Windows Agent (GUI) v2.32  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,10 +12,23 @@ import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.31"
-APP_USER_MODEL_ID = "therajesh.shop.agent"
+APP_VERSION = "2.32"
+APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
+SITE_URL = "https://rajeshshop.in"                     # v2.32: shop domain (was therajesh.shop - same website/worker)
+OLD_SITE_HOSTS = {"therajesh.shop", "www.therajesh.shop"}
+
+def migrate_site(url):
+    """v2.32 domain move: an old saved therajesh.shop base becomes rajeshshop.in automatically.
+    Only the site URL is rewritten - agent key, WhatsApp session and every other setting stay untouched."""
+    u = str(url or "").strip().rstrip("/")
+    if not u:
+        return SITE_URL
+    host = re.sub(r"^https?://", "", u, flags=re.I).split("/")[0].split(":")[0].lower()
+    if host in OLD_SITE_HOSTS:
+        return SITE_URL
+    return u
 
 def parse_version(v):
     """'v2.12' / '2.12.1' -> (2, 10, 1); unparseable -> ()."""
@@ -43,7 +56,7 @@ ROLES = [  # key, title shown in the app — one saved profile per job type, app
     ("a3", "A3"),
 ]
 ROLE_TITLE = dict(ROLES)
-DEFAULTS = {"site": "https://therajesh.shop", "key": "", "auto": True, "poll": 5,
+DEFAULTS = {"site": "https://rajeshshop.in", "key": "", "auto": True, "poll": 5,
             "roles": {"bw": "", "color": "", "photo": "", "passport": "", "id": "", "a3": ""}, "profiles_auto": {}, "startup": True, "startup_init": False, "tray_hint": False, "photo_fit": "contain", "open_counter": False,
             "sound": True, "theme": "light", "wa_auto": True, "paper_bw": "A4", "paper_color": "A4", "paper_passport": "4x6", "paper_id": "A4", "bin_bw": "", "bin_color": "", "bin_passport": "", "bin_id": "", "copies_mode": "loop", "passport_bg": "white", "removebg_key": "",
             "duplex_bw": "single", "duplex_color": "single", "duplex_a3": "single", "duplex_passport": "single", "duplex_id": "single", "p2p_receiver": True,
@@ -88,6 +101,11 @@ def load_cfg():
     except Exception:
         try: os.replace(CONFIG_FILE, CONFIG_FILE + ".corrupt")   # keep the bad file for recovery; never silently overwrite it
         except OSError: pass
+    migrated = migrate_site(cfg.get("site"))   # v2.32: old therajesh.shop base -> rajeshshop.in
+    if migrated != cfg.get("site"):
+        cfg["site"] = migrated
+        try: save_cfg(cfg)          # persist the new domain; keys/session untouched
+        except Exception: pass      # read-only settings file must not stop the agent
     return cfg
 
 
@@ -1748,7 +1766,7 @@ def run_gui():
     ui = UI()
     agent = Agent(cfg, ui)
     root = tk.Tk()
-    root.title(APP_NAME + "  ·  therajesh.shop")
+    root.title(APP_NAME + "  ·  rajeshshop.in")
     try:
         if icon_path(): root.iconbitmap(icon_path())
     except Exception:
@@ -1823,7 +1841,7 @@ def run_gui():
     logo.create_text(31, 31, text="🖨", font=(FONT, 24), fill="#ffffff")
     tt = tk.Frame(hl, bg=CARD); tt.pack(side="left", padx=14)
     lab(tt, "Windows Agent", 22, True, NAVY).pack(anchor="w")
-    lab(tt, "therajesh.shop  ·  Reliable  •  Secure  •  Instant", 9, False, MUTE).pack(anchor="w")
+    lab(tt, "rajeshshop.in  ·  Reliable  •  Secure  •  Instant", 9, False, MUTE).pack(anchor="w")
 
     hr = tk.Frame(head, bg=CARD); hr.pack(side="right", padx=18, pady=14)
     counter_b = tk.Button(hr, text="🖥  Open Counter", font=(FONT, 10, "bold"), bg=BLUE, fg="#ffffff", bd=0, padx=14, pady=8, cursor="hand2",
@@ -1985,7 +2003,7 @@ def run_gui():
     wrap.pack_forget(); foot.pack(fill="x", side="bottom"); wrap.pack(fill="both", expand=True, padx=14, pady=10)   # footer always visible
     lab(foot, "🔒  PRIVACY BY DESIGN", 9, True, GREEN).pack(side="left", padx=(16, 8), pady=6)
     lab(foot, "Files are deleted automatically right after printing", 9, False, MUTE).pack(side="left")
-    lab(foot, "🌐  therajesh.shop   ·   Made with ❤ by Rajesh Das", 9, True, NAVY).pack(side="right", padx=16)
+    lab(foot, "🌐  rajeshshop.in   ·   Made with ❤ by Rajesh Das", 9, True, NAVY).pack(side="right", padx=16)
 
     # =====================================================  SETTINGS DIALOG
     def open_settings(first=False):
@@ -2002,7 +2020,7 @@ def run_gui():
         tk.Checkbutton(d, text="Open the counter window when this agent starts", variable=ocv, font=(FONT, 10), bg=CARD, activebackground=CARD).pack(anchor="w", padx=20, pady=(8, 0))
         tk.Checkbutton(d, text="Start automatically with Windows", variable=stv, font=(FONT, 10), bg=CARD, activebackground=CARD).pack(anchor="w", padx=20, pady=(10, 0))
         def save():
-            cfg["site"], cfg["key"] = sv.get().strip(), kv.get().strip()
+            cfg["site"], cfg["key"] = migrate_site(sv.get()), kv.get().strip()
             cfg["open_counter"] = bool(ocv.get())
             if stv.get() != cfg["startup"]: cfg["startup"] = stv.get(); apply_startup()
             save_cfg(cfg); site_v_l.config(text=cfg["site"].replace("https://", "")); agent.shop = ""; agent.wake.set()
@@ -3965,7 +3983,7 @@ UI_HTML = r'''<!doctype html>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
 /* ============================================================
-   therajesh.shop Windows Agent v1.3 — fresh dashboard design
+   rajeshshop.in Windows Agent v1.3 — fresh dashboard design
    Cream canvas · ink sidebar · one orange accent · flat cards
    ============================================================ */
 :root{
@@ -4530,7 +4548,7 @@ html.paused .fade,html.paused .pulse{animation:none}
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
-  <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>therajesh.shop</b></small></div></div>
+  <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>rajeshshop.in</b></small></div></div>
   <div class="navlabel">Menu</div>
   <nav class="tabs">
     <button class="tab on" data-t="queue"><svg class="vi"><use href="#i-clip"/></svg> Live Queue <span class="bd hidden" id="bdCash">0</span></button>
@@ -4542,8 +4560,8 @@ html.paused .fade,html.paused .pulse{animation:none}
   <button class="poster" id="sidePoster" title="Click for a bigger poster">
     <h4>Scan to Print</h4>
     <p>Upload from your phone &middot; Pay UPI or cash<br>Collect your print at the counter</p>
-    <img alt="QR code for therajesh.shop" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUoAAAFKAQMAAABB54RGAAAABlBMVEUcGRf///9x88foAAABs0lEQVR42u2bQY6EMAwEreUBeVK+zpN4QKQMuO3E3GalXakPzQEFxqe02i7sjM1vr9MUqlCF/ir0srj6/SKWbTz3Ix/v1Tx/7OtLof8T+qh1QDlX69bvSCVbvvMQqcWiFnzUoVvYCj/0x3ldajGqZZlDn9VpUotZLSg1DDdkQqlFW7cGoAPpsE/VLUK1FhNeUbzKTUxIpla5Iv8hCdqiQyCiNotFLScKa2/ASAUD7bVZJJkQjio42OI7GZ9f8Js2i4UJu1vo2tAxsqA1ZUK2TOitpmD5tFUFejEhFcGf9iZBT32QbJGHNounbg3bku0W4VZQavFkwr6LFyqYS/Z0DJsyIZdaCRguz3JURQ19HXNlQl+3URJjfGU11S26zhNgwi1ktYzhUQTP5a3A+FnHJnCUiTJIexmrRq2xSU7/pRadtyoY5mjL5C06gt8twjrQwrjf1NVlowy0mhYdLuhIv0ktps7Tmh3nwadsv89LTMimlpVTNO8+IQBDlMGp1u5vJMZ7+0ne4lMrpyNl3IWhsrzFWbdibNzenCiCJ2TCuYTK4071oLU2i+zMk/7ioVCF/lXoB9XdPDp9dFk4AAAAAElFTkSuQmCC">
-    <b>therajesh.shop</b>
+    <img alt="QR code for rajeshshop.in" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQMAAABncE31AAAABlBMVEURERD///9gyqdOAAABWklEQVR42u2aQRLDIAhFmeYAHilXz5E8gDMWAVF37QIW7XfhNA6rH3x8SKl/sB5CFKJ+LaqSrbs33ss45m2eXvz4ok8Wor6LGtpf+h7o5l+sfSN+JfzrltMK7WO1l/SWvLeUL/Iqxl2A9mnaK2TsGkD7PO3reJzQh/apvO9eZksH71O0d59Tr75t8Dnx2h9Lz0by704UegXyXrNday2pxzTcFGgfmfdSXJvSx1Jeyix4n8J7p/yqurqB9/G8r+42+QYsxwPmhOc9S2xtlTa3i0MP8j4472c3207eNwLv43urx2cKm+IFvE/wOcZ7uQFCGoE+PGbOTEGa29J8vHNUYmgf39cqfVZvRai1afMc/ZJ1jDWhfTxztJkSyu8cAnPi5zme6Nvofk12oH289pu/N/Ibh6BXRt5PyznnmOitsnhvn6w23sPfJ/mclehk5Afvs/w9/kuGqD+JegN3YcvQkqG+KwAAAABJRU5ErkJggg==">
+    <b>rajeshshop.in</b>
     <small>Digital Seva Kendra &middot; tap for big poster</small>
   </button>
   <div class="sp"></div>
@@ -4767,7 +4785,7 @@ html.paused .fade,html.paused .pulse{animation:none}
     <div class="seg" id="ncSegBot"><button data-v="ask">Ask B&amp;W / Colour</button><button data-v="instant">Instant B&amp;W</button></div>
     <div class="nc-cur" id="ncBotState" style="margin-top:14px">Bot status loading…</div>
     <div class="nc-row"><button class="btn" id="ncWaRestart">Restart WhatsApp bot</button></div></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-chart"/></svg></span>Visitors</h3><p class="sub">Website visits (therajesh.shop).</p>
+   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-chart"/></svg></span>Visitors</h3><p class="sub">Website visits (rajeshshop.in).</p>
     <div class="nc-stat"><div><b id="ncVToday">–</b><span>TODAY</span></div><div><b id="ncVWeek">–</b><span>7 DAYS</span></div><div><b id="ncVTotal">–</b><span>TOTAL</span></div><div><b id="ncVOnline">–</b><span>ONLINE</span></div></div>
     <div id="ncVPlaces" style="margin-top:10px"></div>
     <h3 style="margin-top:20px"><span class="nc-ic"><svg class="vi"><use href="#i-chat"/></svg></span>Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div>
@@ -4778,7 +4796,7 @@ html.paused .fade,html.paused .pulse{animation:none}
  </div>
 
 </main>
-<footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 therajesh.shop</span></footer>
+<footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 rajeshshop.in</span></footer>
 </div></div>
 
 <div class="ov hidden" id="ov"><div class="modal">
@@ -5175,7 +5193,7 @@ $("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
 $("bRef").onclick=async()=>{await call("refresh_printers");toast("Printer list refreshed")};
 $("bAuto").onclick=async()=>{toast("Reading printer capabilities from Windows…");const r=await call("auto_detect");toast(r&&r.msg||"Auto-detect finished")};
 $("bPoster").onclick=()=>call("open_poster");
-$("sidePoster").onclick=()=>{const d=document.createElement("div");d.className="ov";d.innerHTML='<div class="modal posterbig"><h3>Scan to Print</h3><p>Upload from your phone \u00b7 Pay UPI or cash \u00b7 Collect your print at the counter</p><img alt="QR code for therajesh.shop" src="'+$("sidePoster").querySelector("img").src+'"><b style="font-size:19px">therajesh.shop</b><p style="margin-top:2px">Digital Seva Kendra</p><div class="btnbar" style="justify-content:center"><button class="btn pri" id="posterOpen">Open / Print poster</button><button class="btn" id="posterClose">Close</button></div></div>';document.body.appendChild(d);d.onclick=e=>{if(e.target===d)d.remove()};d.querySelector("#posterClose").onclick=()=>d.remove();d.querySelector("#posterOpen").onclick=()=>call("open_poster")};
+$("sidePoster").onclick=()=>{const d=document.createElement("div");d.className="ov";d.innerHTML='<div class="modal posterbig"><h3>Scan to Print</h3><p>Upload from your phone \u00b7 Pay UPI or cash \u00b7 Collect your print at the counter</p><img alt="QR code for rajeshshop.in" src="'+$("sidePoster").querySelector("img").src+'"><b style="font-size:19px">rajeshshop.in</b><p style="margin-top:2px">Digital Seva Kendra</p><div class="btnbar" style="justify-content:center"><button class="btn pri" id="posterOpen">Open / Print poster</button><button class="btn" id="posterClose">Close</button></div></div>';document.body.appendChild(d);d.onclick=e=>{if(e.target===d)d.remove()};d.querySelector("#posterClose").onclick=()=>d.remove();d.querySelector("#posterOpen").onclick=()=>call("open_poster")};
 $("bPause").onclick=()=>call("toggle_pause");
 const STATE_UI={Online:["● Printer Ready","ok"],Printing:["● Printing…","info"],Offline:["● Printer Offline","bad"],Error:["● Printer Error","warn"]};
 function renderRules(){
@@ -5602,8 +5620,8 @@ class Win32Tray:
         add(chk(closed), self.ID_SHOP, "Shop Closed (WhatsApp closed message)")
         add(MF_STRING, self.ID_RESTART_WA, "Restart WhatsApp Bot")
         add(MF_SEPARATOR, 0, None)
-        add(MF_STRING, self.ID_COUNTER, "Open Counter (therajesh.shop)")
-        add(MF_STRING, self.ID_WEB, "Open Website (therajesh.shop)")
+        add(MF_STRING, self.ID_COUNTER, "Open Counter (rajeshshop.in)")
+        add(MF_STRING, self.ID_WEB, "Open Website (rajeshshop.in)")
         add(chk(safe(lambda: bool(h["auto_get"]()))), self.ID_AUTO, "Auto-Print Paid Orders (UPI)")
         sub = u32.CreatePopupMenu()
         instant = safe(lambda: h["mode_get"]() == "instant")
@@ -5674,8 +5692,8 @@ class PystrayTray:
             M("Shop Closed (WhatsApp closed message)", bg(lambda: h["shop_set"](not h["shop_get"]())), checked=lambda item: bool(h["shop_get"]())),
             SEP,
             M("Restart WhatsApp Bot", bg(h["restart_wa"])),
-            M("Open Counter (therajesh.shop)", bg(h["open_counter"])),
-            M("Open Website (therajesh.shop)", bg(h["open_web"])),
+            M("Open Counter (rajeshshop.in)", bg(h["open_counter"])),
+            M("Open Website (rajeshshop.in)", bg(h["open_web"])),
             M("Open Agent Folder", bg(h["open_folder"])),
             M("Check for Update (GitHub)", bg(h["open_update"])),
             M("Start with Windows (Auto-Startup)", bg(lambda: h["startup_set"](not h["startup_get"]())), checked=lambda item: bool(h["startup_get"]())),
@@ -5919,10 +5937,10 @@ def run_webview_gui():
         "auto_get": lambda: (mirror.flags or {}).get("autoprint") is not False, "auto_set": after(lambda v: api.set_flag("autoprint", bool(v))),
         "mode_get": lambda: (mirror.flags or {}).get("wabot") or "ask", "mode_set": after(lambda v: api.set_flag("wabot", v)),
         "sound_get": lambda: bool(cfg.get("sound", True)), "sound_set": after(lambda v: api.set_pref("sound", bool(v))),
-        "restart_wa": restart_wa, "open_web": lambda: __import__("webbrowser").open("https://therajesh.shop"),
+        "restart_wa": restart_wa, "open_web": lambda: __import__("webbrowser").open("https://rajeshshop.in"),
         "pause_get": lambda: agent.paused, "pause_set": after(lambda v: api.toggle_pause() if bool(v) != agent.paused else None),
         "shop_get": lambda: bool(cfg.get("wa_closed")), "shop_set": after(lambda v: api.wa_set_closed(bool(v))),
-        "open_counter": lambda: __import__("webbrowser").open("https://therajesh.shop/counter"),
+        "open_counter": lambda: __import__("webbrowser").open("https://rajeshshop.in/counter"),
         "open_folder": lambda: os.startfile(app_dir()) if IS_WIN else None,
         "open_update": lambda: __import__("webbrowser").open("https://github.com/dskmadargachi/windows-agent/actions"),
         "startup_get": lambda: bool(cfg.get("startup", True)), "startup_set": startup_set, "log": st.log,

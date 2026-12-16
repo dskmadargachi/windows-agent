@@ -1,7 +1,7 @@
 {
   "name": "seva-print-agent",
   "version": "2.15.0",
-  "description": "WhatsApp bot + silent auto-printer for Digital Seva Kendra (therajesh.shop)",
+  "description": "WhatsApp bot + silent auto-printer for Digital Seva Kendra (rajeshshop.in)",
   "main": "local-print-server.js",
   "scripts": {
     "start": "node local-print-server.js",

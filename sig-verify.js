@@ -3,7 +3,7 @@
  * Signed-PDF verify + badge stamp for the Windows Agent (v2.2).
  *
  * Provenance: pdf-verify-core.js and pdf-trust-store.js in this folder are
- * byte-identical copies of the website's files (www-v153, therajesh.shop
+ * byte-identical copies of the website's files (www-v153, rajeshshop.in
  * "Verify PDF Signature" tool, itself the owner's uploaded tool). They are
  * pure JS, attach to globalThis in Node (WebCrypto via crypto.subtle,
  * Node >= 18), and their logic is NOT modified here - this file only loads

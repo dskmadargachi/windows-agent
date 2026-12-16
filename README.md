@@ -1,6 +1,6 @@
-# Windows Agent — therajesh.shop
+# Windows Agent — rajeshshop.in
 
-Shop-PC agent for [therajesh.shop](https://therajesh.shop) (Digital Seva Kendra · Instant Print Studio).
+Shop-PC agent for [rajeshshop.in](https://rajeshshop.in) (Digital Seva Kendra · Instant Print Studio).
 
 - WhatsApp (Baileys) + Telegram customer orders → website → silent auto-print
 - Web / P2P / counter Manual orders print at the counter printer
