@@ -297,7 +297,7 @@ async function postStatus(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.30' }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.31' }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
@@ -986,7 +986,7 @@ function startWhatsApp() {
   boot();
   setInterval(pumpTick, 2500);
   setInterval(pumpOutbox, 20000);                  // slow safety net, always on
-  setInterval(() => postStatus(waState), 15000);   // heartbeat every 15 s (counter window is wider: one missed post must not show offline)
+  setInterval(() => postStatus(waState), 30000);   // v2.31: presence/status heartbeat every 30 s (was 15 s; halved to cut Cloudflare calls - counter window is 150 s, one missed post must not show offline)
 }
 
 // ---------------------------------------------------------------- start
