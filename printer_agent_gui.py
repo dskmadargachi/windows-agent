@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.33  -  rajeshshop.in
+Windows Agent (GUI) v2.34  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
 Build the .exe with BUILD_EXE.bat (see README.txt).
 """
-import base64, hashlib, json, os, platform, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import base64, hashlib, json, os, platform, queue, random, re, shutil, socket, subprocess, sys, tempfile, threading, time, uuid
 import urllib.error, urllib.request
 import http.server, socketserver
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.33"
+APP_VERSION = "2.34"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2847,6 +2847,546 @@ def check_tools(printers=None):
     return items
 
 
+# ------------------------------------------------------------------ Wi-Fi Share (v2.34)
+# Same protocol as Android Agent: UDP discovery on 47831, TCP transfer on 47832.
+# Resumable: the receiver keeps a .part file keyed by the file SHA-256 and
+# replies "OK <offset>", so a dropped connection continues where it stopped.
+# The sender retries up to 5 times with backoff; the receiver verifies the
+# SHA-256 before renaming .part to the final name and only then replies DONE.
+WIFI_APP = "rajesh-wifi-share"
+WIFI_UDP_PORT = 47831
+WIFI_TCP_PORT = 47832
+WIFI_CHUNK = 262144
+
+
+def _wifi_device_name():
+    return (platform.node() or socket.gethostname() or "Windows PC").strip() or "Windows PC"
+
+
+def _wifi_save_dir():
+    return os.path.join(os.path.expanduser("~"), "Downloads", "RajeshShare")
+
+
+def _wifi_safe_name(name):
+    name = os.path.basename(str(name or "file").replace("\\", "/"))
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "file"
+    if len(name) > 180:
+        stem, dot, ext = name.rpartition(".")
+        name = (stem[:160] + "." + ext[:16]) if dot and stem else name[:180]
+    return name
+
+
+def _wifi_dedupe_path(folder, name):
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem:
+        stem, ext = name, ""
+    cand = os.path.join(folder, name)
+    n = 1
+    while os.path.exists(cand):
+        cand = os.path.join(folder, f"{stem} ({n})" + ("." + ext if ext else ""))
+        n += 1
+    return cand
+
+
+def _sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+class WifiShare:
+    """Wi-Fi file share: auto-discovery + resumable, checksum-verified transfer."""
+
+    def __init__(self, log):
+        self._log = log
+        self.name = _wifi_device_name()
+        self.my_id = uuid.uuid4().hex
+        self.lock = threading.Lock()
+        self.devices = {}            # key -> {id,name,platform,ip,port,seen}
+        self.picked = []             # local paths chosen for sending
+        self.pending = {}            # id -> {info..., event, accept}
+        self.accepted = {}           # (sha, ip) -> expiry (auto-accept resumes)
+        self.send_state = {"active": False, "file": "", "index": 0, "total_files": 0,
+                           "sent": 0, "size": 0, "percent": 0, "code": "", "msg": "", "attempt": 0}
+        self.recv_state = {"active": False, "file": "", "from": "", "received": 0,
+                           "size": 0, "percent": 0, "msg": ""}
+        self.last_msg = ""
+        self.msg_seq = 0
+        self.error = ""
+        self.listening = False
+        self.on_incoming = None      # set by the GUI: pop the window up for Accept/Reject
+        self._started = False
+        self._udp = None
+        self._local_ips = set()
+
+    # ---------- helpers ----------
+    def _say(self, msg):
+        with self.lock:
+            self.last_msg = msg
+            self.msg_seq += 1
+        self._log("Wi-Fi Share: " + msg)
+
+    def _refresh_local_ips(self):
+        ips = {"127.0.0.1"}
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ips.add(info[4][0])
+        except Exception:
+            pass
+        try:
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.connect(("8.8.8.8", 80))
+            ips.add(u.getsockname()[0])
+            u.close()
+        except Exception:
+            pass
+        self._local_ips = ips
+        return ips
+
+    def start(self):
+        if self._started:
+            return
+        self._started = True
+        threading.Thread(target=self._udp_loop, daemon=True).start()
+        threading.Thread(target=self._tcp_loop, daemon=True).start()
+        threading.Thread(target=self._announce_loop, daemon=True).start()
+
+    # ---------- discovery ----------
+    def _discover_packet(self):
+        return json.dumps({"app": WIFI_APP, "type": "discover", "name": self.name,
+                           "platform": "windows", "id": self.my_id}).encode()
+
+    def _send_discover(self):
+        try:
+            sock = self._udp
+            if sock is None:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                close = True
+            else:
+                close = False
+            pkt = self._discover_packet()
+            targets = {"255.255.255.255"}
+            for ip in self._refresh_local_ips():
+                parts = ip.split(".")
+                if len(parts) == 4 and not ip.startswith("127."):
+                    targets.add(".".join(parts[:3] + ["255"]))   # subnet broadcast too (multi-NIC PCs)
+            for t in targets:
+                try:
+                    sock.sendto(pkt, (t, WIFI_UDP_PORT))
+                except Exception:
+                    pass
+            if close:
+                sock.close()
+        except Exception:
+            pass
+
+    def _note_device(self, ip, name, platform_name, port, dev_id):
+        if not ip or ip in self._local_ips:
+            return
+        key = dev_id or ip
+        with self.lock:
+            self.devices[key] = {"id": key, "name": str(name or "Device")[:60],
+                                 "platform": str(platform_name or "")[:20], "ip": ip,
+                                 "port": int(port or WIFI_TCP_PORT), "seen": time.time()}
+
+    def _udp_loop(self):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.bind(("", WIFI_UDP_PORT))
+            self._udp = sock
+        except Exception as e:
+            self.error = f"Wi-Fi discovery could not start (UDP {WIFI_UDP_PORT}): {e}"
+            self._log(self.error)
+            return
+        while True:
+            try:
+                data, addr = sock.recvfrom(65535)
+            except Exception:
+                time.sleep(1)
+                continue
+            try:
+                d = json.loads(data.decode("utf-8", "replace"))
+            except Exception:
+                continue
+            if not isinstance(d, dict) or d.get("app") != WIFI_APP:
+                continue
+            if d.get("id") and d.get("id") == self.my_id:
+                continue
+            ip = addr[0]
+            if d.get("type") == "discover":
+                self._note_device(ip, d.get("name"), d.get("platform"), WIFI_TCP_PORT, d.get("id"))
+                reply = json.dumps({"app": WIFI_APP, "type": "here", "name": self.name,
+                                    "platform": "windows", "port": WIFI_TCP_PORT,
+                                    "id": self.my_id}).encode()
+                try:
+                    sock.sendto(reply, addr)
+                except Exception:
+                    pass
+            elif d.get("type") == "here":
+                self._note_device(ip, d.get("name"), d.get("platform"), d.get("port"), d.get("id"))
+
+    def _announce_loop(self):
+        # Both agents open = auto-connect: broadcast discover every 5 s, no clicks.
+        while True:
+            self._send_discover()
+            cutoff = time.time() - 16
+            with self.lock:
+                for k in [k for k, v in self.devices.items() if v["seen"] < cutoff]:
+                    del self.devices[k]
+                now = time.time()
+                for k in [k for k, v in self.accepted.items() if v < now]:
+                    del self.accepted[k]
+            time.sleep(5)
+
+    def discover(self):
+        self._send_discover()
+        time.sleep(0.6)
+        self._send_discover()
+        time.sleep(0.9)
+        return self.state()
+
+    # ---------- state / UI ----------
+    def state(self):
+        with self.lock:
+            devices = sorted((dict(v) for v in self.devices.values()),
+                               key=lambda d: (d["name"].lower(), d["ip"]))
+            pending = None
+            for pid, p in self.pending.items():
+                pending = {"id": pid, "name": p["name"], "file": p["file"], "size": p["size"],
+                           "code": p["code"], "ip": p["ip"]}
+                break
+            files = []
+            for path in self.picked:
+                try:
+                    files.append({"name": os.path.basename(path), "size": os.path.getsize(path)})
+                except OSError:
+                    pass
+            return {"name": self.name, "devices": devices, "files": files,
+                    "send": dict(self.send_state), "recv": dict(self.recv_state),
+                    "incoming": pending, "last_msg": self.last_msg, "msg_seq": self.msg_seq,
+                    "error": self.error, "listening": self.listening,
+                    "save_dir": _wifi_save_dir()}
+
+    def pick_files(self, window):
+        paths = None
+        if window is not None:
+            try:
+                import webview
+                dlg = getattr(webview, "OPEN_DIALOG", None)
+                if dlg is None:
+                    dlg = webview.FileDialog.OPEN
+                paths = window.create_file_dialog(dlg, allow_multiple=True)
+            except Exception as e:
+                self._log(f"Wi-Fi Share: file dialog failed ({e})")
+                paths = None
+        if not paths:
+            try:
+                import tkinter
+                from tkinter import filedialog
+                root = tkinter.Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                paths = filedialog.askopenfilenames(title="Choose files to send")
+                root.destroy()
+            except Exception:
+                paths = None
+        if paths:
+            with self.lock:
+                self.picked = [str(x) for x in paths if os.path.isfile(str(x))]
+        return self.state()
+
+    def respond(self, pid, accept):
+        with self.lock:
+            p = self.pending.get(str(pid))
+            if p:
+                p["accept"] = bool(accept)
+                p["event"].set()
+        return True
+
+    # ---------- sender ----------
+    def send(self, ip, port=WIFI_TCP_PORT):
+        ip = str(ip or "").strip()
+        try:
+            port = int(port or WIFI_TCP_PORT)
+        except Exception:
+            port = WIFI_TCP_PORT
+        with self.lock:
+            if self.send_state["active"]:
+                return {"ok": False, "msg": "A send is already running."}
+            files = [x for x in self.picked if os.path.isfile(x)]
+            if not ip:
+                return {"ok": False, "msg": "Choose a device first."}
+            if not files:
+                return {"ok": False, "msg": "Choose file(s) first."}
+            self.send_state.update({"active": True, "msg": "Starting…", "percent": 0})
+        threading.Thread(target=self._send_batch, args=(ip, port, files), daemon=True).start()
+        return {"ok": True}
+
+    def _set_send(self, **kw):
+        with self.lock:
+            self.send_state.update(kw)
+            st = self.send_state
+            if st.get("size"):
+                st["percent"] = max(0, min(100, int(st.get("sent", 0) * 100 / st["size"])))
+
+    def _send_batch(self, ip, port, files):
+        total = sum(os.path.getsize(f) for f in files)
+        done_bytes = 0
+        ok_count = 0
+        try:
+            for idx, path in enumerate(files):
+                size = os.path.getsize(path)
+                name = os.path.basename(path)
+                code = f"{random.randint(0, 9999):04d}"
+                self._set_send(file=name, index=idx + 1, total_files=len(files), code=code,
+                               size=size, sent=0, percent=0, attempt=0,
+                               msg=f"Preparing {name} (code {code})…")
+                try:
+                    sha = _sha256_of(path)
+                except Exception as e:
+                    self._say(f"Could not read {name}: {e}")
+                    continue
+                result = "retry"
+                for attempt in range(6):          # first try + up to 5 auto-retries
+                    self._set_send(attempt=attempt,
+                                   msg=(f"Sending {name}…" if attempt == 0
+                                        else f"Connection dropped - retry {attempt}/5, resuming {name}…"))
+                    result, detail = self._send_once(ip, port, path, name, size, code, sha, done_bytes, total)
+                    if result in ("done", "rejected"):
+                        break
+                    if attempt < 5:
+                        wait = min(2 ** attempt, 15)
+                        self._log(f"Wi-Fi Share: {name} attempt {attempt + 1} failed ({detail}); retrying in {wait}s")
+                        time.sleep(wait)
+                if result == "done":
+                    ok_count += 1
+                    done_bytes += size
+                    self._say(f"Sent {name} to {ip} ✔")
+                elif result == "rejected":
+                    self._say(f"{ip} rejected {name}.")
+                    break
+                else:
+                    self._say(f"Could not send {name} after 5 retries - it will resume from where it stopped next time.")
+                    break
+            if ok_count == len(files):
+                self._set_send(msg="All files sent ✔", percent=100)
+            with self.lock:
+                if ok_count:
+                    self.picked = []
+        finally:
+            self._set_send(active=False)
+
+    def _send_once(self, ip, port, path, name, size, code, sha, done_bytes, total):
+        try:
+            sock = socket.create_connection((ip, port), timeout=10)
+        except Exception as e:
+            return "retry", f"connect: {e}"
+        try:
+            sock.settimeout(120)                  # receiver may take time to press Accept
+            header = {"app": WIFI_APP, "name": self.name, "file": name, "size": size,
+                      "code": code, "sha256": sha}
+            sock.sendall((json.dumps(header) + "\n").encode("utf-8"))
+            f = sock.makefile("rb")
+            line = f.readline(4096).decode("utf-8", "replace").strip()
+            if line == "NO":
+                return "rejected", "rejected"
+            m = re.match(r"OK(?:\s+(\d+))?$", line)
+            if not m:
+                return "retry", f"unexpected reply {line!r}"
+            offset = int(m.group(1) or 0)
+            if offset < 0 or offset > size:
+                return "retry", f"bad offset {offset}"
+            if offset:
+                self._log(f"Wi-Fi Share: resuming {name} from {offset} of {size} bytes")
+            sock.settimeout(30)
+            sent = offset
+            self._set_send(sent=sent, size=size)
+            with open(path, "rb") as src:
+                src.seek(offset)
+                while sent < size:
+                    chunk = src.read(min(WIFI_CHUNK, size - sent))
+                    if not chunk:
+                        return "retry", "file shrank while sending"
+                    sock.sendall(chunk)
+                    sent += len(chunk)
+                    self._set_send(sent=sent, size=size)
+            sock.settimeout(180)                  # receiver hashes the whole file before DONE
+            line = f.readline(4096).decode("utf-8", "replace").strip()
+            if line == "DONE":
+                return "done", ""
+            return "retry", f"no DONE (got {line!r})"   # BAD / dropped: resume/retry, never silent success
+        except Exception as e:
+            return "retry", str(e)
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    # ---------- receiver ----------
+    def _tcp_loop(self):
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("", WIFI_TCP_PORT))
+            srv.listen(8)
+            self.listening = True
+            self._log(f"Wi-Fi Share: ready as '{self.name}' - received files go to {_wifi_save_dir()}")
+        except Exception as e:
+            self.error = f"Wi-Fi Share could not listen on TCP {WIFI_TCP_PORT}: {e}"
+            self._log(self.error)
+            return
+        while True:
+            try:
+                conn, addr = srv.accept()
+            except Exception:
+                time.sleep(1)
+                continue
+            threading.Thread(target=self._handle_conn, args=(conn, addr), daemon=True).start()
+
+    def _set_recv(self, **kw):
+        with self.lock:
+            self.recv_state.update(kw)
+            st = self.recv_state
+            if st.get("size"):
+                st["percent"] = max(0, min(100, int(st.get("received", 0) * 100 / st["size"])))
+
+    def _handle_conn(self, conn, addr):
+        ip = addr[0]
+        try:
+            conn.settimeout(30)
+            f = conn.makefile("rb")
+            line = f.readline(65536)
+            if not line:
+                return
+            try:
+                h = json.loads(line.decode("utf-8", "replace"))
+            except Exception:
+                return
+            if not isinstance(h, dict) or h.get("app") != WIFI_APP:
+                return
+            sender = str(h.get("name") or "Device")[:60]
+            fname = _wifi_safe_name(h.get("file"))
+            try:
+                size = int(h.get("size"))
+            except Exception:
+                return
+            if size < 0:
+                return
+            code = str(h.get("code") or "")[:8]
+            sha = str(h.get("sha256") or "").lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                sha = ""
+            key = sha or hashlib.sha256(f"{ip}|{fname}|{size}".encode()).hexdigest()
+            with self.lock:
+                auto = self.accepted.get((key, ip), 0) > time.time()
+            if not auto:
+                pid = uuid.uuid4().hex
+                ev = threading.Event()
+                with self.lock:
+                    self.pending[pid] = {"name": sender, "file": fname, "size": size,
+                                         "code": code, "ip": ip, "event": ev, "accept": False}
+                self._log(f"Wi-Fi Share: {sender} ({ip}) wants to send {fname} ({size} bytes, code {code})")
+                if self.on_incoming:
+                    try:
+                        self.on_incoming()
+                    except Exception:
+                        pass
+                got = ev.wait(120)
+                with self.lock:
+                    p = self.pending.pop(pid, {})
+                if not got or not p.get("accept"):
+                    try:
+                        conn.sendall(b"NO\n")
+                    except Exception:
+                        pass
+                    self._say(f"Rejected {fname} from {sender}.")
+                    return
+                with self.lock:
+                    self.accepted[(key, ip)] = time.time() + 1800   # resumes auto-accept for 30 min
+            save_dir = _wifi_save_dir()
+            part_dir = os.path.join(save_dir, ".parts")
+            os.makedirs(part_dir, exist_ok=True)
+            part = os.path.join(part_dir, key + ".part")
+            meta = part + ".json"
+            try:
+                with open(meta, "w", encoding="utf-8") as mf:
+                    json.dump({"file": fname, "size": size, "sha256": sha, "from": sender}, mf)
+            except Exception:
+                pass
+            offset = os.path.getsize(part) if os.path.exists(part) else 0
+            if offset > size:
+                offset = 0
+                with open(part, "wb"):
+                    pass
+            if offset:
+                self._log(f"Wi-Fi Share: resuming {fname} from {offset} of {size} bytes")
+            conn.sendall(f"OK {offset}\n".encode())
+            self._set_recv(active=True, file=fname, **{"from": sender}, received=offset,
+                           size=size, percent=(int(offset * 100 / size) if size else 100),
+                           msg=f"Receiving {fname} from {sender}…")
+            received = offset
+            conn.settimeout(60)
+            with open(part, "ab") as out:
+                while received < size:
+                    chunk = f.read(min(WIFI_CHUNK, size - received))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    received += len(chunk)
+                    self._set_recv(received=received, size=size)
+                out.flush()
+                try:
+                    os.fsync(out.fileno())
+                except Exception:
+                    pass
+            if received < size:
+                self._set_recv(active=False,
+                               msg=f"{fname} paused at {received} of {size} bytes - will resume automatically.")
+                self._log(f"Wi-Fi Share: {fname} interrupted at {received}/{size} bytes - .part kept for resume")
+                return
+            if sha and _sha256_of(part) != sha:
+                with open(part, "wb"):
+                    pass                     # corrupt copy: start clean, sender retries - never silent success
+                self._set_recv(active=False, received=0, percent=0,
+                               msg=f"{fname} failed checksum - asking sender to retry.")
+                self._log(f"Wi-Fi Share: checksum mismatch for {fname} - cleared .part, sender will retry")
+                try:
+                    conn.sendall(b"BAD\n")
+                except Exception:
+                    pass
+                return
+            final = _wifi_dedupe_path(save_dir, fname)
+            os.replace(part, final)
+            try:
+                os.remove(meta)
+            except Exception:
+                pass
+            self._set_recv(active=False, received=size, percent=100,
+                           msg=f"Received {os.path.basename(final)} ✔")
+            self._say(f"Received {os.path.basename(final)} from {sender} - saved in Downloads\\RajeshShare ✔")
+            try:
+                conn.sendall(b"DONE\n")
+            except Exception:
+                pass
+        except Exception as e:
+            self._log(f"Wi-Fi Share: receive error from {ip}: {e}")
+            self._set_recv(active=False)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 class Api:
     """Methods the page can call (window.pywebview.api.*). Attributes start with _ so pywebview does not expose them."""
     def __init__(self, cfg, agent, st, wa, mirror):
@@ -2860,12 +3400,31 @@ class Api:
         wa.tg_fn = self._tg_payload; wa.on_tgcmd = self._tg_command; wa.on_tgowner = self._tg_owner_linked
         if not self._cfg.get("tg_pin"): self._cfg["tg_pin"] = self._new_pin(); save_cfg(self._cfg)
         threading.Thread(target=self._tg_alert_loop, daemon=True).start()        # alerts to the owner's Telegram
+        self._window = None
+        self._wifi = WifiShare(st.log); self._wifi.start()   # v2.34 Wi-Fi Share (auto-discovery + receiver)
         self._pp_preview_done = set(); self._pp_preview_tries = {}
         threading.Thread(target=self._pp_preview_loop, daemon=True).start()      # V2.18 WhatsApp passport preview -> customer confirmation
 
     def quit_app(self):
         if self._on_quit: self._on_quit()
         return True
+
+
+    # ---- Wi-Fi Share (v2.34) ----
+    def wifi_discover(self):
+        return self._wifi.discover()
+
+    def wifi_pick_files(self):
+        return self._wifi.pick_files(self._window)
+
+    def wifi_send(self, ip, port=WIFI_TCP_PORT):
+        return self._wifi.send(ip, port)
+
+    def wifi_state(self):
+        return self._wifi.state()
+
+    def wifi_respond(self, pid, accept):
+        return self._wifi.respond(pid, accept)
 
     def _on_printers(self):
         a, c = self._agent, self._cfg
@@ -4601,7 +5160,21 @@ html.paused .fade,html.paused .pulse{animation:none}
   .tab small{display:none}
 }
 
-</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol></defs></svg>
+
+/* ---------- Wi-Fi Share (v2.34) ---------- */
+.wifi-dev{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 15px;margin:0 0 9px;border:1.5px solid var(--line2);border-radius:15px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit}
+.wifi-dev:hover{border-color:var(--orange)}
+.wifi-dev.on{border-color:var(--orange);background:var(--orange-soft,#FFF3EC)}
+.wifi-dev b{display:block;font-size:15px}
+.wifi-dev small{color:var(--mute);font-size:12.5px}
+.wifi-dev .dot2{margin-left:auto;width:10px;height:10px;border-radius:50%;background:#16a34a;flex:none}
+.wifi-file{display:flex;justify-content:space-between;gap:12px;padding:9px 2px;border-bottom:1px solid var(--line2);font-size:14px}
+.wifi-file small{color:var(--mute)}
+.wifi-barwrap{height:14px;border-radius:999px;background:var(--line2);overflow:hidden;margin:8px 0 6px}
+.wifi-bar{height:100%;width:0;background:var(--orange);border-radius:999px;transition:width .3s}
+.wifi-note{font-size:13px;color:var(--mute);line-height:1.55}
+.wifi-code{font-size:26px;font-weight:900;letter-spacing:.35em;color:var(--orange-d)}
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
   <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>rajeshshop.in</b></small></div></div>
@@ -4612,6 +5185,7 @@ html.paused .fade,html.paused .pulse{animation:none}
     <button class="tab" data-t="tg"><svg class="vi"><use href="#i-send"/></svg> Telegram <span class="dot hidden" id="tgDot"></span></button>
     <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules</button>
     <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter</button>
+    <button class="tab" data-t="wifi"><svg class="vi"><use href="#i-wifi"/></svg> Wi-Fi Share <span class="bd hidden" id="bdWifi">!</span></button>
   </nav>
   <button class="poster" id="sidePoster" title="Click for a bigger poster">
     <h4>Scan to Print</h4>
@@ -4851,6 +5425,36 @@ html.paused .fade,html.paused .pulse{animation:none}
   <div class="nc-foot"><span>Passport / ID / scanner studio lives in the web counter. Order preview opens inside this app (Live Queue).</span><button id="bBrowser">Open web counter</button></div>
  </div>
 
+
+  <!-- ============ WI-FI SHARE (v2.34) ============ -->
+  <div class="page hidden" id="pWifi">
+   <div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div>
+   <div class="card glass fade">
+     <div class="ch"><span class="ci">📶</span><div><h2>Devices nearby</h2><p id="wifiMe">This PC is visible automatically while the Agent runs.</p></div></div>
+     <div id="wifiDevices"><p class="wifi-note">Searching… open the Android Agent on the phone (same Wi-Fi) and it will appear here by itself.</p></div>
+     <div class="btnbar"><button class="btn" id="wifiDiscover">↻ Discover devices</button></div>
+   </div>
+   <div class="card glass fade" style="margin-top:14px">
+     <div class="ch"><span class="ci">📤</span><div><h2>Send files</h2><p>Pick file(s), choose the device above, then Send. If Wi-Fi drops, it resumes by itself — the file will not fail.</p></div></div>
+     <div id="wifiFiles"><p class="wifi-note">No files chosen yet.</p></div>
+     <div class="btnbar"><button class="btn" id="wifiPick">📁 Choose file(s)</button><button class="btn pri" id="wifiSend">Send to selected device</button></div>
+     <div id="wifiSendBox" class="hidden">
+       <div class="wifi-barwrap"><div class="wifi-bar" id="wifiSendBar"></div></div>
+       <p class="wifi-note" id="wifiSendMsg"></p>
+       <p class="wifi-note">Code shown on the other device: <span class="wifi-code" id="wifiCode"></span></p>
+     </div>
+   </div>
+   <div class="card glass fade" style="margin-top:14px">
+     <div class="ch"><span class="ci">📥</span><div><h2>Receiving</h2><p>Received files are saved in <b>Downloads\RajeshShare</b>. You always press Accept first — nothing arrives silently.</p></div></div>
+     <div id="wifiRecvBox" class="hidden">
+       <div class="wifi-barwrap"><div class="wifi-bar" id="wifiRecvBar"></div></div>
+       <p class="wifi-note" id="wifiRecvMsg"></p>
+     </div>
+     <p class="wifi-note" id="wifiLast"></p>
+     <p class="wifi-note">⚠ First time, Windows Firewall may ask — press <b>Allow access</b> and tick <b>Private networks</b>. If no device appears: both devices must be on the same Wi-Fi, and the network should be set to <b>Private</b> (Windows Settings → Network), not Public.</p>
+   </div>
+  </div>
+
 </main>
 <footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 rajeshshop.in</span></footer>
 </div></div>
@@ -4888,6 +5492,12 @@ html.paused .fade,html.paused .pulse{animation:none}
   <button class="vw-btn pri" id="vwPrint">🖨 Print</button>
   <button class="vw-btn x" id="vwClose" title="Close">✕</button></div>
   <div class="vw-stage" id="vwStage"><div class="vw-msg" id="vwMsg"><div class="vw-spin"></div><span>Loading…</span></div><img id="vwImg" class="hidden" alt=""><div class="vw-hint">← → page &nbsp;·&nbsp; + − zoom &nbsp;·&nbsp; Esc close</div></div>
+</div></div>
+
+<div class="ov hidden" id="wifiOv"><div class="modal" style="width:min(460px,100%)">
+  <h3>📶 Incoming file</h3><p id="wifiInText"></p>
+  <p class="wifi-note">Code: <span class="wifi-code" id="wifiInCode"></span><br>Check this code matches the sending device, then Accept.</p>
+  <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn red" id="wifiReject">Reject</button><button class="btn pri" id="wifiAccept">Accept</button></div>
 </div></div>
 <div class="toast hidden" id="toast"></div>
 <div id="alerts"></div>
@@ -4938,9 +5548,10 @@ $("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$(
   try{document.execCommand("copy");toast("🔗 Link copied")}catch(e){toast("Copy failed")}ta.remove()};
 
 /* ---------- tabs ---------- */
-function showTab(t){tab=t;["queue","wa","tg","rules","counter"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter"}[k]).classList.toggle("hidden",k!==t)});
+function showTab(t){tab=t;["queue","wa","tg","rules","counter","wifi"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter",wifi:"Wifi"}[k]).classList.toggle("hidden",k!==t)});
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
   if(t==="counter")loadNativeCounter();
+  if(t==="wifi")wifiPoll();
   if(S)render()}
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.t));
 /* ---------- native counter (v2.7) ---------- */
@@ -5319,6 +5930,53 @@ function render(){
   notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
   if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="tg")renderTg();else if(tab==="rules")renderRules()}
 let active=true,tick=null,busy=false;
+
+/* ---------- Wi-Fi Share (v2.34) ---------- */
+let wifiSel="",wifiSig="",wifiPendingId="",wifiMsgSeq=0,wifiBusy=false;
+function fmtSize(n){n=+n||0;if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"}
+async function wifiPoll(){if(!A()||!A().wifi_state)return;try{renderWifi(await A().wifi_state())}catch(e){}}
+function renderWifi(w){
+  if(!w)return;
+  const inc=w.incoming;
+  $("bdWifi").classList.toggle("hidden",!inc);
+  if(inc){
+    if(wifiPendingId!==inc.id){wifiPendingId=inc.id;try{beep()}catch(e){} toast("📶 Incoming file from "+inc.name)}
+    $("wifiInText").innerHTML="<b>"+esc(inc.name)+"</b> wants to send <b>"+esc(inc.file)+"</b> ("+fmtSize(inc.size)+")";
+    $("wifiInCode").textContent=inc.code||"----";
+    $("wifiOv").classList.remove("hidden");
+  }else{wifiPendingId="";$("wifiOv").classList.add("hidden")}
+  if(w.msg_seq&&w.msg_seq!==wifiMsgSeq){const first=wifiMsgSeq===0;wifiMsgSeq=w.msg_seq;if(!first&&w.last_msg)toast(w.last_msg)}
+  if(tab!=="wifi")return;
+  $("wifiMe").textContent="This PC: "+w.name+" · visible automatically while the Agent runs · saves to "+w.save_dir;
+  const devs=w.devices||[];
+  if(!devs.some(d=>d.ip+"|"+d.port===wifiSel))wifiSel=devs.length?devs[0].ip+"|"+devs[0].port:"";
+  const sig=JSON.stringify([devs.map(d=>[d.ip,d.port,d.name,d.platform]),wifiSel,w.files,w.send.active]);
+  if(sig!==wifiSig){
+    wifiSig=sig;
+    $("wifiDevices").innerHTML=devs.length?devs.map(d=>'<button class="wifi-dev'+(d.ip+"|"+d.port===wifiSel?" on":"")+'" data-wifi-dev="'+esc(d.ip)+"|"+d.port+'"><span><b>'+esc(d.name)+'</b><small>'+esc(d.platform||"device")+" · "+esc(d.ip)+'</small></span><span class="dot2"></span></button>').join("")
+      :'<p class="wifi-note">Searching… open the Android Agent on the phone (same Wi-Fi) and it will appear here by itself.</p>';
+    document.querySelectorAll("[data-wifi-dev]").forEach(b=>b.onclick=()=>{wifiSel=b.dataset.wifiDev;wifiSig="";wifiPoll()});
+    $("wifiFiles").innerHTML=(w.files&&w.files.length)?w.files.map(f=>'<div class="wifi-file"><span>'+esc(f.name)+'</span><small>'+fmtSize(f.size)+"</small></div>").join("")
+      :'<p class="wifi-note">No files chosen yet.</p>';
+    $("wifiSend").disabled=!wifiSel||!(w.files&&w.files.length)||w.send.active;
+  }
+  const sd=w.send||{},rc=w.recv||{};
+  $("wifiSendBox").classList.toggle("hidden",!(sd.active||sd.msg));
+  $("wifiSendBar").style.width=(sd.percent||0)+"%";
+  $("wifiSendMsg").textContent=sd.msg?((sd.file?sd.file+" · ":"")+(sd.percent||0)+"%"+(sd.size?" · "+fmtSize(sd.sent)+" / "+fmtSize(sd.size):"")+" — "+sd.msg):"";
+  $("wifiCode").textContent=sd.code||"----";
+  $("wifiRecvBox").classList.toggle("hidden",!(rc.active||rc.msg));
+  $("wifiRecvBar").style.width=(rc.percent||0)+"%";
+  $("wifiRecvMsg").textContent=rc.msg?((rc.percent||0)+"%"+(rc.size?" · "+fmtSize(rc.received)+" / "+fmtSize(rc.size):"")+" — "+rc.msg):"";
+  $("wifiLast").textContent=w.error?("⚠ "+w.error):(w.last_msg||"");
+}
+$("wifiDiscover").onclick=async()=>{if(wifiBusy||!A())return;wifiBusy=true;$("wifiDiscover").textContent="Searching…";try{renderWifi(await A().wifi_discover())}catch(e){}wifiBusy=false;$("wifiDiscover").textContent="↻ Discover devices"};
+$("wifiPick").onclick=async()=>{if(!A())return;try{wifiSig="";renderWifi(await A().wifi_pick_files())}catch(e){}};
+$("wifiSend").onclick=async()=>{if(!A()||!wifiSel)return;const p=wifiSel.split("|");try{const r=await A().wifi_send(p[0],+p[1]||47832);if(r&&r.msg)toast(r.msg);wifiPoll()}catch(e){}};
+$("wifiAccept").onclick=async()=>{if(A()&&wifiPendingId)await A().wifi_respond(wifiPendingId,true);$("wifiOv").classList.add("hidden");wifiPoll()};
+$("wifiReject").onclick=async()=>{if(A()&&wifiPendingId)await A().wifi_respond(wifiPendingId,false);$("wifiOv").classList.add("hidden");wifiPoll()};
+setInterval(wifiPoll,900);wifiPoll();
+
 async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_state();render();  if(firstState){firstState=false;if(S.open_counter&&S.has_key)showTab("counter");if(!S.has_key){$("bSettings").click();toast("Enter your Agent key to start")}}}catch(e){}busy=false}
 function schedule(){clearInterval(tick);tick=active?setInterval(refresh,2000):null}
 window.__setActive=function(on){active=!!on;document.documentElement.classList.toggle("paused",!active);if(active)refresh();schedule()};   /* called by the app when the window is hidden / shown */
@@ -6024,6 +6682,7 @@ def run_webview_gui():
     P2P.on_new = on_p2p
 
     win[0] = webview.create_window(APP_NAME + " v" + APP_VERSION, html=UI_HTML.replace("%%LOGO_SVG%%", LOGO_SVG).replace("%%APP_VERSION%%", APP_VERSION), js_api=api, width=1320, height=880, min_size=(1000, 660), background_color="#FAFAF8", hidden=background)
+    api._window = win[0]; api._wifi.on_incoming = show_window   # v2.34: file dialog + Accept/Reject pop-up
 
     def on_closing():                                      # the X button: keep running in the tray instead of quitting
         if quitting[0]:
