@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.35  -  rajeshshop.in
+Windows Agent (GUI) v2.36  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
 Build the .exe with BUILD_EXE.bat (see README.txt).
 """
-import base64, hashlib, json, os, platform, queue, random, re, shutil, socket, subprocess, sys, tempfile, threading, time, uuid
+import base64, hashlib, hmac, ipaddress, json, os, platform, queue, random, re, secrets, shutil, socket, subprocess, sys, tempfile, threading, time, uuid
 import urllib.error, urllib.request
 import http.server, socketserver
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.35"
+APP_VERSION = "2.36"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2902,6 +2902,243 @@ def _sha256_of(path):
     return h.hexdigest()
 
 
+
+# ------------------------------------------------------------------ Customer Wi-Fi Send (v2.36)
+# Local HTTP page for walk-in customers on the SAME shop Wi-Fi (no internet):
+# the Wi-Fi Share tab shows a QR + URL http://<LAN-IP>:8765/?t=<random token>;
+# the customer scans it, picks file(s), taps Send, and the files land in
+# Downloads\RajeshShare\Customer\<name-date>\ with the usual 100% Complete
+# status/toast/tray notification. Security: random per-start token in the URL
+# (rotatable with "New QR"), private/LAN client IPs only, 200 MB per file,
+# sanitised names, executable types refused, no directory listing - every
+# other path is a plain 404.
+CUST_PORT = 8765
+CUST_MAX_FILE = 200 * 1024 * 1024          # 200 MB per file
+CUST_MAX_TOTAL = 2 * 1024 * 1024 * 1024    # one request (the page sends one file per request)
+CUST_MAX_FILES = 50
+CUST_BLOCKED_EXT = {"exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "vbe",
+                    "js", "jse", "jar", "lnk", "hta", "reg", "dll", "sh", "apk"}
+
+
+def _cust_customer_dir():
+    return os.path.join(_wifi_save_dir(), "Customer")
+
+
+def _cust_safe_person(name):
+    """Customer name -> safe folder piece (Bengali names stay readable)."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or "")).strip(" .")
+    name = re.sub(r"\s+", " ", name)[:40].strip(" .")
+    return name or "Customer"
+
+
+def _is_rfc1918(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except Exception:
+        return False
+    return a in ipaddress.ip_network("192.168.0.0/16") or \
+        a in ipaddress.ip_network("10.0.0.0/8") or \
+        a in ipaddress.ip_network("172.16.0.0/12")
+
+
+def _cust_lan_ip():
+    """Best private IPv4 of this PC (the address a phone on the shop Wi-Fi can reach)."""
+    cands = []
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect(("8.8.8.8", 80))
+        cands.append(u.getsockname()[0])      # the interface with the default route first
+        u.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            cands.append(info[4][0])
+    except Exception:
+        pass
+    priv = []
+    for ip in cands:
+        try:
+            a = ipaddress.ip_address(ip)
+        except Exception:
+            continue
+        if _is_rfc1918(ip) and ip not in priv:
+            priv.append(ip)
+    if not priv:
+        return ""
+    def rank(ip):
+        return (0 if ip.startswith("192.168.") else 1 if ip.startswith("10.") else 2,
+                cands.index(ip))
+    return sorted(priv, key=rank)[0]
+
+
+CUSTOMER_PAGE = """<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digital Seva Kendra — ফাইল পাঠান / Send files</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans Bengali',sans-serif;background:#FFF7F0;color:#1c1917}
+.wrap{max-width:520px;margin:0 auto;padding:18px 16px 40px}
+.head{background:linear-gradient(135deg,#FF5A1F,#E64A0C);color:#fff;border-radius:20px;padding:22px 20px;text-align:center;box-shadow:0 10px 30px rgba(230,74,12,.28)}
+.head .shop{font-size:26px;font-weight:900;letter-spacing:.2px}
+.head .sub{font-size:14px;opacity:.95;margin-top:4px;line-height:1.5}
+.head .dom{display:inline-block;margin-top:10px;background:rgba(255,255,255,.18);padding:4px 14px;border-radius:999px;font-weight:800;font-size:14px}
+.card{background:#fff;border-radius:20px;padding:20px;margin-top:16px;box-shadow:0 4px 20px rgba(0,0,0,.07)}
+h1{font-size:21px;margin:0 0 6px}.hint{color:#78716c;font-size:14px;line-height:1.55;margin:0 0 16px}
+label{display:block;font-weight:700;font-size:14.5px;margin:14px 0 7px}
+input[type=text]{width:100%;padding:13px 14px;border:1.5px solid #e7e5e4;border-radius:13px;font-size:16px;font-family:inherit}
+input[type=text]:focus{outline:none;border-color:#FF5A1F}
+.pick{display:block;width:100%;padding:26px 16px;border:2px dashed #FFB38A;background:#FFF3EC;border-radius:16px;text-align:center;cursor:pointer}
+.pick b{font-size:17px;color:#C2410C}.pick span{display:block;color:#78716c;font-size:13.5px;margin-top:5px;line-height:1.5}
+input[type=file]{display:none}
+.row{padding:11px 2px;border-bottom:1px solid #f5f5f4;font-size:14.5px}
+.row .nm{font-weight:700;word-break:break-all}.row .sz{color:#78716c;font-size:12.5px}
+.barwrap{height:12px;background:#f5f5f4;border-radius:999px;overflow:hidden;margin-top:8px}
+.bar{height:100%;width:0;background:#FF5A1F;border-radius:999px;transition:width .25s}
+.bar.done{background:#16a34a}.bar.fail{background:#dc2626}
+.st{font-size:13px;margin-top:5px;color:#78716c}.st.ok{color:#15803d;font-weight:800}.st.bad{color:#dc2626;font-weight:700}
+.send{width:100%;margin-top:18px;padding:16px;border:0;border-radius:15px;background:#FF5A1F;color:#fff;font-size:18px;font-weight:900;cursor:pointer;font-family:inherit}
+.send:disabled{background:#d6d3d1;cursor:default}
+.donebox{display:none;margin-top:16px;background:#f0fdf4;border:1.5px solid #16a34a;color:#14532d;border-radius:16px;padding:18px;text-align:center;font-size:18px;font-weight:900;line-height:1.5}
+.foot{text-align:center;color:#a8a29e;font-size:12.5px;margin-top:18px;line-height:1.6}
+</style></head><body><div class="wrap">
+<div class="head"><div class="shop">Digital Seva Kendra</div>
+<div class="sub">কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি<br>Opposite Kartik Mandir, Madargachi, Karandighi</div>
+<div class="dom">rajeshshop.in</div></div>
+<div class="card">
+<h1>📤 ফাইল পাঠান / Send your files</h1>
+<p class="hint">দোকানের Wi-Fi-তেই ফাইল সরাসরি কাউন্টারের কম্পিউটারে যাবে — ইন্টারনেট লাগবে না।<br>
+Files go straight to the counter PC on the shop Wi-Fi — no internet needed. Max 200 MB per file.</p>
+<label for="nm">আপনার নাম / Your name <span style="color:#a8a29e;font-weight:500">(ঐচ্ছিক / optional)</span></label>
+<input type="text" id="nm" autocomplete="name" placeholder="নাম লিখুন / Type your name">
+<label>ফাইল বেছে নিন / Choose files</label>
+<label class="pick" for="fl"><b>📁 ফাইল বেছে নিন / Choose file(s)</b>
+<span>ছবি, PDF, ডকুমেন্ট — একসাথে অনেকগুলোও হবে<br>Photos, PDF, documents — many at once is fine</span></label>
+<input type="file" id="fl" multiple>
+<div id="list"></div>
+<button class="send" id="send" disabled>পাঠান / Send</button>
+<div class="donebox" id="donebox">✅ Complete — 100%<br>সব ফাইল পৌঁছে গেছে! কাউন্টারে বলুন।<br>
+<span style="font-size:14.5px;font-weight:700">All files received — please tell the counter.</span></div>
+</div>
+<div class="foot">একই Wi-Fi-তে থাকুন পাঠানো শেষ না হওয়া পর্যন্ত<br>Stay on the same Wi-Fi until sending finishes</div>
+</div>
+<script>
+var TOKEN=%%TOKEN%%,MAXF=200*1024*1024,items=[],busy=false;
+var $=function(id){return document.getElementById(id)};
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
+function render(){
+ $('list').innerHTML=items.map(function(it,i){
+  var st=it.state==='done'?'<div class="st ok">✅ Complete — 100%</div>'
+   :it.state==='fail'?'<div class="st bad">❌ হয়নি / Failed — ' + esc(it.err||'') + '</div>'
+   :it.state==='sending'?'<div class="st">পাঠানো হচ্ছে / Sending… '+it.pct+'%</div>'
+   :'<div class="st">অপেক্ষা / Waiting</div>';
+  return '<div class="row"><span class="nm">'+esc(it.file.name)+'</span> <span class="sz">'+fmt(it.file.size)+'</span>'
+   +'<div class="barwrap"><div class="bar'+(it.state==='done'?' done':it.state==='fail'?' fail':'')+'" style="width:'+it.pct+'%"></div></div>'+st+'</div>'}).join('');
+ var pending=items.some(function(it){return it.state==='wait'||it.state==='fail'});
+ $('send').disabled=busy||!items.length||!pending;
+ $('send').textContent=busy?'পাঠানো হচ্ছে… / Sending…':(items.some(function(it){return it.state==='fail'})?'আবার পাঠান / Send again':'পাঠান / Send');
+}
+$('fl').addEventListener('change',function(){
+ items=Array.prototype.slice.call(this.files).map(function(f){
+  return {file:f,pct:0,state:f.size>MAXF?'fail':'wait',err:f.size>MAXF?'200 MB-এর বেশি / over 200 MB':''}});
+ $('donebox').style.display='none';render();
+});
+function sendOne(it){
+ return new Promise(function(resolve){
+  var fd=new FormData();
+  fd.append('name',$('nm').value.trim());
+  fd.append('file_size',String(it.file.size));
+  fd.append('file',it.file,it.file.name);
+  var x=new XMLHttpRequest();
+  x.open('POST','/upload?t='+encodeURIComponent(TOKEN));
+  x.upload.onprogress=function(e){if(e.lengthComputable){it.pct=Math.min(99,Math.round(e.loaded*100/e.total));render()}};
+  x.onload=function(){
+   var r=null;try{r=JSON.parse(x.responseText)}catch(e){}
+   if(x.status===200&&r&&r.ok&&r.files&&r.files.length){it.state='done';it.pct=100}
+   else{it.state='fail';it.err=(r&&r.errors&&r.errors[0])||('HTTP '+x.status)}
+   render();resolve();
+  };
+  x.onerror=function(){it.state='fail';it.err='Wi-Fi সংযোগ ছিন্ন / connection lost';render();resolve()};
+  it.state='sending';it.pct=0;render();x.send(fd);
+ });
+}
+$('send').addEventListener('click',async function(){
+ if(busy)return;busy=true;$('donebox').style.display='none';render();
+ for(var i=0;i<items.length;i++){var it=items[i];
+  if(it.state==='done'||it.file.size>MAXF)continue;
+  await sendOne(it);}
+ busy=false;render();
+ if(items.length&&items.every(function(it){return it.state==='done'}))$('donebox').style.display='block';
+});
+render();
+</script></body></html>"""
+
+CUSTOMER_DENIED = """<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digital Seva Kendra</title>
+<style>body{margin:0;font-family:system-ui,'Noto Sans Bengali',sans-serif;background:#FFF7F0;color:#1c1917}
+.c{max-width:440px;margin:12vh auto;padding:28px 22px;background:#fff;border-radius:20px;text-align:center;box-shadow:0 4px 20px rgba(0,0,0,.08);line-height:1.6}
+h1{font-size:20px}.o{color:#E64A0C;font-weight:900}</style></head><body><div class="c">
+<div class="o" style="font-size:22px">Digital Seva Kendra</div>
+<h1>কাউন্টারের QR কোডটি স্ক্যান করুন</h1>
+<p>Please scan the QR code shown at the counter.<br>দোকানের Wi-Fi-তে যুক্ত থাকতে হবে।</p>
+</div></body></html>"""
+
+
+class _MultipartStream:
+    """Streaming multipart reader: a 200 MB file never sits in memory."""
+
+    def __init__(self, rfile, remaining):
+        self.rfile, self.remaining, self.buf = rfile, remaining, b""
+
+    def _fill(self):
+        if self.remaining <= 0:
+            return False
+        chunk = self.rfile.read1(min(262144, self.remaining)) \
+            if hasattr(self.rfile, "read1") else self.rfile.read(min(262144, self.remaining))
+        if not chunk:
+            self.remaining = 0
+            return False
+        self.remaining -= len(chunk)
+        self.buf += chunk
+        return True
+
+    def read_exact(self, n):
+        while len(self.buf) < n:
+            if not self._fill():
+                break
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def read_until(self, marker, sink=None, limit=None):
+        """Bytes (or count, when sink is given) up to marker; marker is consumed."""
+        acc, total, keep = bytearray(), 0, len(marker) - 1
+        while True:
+            i = self.buf.find(marker)
+            if i >= 0:
+                piece, self.buf = self.buf[:i], self.buf[i + len(marker):]
+                if limit is not None and total + len(piece) > limit:
+                    raise ValueError("part too large")
+                if sink is not None:
+                    if piece:
+                        sink(piece)
+                    return total + len(piece)
+                acc += piece
+                return bytes(acc)
+            if len(self.buf) > keep:
+                piece, self.buf = self.buf[:-keep] if keep else self.buf, \
+                    self.buf[-keep:] if keep else b""
+                total += len(piece)
+                if limit is not None and total > limit:
+                    raise ValueError("part too large")
+                if sink is not None:
+                    sink(piece)
+                else:
+                    acc += piece
+            if not self._fill():
+                raise ValueError("unexpected end of upload")
+
+
 class WifiShare:
     """Wi-Fi file share: auto-discovery + resumable, checksum-verified transfer."""
 
@@ -2927,6 +3164,15 @@ class WifiShare:
         self.listening = False
         self.on_incoming = None      # set by the GUI: pop the window up so progress/Complete is seen
         self.on_complete = None      # set by the GUI: tray notification when a transfer completes
+        self.on_url_change = None    # v2.36: set by Api - push wifi_send URL to the bot (presence)
+        self.cust_token = secrets.token_urlsafe(18)   # v2.36 customer QR token (new every start)
+        self.cust_port = 0
+        self.cust_error = ""
+        self.cust_qr_img = ""
+        self.cust_last_folder = ""
+        self._cust_ip = ""
+        self._cust_ip_at = 0.0
+        self._cust_qr_url = ""
         self._started = False
         self._udp = None
         self._local_ips = set()
@@ -2971,6 +3217,8 @@ class WifiShare:
         threading.Thread(target=self._udp_loop, daemon=True).start()
         threading.Thread(target=self._tcp_loop, daemon=True).start()
         threading.Thread(target=self._announce_loop, daemon=True).start()
+        threading.Thread(target=self._customer_loop, daemon=True).start()   # v2.36 customer QR page
+        threading.Thread(target=self._cust_watcher, daemon=True).start()
 
     # ---------- discovery ----------
     def _discover_packet(self):
@@ -3083,6 +3331,7 @@ class WifiShare:
                     "recv_queue": [dict(x) for x in self.recv_queue],
                     "incoming": None, "last_msg": self.last_msg, "msg_seq": self.msg_seq,
                     "error": self.error, "listening": self.listening,
+                    "customer": self.customer_info(),
                     "save_dir": _wifi_save_dir()}
 
     def pick_files(self, window):
@@ -3130,6 +3379,374 @@ class WifiShare:
             return {"ok": True, "msg": "Opened " + folder, "folder": folder}
         except Exception as e:
             return {"ok": False, "msg": f"Could not open folder: {e}", "folder": folder}
+
+    # ---------- customer Wi-Fi Send (v2.36): local QR page, no internet ----------
+    def customer_url(self):
+        ip = self._cust_ip_cached()
+        if not ip or not self.cust_port:
+            return ""
+        return f"http://{ip}:{self.cust_port}/?t={self.cust_token}"
+
+    def _cust_ip_cached(self, force=False):
+        now = time.time()
+        if force or now - self._cust_ip_at > 15:
+            ip = _cust_lan_ip()
+            changed = ip != self._cust_ip and bool(ip or self._cust_ip)
+            self._cust_ip, self._cust_ip_at = ip, now
+            if changed and self.cust_port:
+                self._cust_url_changed()
+        return self._cust_ip
+
+    def _cust_url_changed(self):
+        url = self.customer_url()
+        if not url:
+            self._cust_qr_url = ""; self.cust_qr_img = ""
+        if url and url != self._cust_qr_url:
+            self._cust_qr_url = url
+            self.cust_qr_img = ""
+            threading.Thread(target=self._cust_make_qr, args=(url,), daemon=True).start()
+            self._log(f"Customer Wi-Fi Send ready: {url}")
+        if self.on_url_change:
+            try:
+                self.on_url_change()       # push wifi_send to the bot -> presence heartbeat
+            except Exception:
+                pass
+
+    def _cust_make_qr(self, url):
+        """QR PNG via the shop PC's existing Node 'qrcode' package (no new dep,
+        works offline). If Node/modules are missing the tab falls back to the
+        qrcodejs library the Agent page already loads, then to the plain URL."""
+        try:
+            node = node_exe()
+            if not node:
+                return
+            js = ("require('qrcode').toDataURL(process.argv[1],{margin:1,width:320},"
+                  "(e,u)=>{if(e)process.exit(1);console.log(u)})")
+            r = subprocess.run([node, "-e", js, url], cwd=app_dir(), capture_output=True,
+                               text=True, timeout=15, creationflags=CNW)
+            out = (r.stdout or "").strip()
+            if out.startswith("data:image/png;base64,") and self._cust_qr_url == url:
+                self.cust_qr_img = out
+        except Exception:
+            pass
+
+    def customer_info(self):
+        url = self.customer_url()
+        return {"url": url, "ip": self._cust_ip, "port": self.cust_port,
+                "qr_img": self.cust_qr_img, "error": self.cust_error,
+                "last_folder": self.cust_last_folder,
+                "save_dir": _cust_customer_dir()}
+
+    def rotate_customer_token(self):
+        self.cust_token = secrets.token_urlsafe(18)
+        self._cust_url_changed()
+        self._say("Customer Wi-Fi Send: new QR made - the old QR/link no longer works.")
+        return self.state()
+
+    def open_customer_folder(self):
+        folder = self.cust_last_folder or _cust_customer_dir()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if hasattr(os, "startfile"):
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+            return {"ok": True, "msg": "Opened " + folder, "folder": folder}
+        except Exception as e:
+            return {"ok": False, "msg": f"Could not open folder: {e}", "folder": folder}
+
+    def _cust_watcher(self):
+        while True:
+            time.sleep(30)
+            try:
+                self._cust_ip_cached(force=True)   # IP change -> new QR + presence update
+            except Exception:
+                pass
+
+    def _customer_loop(self):
+        wifi = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "DigitalSevaKendra"
+            sys_version = ""
+
+            def log_message(self, *a):
+                pass
+
+            def _lan_only(self):
+                try:
+                    a = ipaddress.ip_address(self.client_address[0])
+                except Exception:
+                    return False
+                return a.is_loopback or _is_rfc1918(self.client_address[0])
+
+            def _token_ok(self, qs):
+                given = (qs.get("t") or [""])[0]
+                return bool(given) and hmac.compare_digest(given, wifi.cust_token)
+
+            def _reply(self, code, body, ctype="text/html; charset=utf-8"):
+                data = body.encode("utf-8") if isinstance(body, str) else body
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("Content-Security-Policy",
+                                     "default-src 'none'; style-src 'unsafe-inline'; "
+                                     "script-src 'unsafe-inline'; connect-src 'self'; "
+                                     "img-src data:; base-uri 'none'; form-action 'self'")
+                    self.end_headers()
+                    self.wfile.write(data)
+                except Exception:
+                    pass
+                self.close_connection = True
+
+            def do_GET(self):
+                u = urlparse(self.path)
+                qs = parse_qs(u.query)
+                if not self._lan_only():
+                    return self._reply(403, CUSTOMER_DENIED)
+                if u.path == "/health":
+                    if not self._token_ok(qs):
+                        return self._reply(403, '{"ok":false}', "application/json")
+                    return self._reply(200, '{"ok":true,"shop":"Digital Seva Kendra"}',
+                                       "application/json")
+                if u.path not in ("/", "/index.html"):
+                    return self._reply(404, CUSTOMER_DENIED)   # no directory listing, ever
+                if not self._token_ok(qs):
+                    return self._reply(403, CUSTOMER_DENIED)
+                page = CUSTOMER_PAGE.replace("%%TOKEN%%", json.dumps(wifi.cust_token))
+                self._reply(200, page)
+
+            def do_POST(self):
+                u = urlparse(self.path)
+                qs = parse_qs(u.query)
+                if u.path != "/upload":
+                    return self._reply(404, '{"ok":false}', "application/json")
+                if not self._lan_only() or not self._token_ok(qs):
+                    return self._reply(403, '{"ok":false,"errors":["QR scan korun / scan the counter QR"]}',
+                                       "application/json")
+                ctype = self.headers.get("Content-Type") or ""
+                m = re.search(r"boundary=(?:\"([^\"]+)\"|([^;]+))", ctype)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except Exception:
+                    length = 0
+                if "multipart/form-data" not in ctype or not m or length <= 0:
+                    return self._reply(400, '{"ok":false,"errors":["bad upload"]}',
+                                       "application/json")
+                if length > CUST_MAX_TOTAL:
+                    return self._reply(413, '{"ok":false,"errors":["upload too large"]}',
+                                       "application/json")
+                boundary = (m.group(1) or m.group(2)).strip().encode()
+                try:
+                    result = wifi._cust_receive(self.rfile, boundary, length,
+                                                self.client_address[0])
+                except Exception as e:
+                    wifi._log(f"Customer Wi-Fi Send: upload error from "
+                              f"{self.client_address[0]}: {e}")
+                    return self._reply(400, json.dumps(
+                        {"ok": False, "errors": ["upload failed - abar chesta korun / try again"]}),
+                        "application/json")
+                code = 200 if result["files"] else 400
+                self._reply(code, json.dumps(result, ensure_ascii=False),
+                            "application/json; charset=utf-8")
+
+            # everything else: plain 404, nothing is listed or served
+            def _no(self):
+                self._reply(404, CUSTOMER_DENIED)
+            do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _no
+
+        srv = None
+        for port in range(CUST_PORT, CUST_PORT + 10):
+            try:
+                srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+                self.cust_port = port
+                break
+            except OSError:
+                continue
+        if srv is None:
+            self.cust_error = (f"Customer Wi-Fi Send could not start "
+                               f"(ports {CUST_PORT}-{CUST_PORT + 9} busy)")
+            self._log(self.cust_error)
+            return
+        srv.daemon_threads = True
+        # clear stale half-uploads from an earlier crash (only our own .incoming-*)
+        try:
+            base = _cust_customer_dir()
+            if os.path.isdir(base):
+                for n in os.listdir(base):
+                    p = os.path.join(base, n)
+                    if n.startswith(".incoming-") and os.path.isdir(p) \
+                            and time.time() - os.path.getmtime(p) > 86400:
+                        shutil.rmtree(p, ignore_errors=True)
+        except Exception:
+            pass
+        self._cust_ip_cached(force=True)
+        self._cust_url_changed()
+        srv.serve_forever()
+
+    def _cust_receive(self, rfile, boundary, length, client_ip):
+        """One multipart request -> files in Customer\\<name-date>\\. Streamed,
+        per-file 200 MB cap, sanitised names, executables refused."""
+        fields, saved, errors = {}, [], []
+        incoming = os.path.join(_cust_customer_dir(),
+                                ".incoming-" + uuid.uuid4().hex[:12])
+        os.makedirs(incoming, exist_ok=True)
+        stream = _MultipartStream(rfile, length)
+        marker = b"\r\n--" + boundary
+        shown = False
+        try:
+            stream.read_until(b"--" + boundary, limit=65536)   # preamble
+            tail = stream.read_exact(2)
+            n_files = 0
+            while tail == b"\r\n":
+                head = stream.read_until(b"\r\n\r\n", limit=65536).decode("utf-8", "replace")
+                disp = ""
+                for line in head.split("\r\n"):
+                    if line.lower().startswith("content-disposition:"):
+                        disp = line.split(":", 1)[1]
+                params = {}
+                for k, v in re.findall(r';\s*([A-Za-z0-9_-]+)(?:\*)?="([^"]*)"', disp):
+                    params[k.lower()] = v
+                star = re.search(r";\s*filename\*=UTF-8''([^;]+)", disp, re.I)
+                if star:
+                    params["filename"] = unquote(star.group(1).strip())
+                fname_raw = params.get("filename")
+                if fname_raw is None:                            # plain form field
+                    val = stream.read_until(marker, limit=8192)
+                    fields[params.get("name", "")] = val.decode("utf-8", "replace").strip()
+                    tail = stream.read_exact(2)
+                    continue
+                # ---- one file part ----
+                n_files += 1
+                fname = _wifi_safe_name(fname_raw)
+                ext = fname.rpartition(".")[2].lower() if "." in fname else ""
+                who = _cust_safe_person(fields.get("name")) if fields.get("name") \
+                    else "Customer (Wi-Fi)"
+                expected = 0
+                try:
+                    expected = int(fields.pop("file_size", 0) or 0)
+                except Exception:
+                    expected = 0
+                if not (0 < expected <= CUST_MAX_FILE):
+                    expected = 0
+                refuse = ""
+                if not fname_raw.strip():
+                    refuse = "empty"
+                elif n_files > CUST_MAX_FILES:
+                    refuse = f"{fname}: too many files (max {CUST_MAX_FILES})"
+                elif ext in CUST_BLOCKED_EXT:
+                    refuse = f"{fname}: ei dhoroner file neoya hoy na / this file type is not accepted"
+                key = "cust-" + uuid.uuid4().hex[:12]
+                if not refuse:
+                    if not shown:
+                        shown = True
+                        if self.on_incoming:
+                            try:
+                                self.on_incoming()   # pop the Agent up: progress/Complete seen
+                            except Exception:
+                                pass
+                    self._set_recv_item(key, file=fname, size=expected, received=0,
+                                        percent=0, status="receiving", **{"from": who})
+                    self._set_recv(active=True, file=fname, received=0, size=expected,
+                                   percent=0, done=False, status="receiving", saved="",
+                                   msg=f"Receiving {fname} from {who} (customer Wi-Fi)…",
+                                   **{"from": who})
+                    self._log(f"Customer Wi-Fi Send: receiving {fname} from {who} ({client_ip})")
+                tmp = os.path.join(incoming, uuid.uuid4().hex[:10] + ".part")
+                got = [0]
+                out = None if refuse else open(tmp, "wb")
+                last_push = [0.0]
+
+                def sink(chunk, out=out, got=got, key=key, fname=fname,
+                         expected=expected, who=who, last_push=last_push):
+                    got[0] += len(chunk)
+                    if out is not None and got[0] <= CUST_MAX_FILE:
+                        out.write(chunk)
+                    now = time.time()
+                    if out is not None and now - last_push[0] > 0.4:
+                        last_push[0] = now
+                        self._set_recv_item(key, received=min(got[0], CUST_MAX_FILE),
+                                            size=expected)
+                        self._set_recv(received=min(got[0], CUST_MAX_FILE), size=expected)
+
+                try:
+                    stream.read_until(marker, sink=sink)
+                finally:
+                    if out is not None:
+                        out.flush()
+                        try:
+                            os.fsync(out.fileno())
+                        except Exception:
+                            pass
+                        out.close()
+                tail = stream.read_exact(2)
+                if refuse:
+                    if refuse != "empty":
+                        errors.append(refuse)
+                    continue
+                if got[0] > CUST_MAX_FILE:
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    self._set_recv_item(key, status="failed", received=0, percent=0)
+                    errors.append(f"{fname}: 200 MB-er beshi / over 200 MB")
+                    continue
+                if got[0] == 0:
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    self._set_recv_item(key, status="failed", percent=0)
+                    errors.append(f"{fname}: khali file / empty file")
+                    continue
+                saved.append({"tmp": tmp, "name": fname, "size": got[0], "key": key})
+                self._set_recv_item(key, file=fname, received=got[0], size=got[0],
+                                    percent=100, status="complete")
+            # ---- move the batch into Customer\<name-date>\ ----
+            who = _cust_safe_person(fields.get("name"))
+            folder_name = ""
+            out_files = []
+            if saved:
+                stamp = time.strftime("%Y-%m-%d_%H%M%S")
+                folder_name = f"{who}-{stamp}"
+                folder = os.path.join(_cust_customer_dir(), folder_name)
+                n = 1
+                while os.path.exists(folder):
+                    n += 1
+                    folder_name = f"{who}-{stamp} ({n})"
+                    folder = os.path.join(_cust_customer_dir(), folder_name)
+                os.makedirs(folder)
+                for it in saved:
+                    final = _wifi_dedupe_path(folder, it["name"])
+                    os.replace(it["tmp"], final)
+                    it["saved"] = final
+                    out_files.append({"name": os.path.basename(final), "size": it["size"]})
+                    self._set_recv_item(it["key"], file=os.path.basename(final),
+                                        received=it["size"], size=it["size"], percent=100,
+                                        status="complete", saved=final, **{"from": who})
+                self.cust_last_folder = folder
+                last = saved[-1]
+                self._set_recv(active=False, file=os.path.basename(last["saved"]),
+                               received=last["size"], size=last["size"], percent=100,
+                               done=True, status="complete", saved=last["saved"],
+                               msg=f"✅ Complete — Received {len(saved)} file(s) from {who} (100%)",
+                               **{"from": who})
+                self._complete(f"✅ Complete — Customer {who} sent {len(saved)} file(s) "
+                               f"by Wi-Fi (100%) - saved in Downloads\\RajeshShare\\Customer\\{folder_name}")
+            else:
+                self._set_recv(active=False)
+            return {"ok": bool(out_files), "files": out_files, "errors": errors,
+                    "folder": folder_name}
+        finally:
+            shutil.rmtree(incoming, ignore_errors=True)
 
     # ---------- sender ----------
     def send(self, ip, port=WIFI_TCP_PORT):
@@ -3477,7 +4094,9 @@ class Api:
         if not self._cfg.get("tg_pin"): self._cfg["tg_pin"] = self._new_pin(); save_cfg(self._cfg)
         threading.Thread(target=self._tg_alert_loop, daemon=True).start()        # alerts to the owner's Telegram
         self._window = None
-        self._wifi = WifiShare(st.log); self._wifi.start()   # v2.35 Wi-Fi Share (auto-discovery + auto-accept receiver)
+        self._wifi = WifiShare(st.log); self._wifi.start()   # v2.35 Wi-Fi Share + v2.36 customer QR page
+        self._wifi.on_url_change = lambda: self._wa.push_cfg()   # wifi_send URL -> bot -> presence heartbeat
+        self._wa.push_cfg()
         self._pp_preview_done = set(); self._pp_preview_tries = {}
         threading.Thread(target=self._pp_preview_loop, daemon=True).start()      # V2.18 WhatsApp passport preview -> customer confirmation
 
@@ -3504,6 +4123,12 @@ class Api:
 
     def wifi_open_folder(self):
         return self._wifi.open_folder()
+
+    def wifi_customer_new_qr(self):
+        return self._wifi.rotate_customer_token()
+
+    def wifi_open_customer_folder(self):
+        return self._wifi.open_customer_folder()
 
     def _on_printers(self):
         a, c = self._agent, self._cfg
@@ -4376,7 +5001,12 @@ class Api:
 
     # ---- shop switch / customer messages / daily report (WhatsApp tab)
     def _wa_payload(self):
-        return wa_payload(self._cfg, self._mirror.prices, self._agent.shop)
+        p = wa_payload(self._cfg, self._mirror.prices, self._agent.shop)
+        try:
+            p["wifi_send"] = self._wifi.customer_url()   # v2.36: LAN URL for presence heartbeat
+        except Exception:
+            p["wifi_send"] = ""
+        return p
 
     def _wa_cfg_view(self):
         c = self._cfg
@@ -5262,6 +5892,13 @@ html.paused .fade,html.paused .pulse{animation:none}
 .wifi-qrow .qp{font-weight:900;white-space:nowrap}
 .wifi-qrow.complete{border-color:#16a34a;background:#f0fdf4;color:#14532d}
 .wifi-qrow.complete .qp,.wifi-qrow.complete .qs{color:#15803d}
+.cust-wrap{display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+.cust-qr{width:232px;height:232px;flex:none;background:#fff;border:1.5px solid var(--line2);border-radius:18px;display:flex;align-items:center;justify-content:center;padding:10px;text-align:center}
+.cust-qr img{width:210px;height:210px;display:block}
+.cust-qr canvas,.cust-qr table{margin:auto}
+.cust-side{flex:1;min-width:260px}
+.cust-url{font-family:ui-monospace,Consolas,monospace;font-size:15px;font-weight:800;word-break:break-all;background:var(--orange-soft,#FFF3EC);border:1.5px solid var(--line2);border-radius:12px;padding:11px 13px;margin:10px 0}
+.cust-steps{margin:8px 0 4px;padding-left:20px;line-height:1.65;font-size:14px}
 .toast-ok{background:#15803d!important;color:#fff!important}
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol></defs></svg>
 <div class="shell">
@@ -5519,6 +6156,22 @@ html.paused .fade,html.paused .pulse{animation:none}
   <div class="page hidden" id="pWifi">
    <div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div>
    <div class="card glass fade">
+     <div class="ch"><span class="ci">📲</span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
+     <div class="cust-wrap">
+       <div class="cust-qr" id="custQr"><p class="wifi-note">Starting…</p></div>
+       <div class="cust-side">
+         <ol class="cust-steps">
+           <li>Customer joins the <b>shop Wi-Fi</b> and scans this QR with the phone camera.</li>
+           <li>They choose file(s), write their name (optional) and tap <b>Send</b>.</li>
+           <li>Files arrive here directly — <b>Complete 100%</b> — saved in <b>Downloads\RajeshShare\Customer</b>.</li>
+         </ol>
+         <div class="cust-url" id="custUrl">Starting the local page…</div>
+         <p class="wifi-note" id="custNote">Max 200 MB per file. The QR/link changes every time the Agent restarts — press <b>New QR</b> to cancel the old one at once.</p>
+         <div class="btnbar"><button class="btn pri" id="custOpenFolder">📂 Open customer folder</button><button class="btn" id="custNewQr">↻ New QR</button></div>
+       </div>
+     </div>
+   </div>
+   <div class="card glass fade" style="margin-top:14px">
      <div class="ch"><span class="ci">📶</span><div><h2>Devices nearby</h2><p id="wifiMe">This PC is visible automatically while the Agent runs.</p></div></div>
      <div id="wifiDevices"><p class="wifi-note">Searching… open the Android Agent on the phone (same Wi-Fi) and it will appear here by itself.</p></div>
      <div class="btnbar"><button class="btn" id="wifiDiscover">↻ Discover devices</button></div>
@@ -5544,7 +6197,7 @@ html.paused .fade,html.paused .pulse{animation:none}
      </div>
      <div class="btnbar"><button class="btn pri" id="wifiOpenFolder">📂 Open received folder</button></div>
      <p class="wifi-note" id="wifiLast"></p>
-     <p class="wifi-note">⚠ First time, Windows Firewall may ask — press <b>Allow access</b> and tick <b>Private networks</b>. If no device appears: both devices must be on the same Wi-Fi, and the network should be set to <b>Private</b> (Windows Settings → Network), not Public.</p>
+     <p class="wifi-note">⚠ First time, Windows Firewall may ask (Wi-Fi Share + customer page) — press <b>Allow access</b> and tick <b>Private networks</b>. If no device appears: both devices must be on the same Wi-Fi, and the network should be set to <b>Private</b> (Windows Settings → Network), not Public.</p>
    </div>
   </div>
 
@@ -6020,7 +6673,7 @@ function render(){
 let active=true,tick=null,busy=false;
 
 /* ---------- Wi-Fi Share (v2.35) ---------- */
-let wifiSel="",wifiSig="",wifiMsgSeq=0,wifiBusy=false;
+let wifiSel="",wifiSig="",wifiMsgSeq=0,wifiBusy=false,custSig="";
 function fmtSize(n){n=+n||0;if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"}
 async function wifiPoll(){if(!A()||!A().wifi_state)return;try{renderWifi(await A().wifi_state())}catch(e){}}
 function wifiQueueHtml(q,kind){
@@ -6041,6 +6694,16 @@ function renderWifi(w){
   if(w.msg_seq&&w.msg_seq!==wifiMsgSeq){const first=wifiMsgSeq===0;wifiMsgSeq=w.msg_seq;
     if(!first&&w.last_msg){const ok=w.last_msg.indexOf("✅ Complete")===0;toast(w.last_msg,ok);if(ok)try{beep()}catch(e){}}}
   if(tab!=="wifi")return;
+  {const c=w.customer||{},sig=(c.url||"")+"|"+(c.qr_img?"img":"")+"|"+(c.error||"");
+   if(sig!==custSig){custSig=sig;
+     $("custUrl").textContent=c.url||c.error||"No Wi-Fi/LAN address yet — connect this PC to the shop Wi-Fi.";
+     const q=$("custQr");q.innerHTML="";
+     if(c.qr_img){const i=document.createElement("img");i.src=c.qr_img;i.alt="Customer Wi-Fi Send QR";q.appendChild(i)}
+     else if(c.url&&window.QRCode){try{new QRCode(q,{text:c.url,width:210,height:210,correctLevel:QRCode.CorrectLevel.M})}catch(e){q.innerHTML='<p class="wifi-note">QR could not be drawn — customer can type the link below.</p>'}}
+     else q.innerHTML='<p class="wifi-note">'+(c.url?"QR library could not load (internet?) — customer can type the link below.":"Waiting for Wi-Fi…")+"</p>";
+   }
+   $("custNote").textContent=(c.last_folder?("Last customer folder: "+c.last_folder+" · "):"")+"Max 200 MB per file. The QR/link changes every time the Agent restarts — press New QR to cancel the old one at once.";
+  }
   $("wifiMe").textContent="This PC: "+w.name+" · visible automatically while the Agent runs · saves to "+w.save_dir;
   const devs=w.devices||[];
   if(!devs.some(d=>d.ip+"|"+d.port===wifiSel))wifiSel=devs.length?devs[0].ip+"|"+devs[0].port:"";
@@ -6074,6 +6737,8 @@ function renderWifi(w){
 $("wifiDiscover").onclick=async()=>{if(wifiBusy||!A())return;wifiBusy=true;$("wifiDiscover").textContent="Searching…";try{renderWifi(await A().wifi_discover())}catch(e){}wifiBusy=false;$("wifiDiscover").textContent="↻ Discover devices"};
 $("wifiPick").onclick=async()=>{if(!A())return;try{wifiSig="";renderWifi(await A().wifi_pick_files())}catch(e){}};
 $("wifiSend").onclick=async()=>{if(!A()||!wifiSel)return;const p=wifiSel.split("|");try{const r=await A().wifi_send(p[0],+p[1]||47832);if(r&&r.msg)toast(r.msg);wifiPoll()}catch(e){}};
+$("custOpenFolder").onclick=async()=>{if(!A()||!A().wifi_open_customer_folder)return;try{const r=await A().wifi_open_customer_folder();if(r&&r.msg)toast(r.msg,!!r.ok)}catch(e){toast("Could not open folder")}};
+$("custNewQr").onclick=async()=>{if(!A()||!A().wifi_customer_new_qr)return;try{custSig="";renderWifi(await A().wifi_customer_new_qr());toast("New QR made — old QR/link stopped",true)}catch(e){}};
 $("wifiOpenFolder").onclick=async()=>{if(!A()||!A().wifi_open_folder)return;try{const r=await A().wifi_open_folder();if(r&&r.msg)toast(r.msg,!!r.ok)}catch(e){toast("Could not open folder")}};
 setInterval(wifiPoll,900);wifiPoll();
 

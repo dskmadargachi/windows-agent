@@ -269,7 +269,7 @@ async function poll() {
 // ---------------------------------------------------------------- WhatsApp bridge
 let waState = 'starting', waNumber = '', waClient = null;
 // ---- shop open/closed switch + the shop's own messages (pushed live from the Windows Agent's WhatsApp tab:  "cfg {json}") ----
-let WS = { closed: false, msgClosed: '', welcome: '', price: '', ready: '' };
+let WS = { closed: false, msgClosed: '', welcome: '', price: '', ready: '', wifi_send: '' };   // v2.36 wifi_send = customer LAN URL from the Python Agent (cfg)
 const DEFAULT_CLOSED = '🌙 *দোকান এখন বন্ধ আছে।*\nদোকান খোলা থাকে প্রতিদিন সকাল ৭:৩০ থেকে রাত ৮টা পর্যন্ত। অনুগ্রহ করে খোলার সময় আবার মেসেজ করুন।\n_The shop is closed now. We are open daily from 7:30 AM to 8:00 PM. Please message us during opening hours._';
 const fillTpl = (t, v) => String(t).replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m));
 const PRICE_RX = /(দাম|রেট|কত\s*টাকা)|\b(prices?|rates?|rate\s*list|charges?|cost|how\s*much)\b/i;
@@ -308,7 +308,11 @@ async function postStatus(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.35' }, timeout: 10000 });
+      // v2.36: wifi_send lets rajeshshop.in's Wi-Fi Send button open the local
+      // customer page directly. Only a private-LAN URL with token is ever sent;
+      // anything else becomes null. Extra field - old websites simply ignore it.
+      const wifiSend = /^http:\/\/(?:192\.168|10|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:\d{2,5}\/\?t=[A-Za-z0-9_-]+$/.test(WS.wifi_send || '') ? WS.wifi_send : null;
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.36', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);

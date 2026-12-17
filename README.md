@@ -7,6 +7,7 @@ Shop-PC agent for [rajeshshop.in](https://rajeshshop.in) (Digital Seva Kendra ·
 - Digitally signed PDFs (e-Aadhaar etc.) verified, signature badge stamped before print
 - Passport photo sheets, ID/PVC, A3, printer profiles, reprint hold 60 minutes
 - Cash orders never auto-print before "Cash Received"; P2P always first priority
+- Customer Wi-Fi Send (v2.36): Wi-Fi Share tab QR → customer on shop Wi-Fi sends files (no internet) to `Downloads\RajeshShare\Customer\<name-date>`; token link, LAN-only, 200 MB/file; `wifi_send` LAN URL rides the presence heartbeat for rajeshshop.in's Wi-Fi Send button
 
 ## Automatic EXE build
 
