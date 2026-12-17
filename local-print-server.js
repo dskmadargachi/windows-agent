@@ -313,7 +313,7 @@ async function postStatus(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.36', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.37', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);

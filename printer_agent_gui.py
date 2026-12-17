@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.36  -  rajeshshop.in
+Windows Agent (GUI) v2.37  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.36"
+APP_VERSION = "2.37"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2909,12 +2909,12 @@ def _sha256_of(path):
 # the customer scans it, picks file(s), taps Send, and the files land in
 # Downloads\RajeshShare\Customer\<name-date>\ with the usual 100% Complete
 # status/toast/tray notification. Security: random per-start token in the URL
-# (rotatable with "New QR"), private/LAN client IPs only, 200 MB per file,
+# (rotatable with "New QR"), private/LAN client IPs only, no size limit (v2.37),
 # sanitised names, executable types refused, no directory listing - every
 # other path is a plain 404.
 CUST_PORT = 8765
-CUST_MAX_FILE = 200 * 1024 * 1024          # 200 MB per file
-CUST_MAX_TOTAL = 2 * 1024 * 1024 * 1024    # one request (the page sends one file per request)
+# v2.37: NO size limit - unlimited file size, streamed chunk-by-chunk to disk
+# (never held in RAM), so a huge file only needs free disk space on the PC.
 CUST_MAX_FILES = 50
 CUST_BLOCKED_EXT = {"exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "vbe",
                     "js", "jse", "jar", "lnk", "hta", "reg", "dll", "sh", "apk"}
@@ -2974,73 +2974,151 @@ def _cust_lan_ip():
 
 CUSTOMER_PAGE = """<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Digital Seva Kendra — ফাইল পাঠান / Send files</title>
+<meta name="theme-color" content="#C2410C">
+<title>Wi-Fi Send – দোকানের Wi-Fi দিয়ে ফাইল পাঠান | rajeshshop.in</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans Bengali',sans-serif;background:#FFF7F0;color:#1c1917}
-.wrap{max-width:520px;margin:0 auto;padding:18px 16px 40px}
-.head{background:linear-gradient(135deg,#FF5A1F,#E64A0C);color:#fff;border-radius:20px;padding:22px 20px;text-align:center;box-shadow:0 10px 30px rgba(230,74,12,.28)}
-.head .shop{font-size:26px;font-weight:900;letter-spacing:.2px}
-.head .sub{font-size:14px;opacity:.95;margin-top:4px;line-height:1.5}
-.head .dom{display:inline-block;margin-top:10px;background:rgba(255,255,255,.18);padding:4px 14px;border-radius:999px;font-weight:800;font-size:14px}
-.card{background:#fff;border-radius:20px;padding:20px;margin-top:16px;box-shadow:0 4px 20px rgba(0,0,0,.07)}
-h1{font-size:21px;margin:0 0 6px}.hint{color:#78716c;font-size:14px;line-height:1.55;margin:0 0 16px}
-label{display:block;font-weight:700;font-size:14.5px;margin:14px 0 7px}
-input[type=text]{width:100%;padding:13px 14px;border:1.5px solid #e7e5e4;border-radius:13px;font-size:16px;font-family:inherit}
-input[type=text]:focus{outline:none;border-color:#FF5A1F}
-.pick{display:block;width:100%;padding:26px 16px;border:2px dashed #FFB38A;background:#FFF3EC;border-radius:16px;text-align:center;cursor:pointer}
-.pick b{font-size:17px;color:#C2410C}.pick span{display:block;color:#78716c;font-size:13.5px;margin-top:5px;line-height:1.5}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+:root{--ink:#1c1917;--mut:#57534e;--line:#e7e0d8;--card:#fff;--bg:#faf6f1;--or:#ea580c;--ord:#c2410c;--soft:#fff1e6;--ok:#15803d;--okbg:#f0fdf4;--bad:#b91c1c;--badbg:#fef2f2}
+@media(prefers-color-scheme:dark){:root{--ink:#f5f0ea;--mut:#b8aea2;--line:#3a332c;--card:#221d18;--bg:#171310;--soft:#33241a;--okbg:#12271a;--badbg:#2b1414}}
+body{font-family:Figtree,'Hind Siliguri',system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans Bengali',sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:12px 16px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.top .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#f97316,#c2410c);display:grid;place-items:center;color:#fff;flex:none}
+.top b{font-size:17px}.top small{display:block;color:var(--mut);font-weight:600;font-size:12px;line-height:1.2}
+.top .sp{flex:1}
+.lang{border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:8px 14px;font:inherit;font-weight:700;cursor:pointer;min-height:40px}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px 40px}
+.hero{text-align:center;padding:14px 6px 6px}
+.hero .ic{width:76px;height:76px;margin:0 auto 12px;border-radius:24px;background:linear-gradient(135deg,#f97316,#c2410c);display:grid;place-items:center;color:#fff;box-shadow:0 12px 28px rgba(234,88,12,.32)}
+.hero h1{font-size:30px;line-height:1.2}
+.hero p{color:var(--mut);margin-top:8px;font-size:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px;margin-top:16px;box-shadow:0 2px 10px rgba(28,25,23,.05)}
+.status{display:flex;gap:13px;align-items:flex-start}
+.dot{width:15px;height:15px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 5px color-mix(in srgb,var(--ok) 18%,transparent);flex:none;margin-top:5px}
+.status b{font-size:17px}.status p{color:var(--mut);margin-top:3px}
+h2{font-size:19px;margin-bottom:4px}
+label{display:block;font-weight:700;margin:15px 0 6px}
+label .opt{color:var(--mut);font-weight:600;font-size:14px}
+input[type=text]{width:100%;min-height:52px;border:1.5px solid var(--line);border-radius:13px;background:var(--bg);color:var(--ink);font:inherit;font-size:17px;padding:10px 13px}
+input[type=text]:focus{outline:2px solid var(--or);outline-offset:1px;border-color:var(--or)}
+.pick{display:flex;flex-direction:column;align-items:center;gap:7px;width:100%;padding:28px 16px;border:2px dashed color-mix(in srgb,var(--or) 45%,var(--line));background:var(--soft);border-radius:16px;text-align:center;cursor:pointer;margin:0;transition:border-color .15s,background .15s}
+.pick:active{border-color:var(--or)}
+.pick .pic{width:54px;height:54px;border-radius:17px;background:linear-gradient(135deg,#f97316,#c2410c);display:grid;place-items:center;color:#fff;box-shadow:0 8px 20px rgba(234,88,12,.3)}
+.pick b{font-size:17.5px;color:var(--ord)}
+.pick span{color:var(--mut);font-size:14px;line-height:1.5;font-weight:500}
 input[type=file]{display:none}
-.row{padding:11px 2px;border-bottom:1px solid #f5f5f4;font-size:14.5px}
-.row .nm{font-weight:700;word-break:break-all}.row .sz{color:#78716c;font-size:12.5px}
-.barwrap{height:12px;background:#f5f5f4;border-radius:999px;overflow:hidden;margin-top:8px}
-.bar{height:100%;width:0;background:#FF5A1F;border-radius:999px;transition:width .25s}
-.bar.done{background:#16a34a}.bar.fail{background:#dc2626}
-.st{font-size:13px;margin-top:5px;color:#78716c}.st.ok{color:#15803d;font-weight:800}.st.bad{color:#dc2626;font-weight:700}
-.send{width:100%;margin-top:18px;padding:16px;border:0;border-radius:15px;background:#FF5A1F;color:#fff;font-size:18px;font-weight:900;cursor:pointer;font-family:inherit}
-.send:disabled{background:#d6d3d1;cursor:default}
-.donebox{display:none;margin-top:16px;background:#f0fdf4;border:1.5px solid #16a34a;color:#14532d;border-radius:16px;padding:18px;text-align:center;font-size:18px;font-weight:900;line-height:1.5}
-.foot{text-align:center;color:#a8a29e;font-size:12.5px;margin-top:18px;line-height:1.6}
-</style></head><body><div class="wrap">
-<div class="head"><div class="shop">Digital Seva Kendra</div>
-<div class="sub">কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি<br>Opposite Kartik Mandir, Madargachi, Karandighi</div>
-<div class="dom">rajeshshop.in</div></div>
-<div class="card">
-<h1>📤 ফাইল পাঠান / Send your files</h1>
-<p class="hint">দোকানের Wi-Fi-তেই ফাইল সরাসরি কাউন্টারের কম্পিউটারে যাবে — ইন্টারনেট লাগবে না।<br>
-Files go straight to the counter PC on the shop Wi-Fi — no internet needed. Max 200 MB per file.</p>
-<label for="nm">আপনার নাম / Your name <span style="color:#a8a29e;font-weight:500">(ঐচ্ছিক / optional)</span></label>
-<input type="text" id="nm" autocomplete="name" placeholder="নাম লিখুন / Type your name">
-<label>ফাইল বেছে নিন / Choose files</label>
-<label class="pick" for="fl"><b>📁 ফাইল বেছে নিন / Choose file(s)</b>
-<span>ছবি, PDF, ডকুমেন্ট — একসাথে অনেকগুলোও হবে<br>Photos, PDF, documents — many at once is fine</span></label>
+.sum{display:none;margin-top:14px;color:var(--mut);font-size:14px;font-weight:700}
+.row{display:flex;gap:12px;padding:13px 0;border-top:1px dashed var(--line);align-items:flex-start}
+.row:first-child{border-top:0}
+.fic{width:42px;height:42px;flex:none;border-radius:13px;background:var(--soft);color:var(--ord);display:grid;place-items:center}
+.row .mid{flex:1;min-width:0}
+.row .nm{font-weight:700;word-break:break-all;line-height:1.35}
+.row .sz{color:var(--mut);font-size:13px;font-weight:600}
+.barwrap{height:9px;background:color-mix(in srgb,var(--line) 55%,transparent);border-radius:999px;overflow:hidden;margin-top:8px}
+.bar{height:100%;width:0;background:linear-gradient(90deg,#f97316,#ea580c);border-radius:999px;transition:width .25s}
+.bar.done{background:var(--ok)}.bar.fail{background:var(--bad)}
+.st{display:flex;align-items:center;gap:5px;font-size:13.5px;margin-top:6px;color:var(--mut);font-weight:600}
+.st.ok{color:var(--ok);font-weight:800}.st.bad{color:var(--bad);font-weight:700}
+.rm{flex:none;width:34px;height:34px;border:1.5px solid var(--line);background:var(--card);color:var(--mut);border-radius:11px;display:grid;place-items:center;cursor:pointer;padding:0}
+.bigbtn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:58px;margin-top:16px;border:0;border-radius:16px;background:linear-gradient(135deg,#f97316,#c2410c);color:#fff;font:inherit;font-size:18px;font-weight:800;cursor:pointer;box-shadow:0 10px 24px rgba(234,88,12,.3)}
+.bigbtn:active{transform:scale(.99)}
+.bigbtn:disabled{background:color-mix(in srgb,var(--line) 80%,var(--mut));box-shadow:none;cursor:default;transform:none}
+.donebox{display:none;margin-top:16px;background:var(--okbg);border:1.5px solid var(--ok);border-radius:16px;padding:20px 18px;text-align:center}
+.donebox .ck{width:56px;height:56px;margin:0 auto 9px;border-radius:50%;background:var(--ok);color:#fff;display:grid;place-items:center}
+.donebox b{font-size:19px;display:block;line-height:1.4}
+.donebox span{color:var(--mut);font-size:15px;font-weight:600}
+.step{display:flex;gap:13px;padding:11px 0;border-top:1px dashed var(--line)}
+.step:first-of-type{border-top:0;padding-top:8px}
+.num{width:34px;height:34px;flex:none;border-radius:12px;background:var(--soft);color:var(--ord);display:grid;place-items:center;font-weight:800}
+.step b{display:block}.step p{color:var(--mut);font-size:15px}
+.foot{text-align:center;color:var(--mut);font-size:14px;margin-top:24px;line-height:1.7}
+@media(max-width:420px){.hero h1{font-size:26px}}
+</style></head><body>
+<header class="top"><span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0"/><circle cx="12" cy="19.4" r="1.4" fill="currentColor" stroke="none"/></svg></span><span><b>rajeshshop.in</b><small>Digital Seva Kendra</small></span><span class="sp"></span><button class="lang" id="langBtn" type="button">English</button></header>
+<main class="wrap">
+<section class="hero">
+<div class="ic" aria-hidden="true"><svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0"/><circle cx="12" cy="19.4" r="1.3" fill="currentColor" stroke="none"/></svg></div>
+<h1>Wi-Fi Send</h1>
+<p data-bn="দোকানে আছেন? শপের Wi-Fi দিয়ে সরাসরি ফাইল পাঠান — ইন্টারনেট ছাড়াই, খুব তাড়াতাড়ি প্রিন্ট হবে।" data-en="At the shop? Send your file directly over the shop Wi-Fi — no internet needed, printing is much faster.">দোকানে আছেন? শপের Wi-Fi দিয়ে সরাসরি ফাইল পাঠান — ইন্টারনেট ছাড়াই, খুব তাড়াতাড়ি প্রিন্ট হবে।</p>
+</section>
+
+<section class="card" aria-live="polite">
+<div class="status"><span class="dot"></span><div><b data-bn="শপের Wi-Fi-তে যুক্ত আছেন" data-en="Connected to the shop Wi-Fi">শপের Wi-Fi-তে যুক্ত আছেন</b><p data-bn="ফাইল সরাসরি কাউন্টারের কম্পিউটারে যাবে। পাঠানো শেষ না হওয়া পর্যন্ত এই Wi-Fi-তেই থাকুন।" data-en="Files go straight to the counter PC. Stay on this Wi-Fi until sending finishes.">ফাইল সরাসরি কাউন্টারের কম্পিউটারে যাবে। পাঠানো শেষ না হওয়া পর্যন্ত এই Wi-Fi-তেই থাকুন।</p></div></div>
+</section>
+
+<section class="card">
+<h2 data-bn="ফাইল পাঠান" data-en="Send your files">ফাইল পাঠান</h2>
+<label for="nm"><span data-bn="আপনার নাম" data-en="Your name">আপনার নাম</span> <span class="opt" data-bn="(ঐচ্ছিক)" data-en="(optional)">(ঐচ্ছিক)</span></label>
+<input type="text" id="nm" autocomplete="name" placeholder="নাম লিখুন" data-ph-bn="নাম লিখুন" data-ph-en="Type your name">
+<label data-bn="ফাইল বেছে নিন" data-en="Choose files">ফাইল বেছে নিন</label>
+<label class="pick" for="fl">
+<span class="pic" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4.5 4.5M12 4 7.5 8.5"/><path d="M4 16.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-2.5"/></svg></span>
+<b data-bn="ফাইল বেছে নিন" data-en="Choose file(s)">ফাইল বেছে নিন</b>
+<span data-bn="ছবি, PDF, ডকুমেন্ট — একসাথে অনেকগুলোও হবে। কোনো সাইজ সীমা নেই।" data-en="Photos, PDF, documents — many at once is fine. No size limit.">ছবি, PDF, ডকুমেন্ট — একসাথে অনেকগুলোও হবে। কোনো সাইজ সীমা নেই।</span>
+</label>
 <input type="file" id="fl" multiple>
+<div class="sum" id="sum"></div>
 <div id="list"></div>
-<button class="send" id="send" disabled>পাঠান / Send</button>
-<div class="donebox" id="donebox">✅ Complete — 100%<br>সব ফাইল পৌঁছে গেছে! কাউন্টারে বলুন।<br>
-<span style="font-size:14.5px;font-weight:700">All files received — please tell the counter.</span></div>
+<button class="bigbtn" id="send" disabled><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10.5 13.5M21 3l-6.8 18-3.7-7.5L3 9.8 21 3z"/></svg><span id="sendLbl">পাঠান</span></button>
+<div class="donebox" id="donebox">
+<div class="ck" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg></div>
+<b data-bn="Complete — 100% · সব ফাইল পৌঁছে গেছে!" data-en="Complete — 100% · All files received!">Complete — 100% · সব ফাইল পৌঁছে গেছে!</b>
+<span data-bn="কাউন্টারে আপনার নাম বললেই প্রিন্ট পেয়ে যাবেন।" data-en="Tell your name at the counter to collect the print.">কাউন্টারে আপনার নাম বললেই প্রিন্ট পেয়ে যাবেন।</span>
 </div>
-<div class="foot">একই Wi-Fi-তে থাকুন পাঠানো শেষ না হওয়া পর্যন্ত<br>Stay on the same Wi-Fi until sending finishes</div>
-</div>
+</section>
+
+<section class="card">
+<h2 data-bn="কীভাবে পাঠাবেন" data-en="How to send">কীভাবে পাঠাবেন</h2>
+<div class="step"><span class="num">১</span><div><b data-bn="ফাইল বেছে নিন" data-en="Choose your files">ফাইল বেছে নিন</b><p data-bn="উপরে চাপ দিয়ে PDF বা ছবি বেছে নিন — একসাথে অনেকগুলোও হবে।" data-en="Tap above and pick your PDF or photos — many at once is fine.">উপরে চাপ দিয়ে PDF বা ছবি বেছে নিন — একসাথে অনেকগুলোও হবে।</p></div></div>
+<div class="step"><span class="num">২</span><div><b data-bn="পাঠান বোতামে চাপ দিন" data-en="Tap Send">পাঠান বোতামে চাপ দিন</b><p data-bn="প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।" data-en="You will see the % sent beside each file. Do not switch Wi-Fi until it finishes.">প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।</p></div></div>
+<div class="step"><span class="num">৩</span><div><b data-bn="কাউন্টার থেকে প্রিন্ট নিন" data-en="Collect your print">কাউন্টার থেকে প্রিন্ট নিন</b><p data-bn="Complete — 100% দেখালে কাউন্টারে নাম বললেই প্রিন্ট পেয়ে যাবেন।" data-en="When you see Complete — 100%, tell your name at the counter to collect the print.">Complete — 100% দেখালে কাউন্টারে নাম বললেই প্রিন্ট পেয়ে যাবেন।</p></div></div>
+</section>
+
+<p class="foot"><span data-bn="কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি, উত্তর দিনাজপুর, পশ্চিমবঙ্গ ৭৩৩২১৫" data-en="Opposite Kartik Mandir, Madargachi, Karandighi, Uttar Dinajpur, West Bengal 733215">কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি, উত্তর দিনাজপুর, পশ্চিমবঙ্গ ৭৩৩২১৫</span><br><span data-bn="প্রতিদিন সকাল ৭:৩০ – রাত ৮টা" data-en="Open daily 7:30 AM – 8 PM">প্রতিদিন সকাল ৭:৩০ – রাত ৮টা</span></p>
+</main>
 <script>
-var TOKEN=%%TOKEN%%,MAXF=200*1024*1024,items=[],busy=false;
+var TOKEN=%%TOKEN%%,items=[],busy=false,lang='bn';
 var $=function(id){return document.getElementById(id)};
+var L={
+ bn:{send:'পাঠান',sending:'পাঠানো হচ্ছে…',again:'আবার পাঠান',wait:'অপেক্ষা করছে',done:'Complete — 100%',fail:'হয়নি',lost:'Wi-Fi সংযোগ ছিন্ন হয়েছে',files:'টি ফাইল',remove:'বাদ দিন'},
+ en:{send:'Send',sending:'Sending…',again:'Send again',wait:'Waiting',done:'Complete — 100%',fail:'Failed',lost:'Wi-Fi connection lost',files:' file(s)',remove:'Remove'}
+};
+var ICO_DOC='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h8L19 7.5v14H6z"/><path d="M13.5 2.5v5.5H19"/></svg>';
+var ICO_IMG='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5-5 3.5 3.5L16 13l4 4"/></svg>';
+var ICO_OK='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>';
+var ICO_X='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg>';
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
+function isImg(name){return /\\.(jpe?g|png|gif|webp|bmp|heic|heif|avif)$/i.test(name)}
 function render(){
+ var t=L[lang];
  $('list').innerHTML=items.map(function(it,i){
-  var st=it.state==='done'?'<div class="st ok">✅ Complete — 100%</div>'
-   :it.state==='fail'?'<div class="st bad">❌ হয়নি / Failed — ' + esc(it.err||'') + '</div>'
-   :it.state==='sending'?'<div class="st">পাঠানো হচ্ছে / Sending… '+it.pct+'%</div>'
-   :'<div class="st">অপেক্ষা / Waiting</div>';
-  return '<div class="row"><span class="nm">'+esc(it.file.name)+'</span> <span class="sz">'+fmt(it.file.size)+'</span>'
-   +'<div class="barwrap"><div class="bar'+(it.state==='done'?' done':it.state==='fail'?' fail':'')+'" style="width:'+it.pct+'%"></div></div>'+st+'</div>'}).join('');
+  var st=it.state==='done'?'<div class="st ok">'+ICO_OK+t.done+'</div>'
+   :it.state==='fail'?'<div class="st bad">'+ICO_X+t.fail+(it.err?' — '+esc(it.err==='lost'?t.lost:it.err):'')+'</div>'
+   :it.state==='sending'?'<div class="st">'+t.sending+' '+it.pct+'%</div>'
+   :'<div class="st">'+t.wait+'</div>';
+  var rm=(it.state==='wait'||it.state==='fail')&&!busy
+   ?'<button class="rm" type="button" data-rm="'+i+'" aria-label="'+t.remove+'"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button>':'';
+  return '<div class="row"><span class="fic">'+(isImg(it.file.name)?ICO_IMG:ICO_DOC)+'</span>'
+   +'<div class="mid"><div class="nm">'+esc(it.file.name)+'</div><div class="sz">'+fmt(it.file.size)+'</div>'
+   +'<div class="barwrap"><div class="bar'+(it.state==='done'?' done':it.state==='fail'?' fail':'')+'" style="width:'+it.pct+'%"></div></div>'+st+'</div>'+rm+'</div>'}).join('');
+ var sum=$('sum');
+ if(items.length){var tot=items.reduce(function(a,it){return a+it.file.size},0);
+  sum.textContent=items.length+t.files+' · '+fmt(tot);sum.style.display='block';}
+ else sum.style.display='none';
  var pending=items.some(function(it){return it.state==='wait'||it.state==='fail'});
  $('send').disabled=busy||!items.length||!pending;
- $('send').textContent=busy?'পাঠানো হচ্ছে… / Sending…':(items.some(function(it){return it.state==='fail'})?'আবার পাঠান / Send again':'পাঠান / Send');
+ $('sendLbl').textContent=busy?t.sending:(items.some(function(it){return it.state==='fail'})?t.again:t.send);
 }
+$('list').addEventListener('click',function(e){
+ var b=e.target.closest?e.target.closest('[data-rm]'):null;
+ if(!b||busy)return;
+ items.splice(parseInt(b.getAttribute('data-rm'),10),1);
+ if(!items.length)$('fl').value='';
+ render();
+});
 $('fl').addEventListener('change',function(){
  items=Array.prototype.slice.call(this.files).map(function(f){
-  return {file:f,pct:0,state:f.size>MAXF?'fail':'wait',err:f.size>MAXF?'200 MB-এর বেশি / over 200 MB':''}});
+  return {file:f,pct:0,state:'wait',err:''}});
  $('donebox').style.display='none';render();
 });
 function sendOne(it){
@@ -3054,39 +3132,63 @@ function sendOne(it){
   x.upload.onprogress=function(e){if(e.lengthComputable){it.pct=Math.min(99,Math.round(e.loaded*100/e.total));render()}};
   x.onload=function(){
    var r=null;try{r=JSON.parse(x.responseText)}catch(e){}
-   if(x.status===200&&r&&r.ok&&r.files&&r.files.length){it.state='done';it.pct=100}
+   if(x.status===200&&r&&r.ok&&r.files&&r.files.length){it.state='done';it.pct=100;it.err=''}
    else{it.state='fail';it.err=(r&&r.errors&&r.errors[0])||('HTTP '+x.status)}
    render();resolve();
   };
-  x.onerror=function(){it.state='fail';it.err='Wi-Fi সংযোগ ছিন্ন / connection lost';render();resolve()};
+  x.onerror=function(){it.state='fail';it.err='lost';render();resolve()};
   it.state='sending';it.pct=0;render();x.send(fd);
  });
 }
 $('send').addEventListener('click',async function(){
  if(busy)return;busy=true;$('donebox').style.display='none';render();
  for(var i=0;i<items.length;i++){var it=items[i];
-  if(it.state==='done'||it.file.size>MAXF)continue;
+  if(it.state==='done')continue;
   await sendOne(it);}
  busy=false;render();
  if(items.length&&items.every(function(it){return it.state==='done'}))$('donebox').style.display='block';
 });
-render();
+function applyLang(){
+ document.documentElement.lang=lang;
+ document.querySelectorAll('[data-bn]').forEach(function(el){var v=el.getAttribute('data-'+lang);if(v)el.textContent=v});
+ document.querySelectorAll('[data-ph-bn]').forEach(function(el){el.placeholder=el.getAttribute('data-ph-'+lang)||''});
+ $('langBtn').textContent=lang==='bn'?'English':'বাংলা';
+ render();
+}
+$('langBtn').addEventListener('click',function(){lang=lang==='bn'?'en':'bn';applyLang()});
+applyLang();
 </script></body></html>"""
 
 CUSTOMER_DENIED = """<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Digital Seva Kendra</title>
-<style>body{margin:0;font-family:system-ui,'Noto Sans Bengali',sans-serif;background:#FFF7F0;color:#1c1917}
-.c{max-width:440px;margin:12vh auto;padding:28px 22px;background:#fff;border-radius:20px;text-align:center;box-shadow:0 4px 20px rgba(0,0,0,.08);line-height:1.6}
-h1{font-size:20px}.o{color:#E64A0C;font-weight:900}</style></head><body><div class="c">
-<div class="o" style="font-size:22px">Digital Seva Kendra</div>
-<h1>কাউন্টারের QR কোডটি স্ক্যান করুন</h1>
-<p>Please scan the QR code shown at the counter.<br>দোকানের Wi-Fi-তে যুক্ত থাকতে হবে।</p>
-</div></body></html>"""
+<meta name="theme-color" content="#C2410C">
+<title>Wi-Fi Send | rajeshshop.in</title>
+<style>
+*{box-sizing:border-box;margin:0}
+:root{--ink:#1c1917;--mut:#57534e;--line:#e7e0d8;--card:#fff;--bg:#faf6f1;--ord:#c2410c}
+@media(prefers-color-scheme:dark){:root{--ink:#f5f0ea;--mut:#b8aea2;--line:#3a332c;--card:#221d18;--bg:#171310}}
+body{font-family:Figtree,'Hind Siliguri',system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans Bengali',sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+.wrap{max-width:520px;margin:0 auto;padding:36px 16px 40px;text-align:center}
+.ic{width:76px;height:76px;margin:0 auto 14px;border-radius:24px;background:linear-gradient(135deg,#f97316,#c2410c);display:grid;place-items:center;color:#fff;box-shadow:0 12px 28px rgba(234,88,12,.32)}
+h1{font-size:26px;line-height:1.25}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:22px 18px;margin-top:18px;box-shadow:0 2px 10px rgba(28,25,23,.05)}
+.card b{font-size:18px;display:block}
+.card p{color:var(--mut);margin-top:6px}
+.foot{color:var(--mut);font-size:14px;margin-top:22px;line-height:1.7}
+.foot b{color:var(--ord)}
+</style></head><body><main class="wrap">
+<div class="ic" aria-hidden="true"><svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0"/><circle cx="12" cy="19.4" r="1.3" fill="currentColor" stroke="none"/></svg></div>
+<h1>Wi-Fi Send</h1>
+<div class="card">
+<b>কাউন্টারের QR কোডটি স্ক্যান করুন</b>
+<p>Please scan the QR code shown at the counter.<br>দোকানের Wi-Fi-তে যুক্ত থাকতে হবে — Join the shop Wi-Fi first.</p>
+</div>
+<p class="foot"><b>rajeshshop.in</b> · Digital Seva Kendra<br>কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি</p>
+</main></body></html>"""
 
 
 class _MultipartStream:
-    """Streaming multipart reader: a 200 MB file never sits in memory."""
+    """Streaming multipart reader: even a huge file never sits in memory."""
 
     def __init__(self, rfile, remaining):
         self.rfile, self.remaining, self.buf = rfile, remaining, b""
@@ -3540,9 +3642,6 @@ class WifiShare:
                 if "multipart/form-data" not in ctype or not m or length <= 0:
                     return self._reply(400, '{"ok":false,"errors":["bad upload"]}',
                                        "application/json")
-                if length > CUST_MAX_TOTAL:
-                    return self._reply(413, '{"ok":false,"errors":["upload too large"]}',
-                                       "application/json")
                 boundary = (m.group(1) or m.group(2)).strip().encode()
                 try:
                     result = wifi._cust_receive(self.rfile, boundary, length,
@@ -3593,7 +3692,7 @@ class WifiShare:
 
     def _cust_receive(self, rfile, boundary, length, client_ip):
         """One multipart request -> files in Customer\\<name-date>\\. Streamed,
-        per-file 200 MB cap, sanitised names, executables refused."""
+        no size limit (streamed), sanitised names, executables refused."""
         fields, saved, errors = {}, [], []
         incoming = os.path.join(_cust_customer_dir(),
                                 ".incoming-" + uuid.uuid4().hex[:12])
@@ -3634,8 +3733,8 @@ class WifiShare:
                     expected = int(fields.pop("file_size", 0) or 0)
                 except Exception:
                     expected = 0
-                if not (0 < expected <= CUST_MAX_FILE):
-                    expected = 0
+                if expected < 0:
+                    expected = 0          # progress display only - no size limit
                 refuse = ""
                 if not fname_raw.strip():
                     refuse = "empty"
@@ -3667,14 +3766,13 @@ class WifiShare:
                 def sink(chunk, out=out, got=got, key=key, fname=fname,
                          expected=expected, who=who, last_push=last_push):
                     got[0] += len(chunk)
-                    if out is not None and got[0] <= CUST_MAX_FILE:
-                        out.write(chunk)
+                    if out is not None:
+                        out.write(chunk)   # streamed to disk - unlimited size
                     now = time.time()
                     if out is not None and now - last_push[0] > 0.4:
                         last_push[0] = now
-                        self._set_recv_item(key, received=min(got[0], CUST_MAX_FILE),
-                                            size=expected)
-                        self._set_recv(received=min(got[0], CUST_MAX_FILE), size=expected)
+                        self._set_recv_item(key, received=got[0], size=expected)
+                        self._set_recv(received=got[0], size=expected)
 
                 try:
                     stream.read_until(marker, sink=sink)
@@ -3690,14 +3788,6 @@ class WifiShare:
                 if refuse:
                     if refuse != "empty":
                         errors.append(refuse)
-                    continue
-                if got[0] > CUST_MAX_FILE:
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-                    self._set_recv_item(key, status="failed", received=0, percent=0)
-                    errors.append(f"{fname}: 200 MB-er beshi / over 200 MB")
                     continue
                 if got[0] == 0:
                     try:
@@ -6166,7 +6256,7 @@ html.paused .fade,html.paused .pulse{animation:none}
            <li>Files arrive here directly — <b>Complete 100%</b> — saved in <b>Downloads\RajeshShare\Customer</b>.</li>
          </ol>
          <div class="cust-url" id="custUrl">Starting the local page…</div>
-         <p class="wifi-note" id="custNote">Max 200 MB per file. The QR/link changes every time the Agent restarts — press <b>New QR</b> to cancel the old one at once.</p>
+         <p class="wifi-note" id="custNote">No size limit. The QR/link changes every time the Agent restarts — press <b>New QR</b> to cancel the old one at once.</p>
          <div class="btnbar"><button class="btn pri" id="custOpenFolder">📂 Open customer folder</button><button class="btn" id="custNewQr">↻ New QR</button></div>
        </div>
      </div>
@@ -6702,7 +6792,7 @@ function renderWifi(w){
      else if(c.url&&window.QRCode){try{new QRCode(q,{text:c.url,width:210,height:210,correctLevel:QRCode.CorrectLevel.M})}catch(e){q.innerHTML='<p class="wifi-note">QR could not be drawn — customer can type the link below.</p>'}}
      else q.innerHTML='<p class="wifi-note">'+(c.url?"QR library could not load (internet?) — customer can type the link below.":"Waiting for Wi-Fi…")+"</p>";
    }
-   $("custNote").textContent=(c.last_folder?("Last customer folder: "+c.last_folder+" · "):"")+"Max 200 MB per file. The QR/link changes every time the Agent restarts — press New QR to cancel the old one at once.";
+   $("custNote").textContent=(c.last_folder?("Last customer folder: "+c.last_folder+" · "):"")+"No size limit. The QR/link changes every time the Agent restarts — press New QR to cancel the old one at once.";
   }
   $("wifiMe").textContent="This PC: "+w.name+" · visible automatically while the Agent runs · saves to "+w.save_dir;
   const devs=w.devices||[];
