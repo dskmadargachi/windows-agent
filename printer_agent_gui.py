@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.37  -  rajeshshop.in
+Windows Agent (GUI) v2.38  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.37"
+APP_VERSION = "2.38"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2916,6 +2916,8 @@ CUST_PORT = 8765
 # v2.37: NO size limit - unlimited file size, streamed chunk-by-chunk to disk
 # (never held in RAM), so a huge file only needs free disk space on the PC.
 CUST_MAX_FILES = 50
+CUST_REQ_WAIT = 300            # v2.38: owner has 5 min to Accept/Reject a customer request
+CUST_REQ_ACCEPT_WINDOW = 7200  # after Accept, uploads may start for 2 h (huge files, retries)
 CUST_BLOCKED_EXT = {"exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "vbe",
                     "js", "jse", "jar", "lnk", "hta", "reg", "dll", "sh", "apk"}
 
@@ -3022,6 +3024,17 @@ input[type=file]{display:none}
 .bigbtn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:58px;margin-top:16px;border:0;border-radius:16px;background:linear-gradient(135deg,#f97316,#c2410c);color:#fff;font:inherit;font-size:18px;font-weight:800;cursor:pointer;box-shadow:0 10px 24px rgba(234,88,12,.3)}
 .bigbtn:active{transform:scale(.99)}
 .bigbtn:disabled{background:color-mix(in srgb,var(--line) 80%,var(--mut));box-shadow:none;cursor:default;transform:none}
+.pendbox{display:none;margin-top:16px;background:var(--soft);border:1.5px solid var(--or);border-radius:16px;padding:22px 18px;text-align:center}
+.pendbox .spin{width:52px;height:52px;margin:0 auto 12px;border-radius:50%;border:5px solid color-mix(in srgb,var(--or) 25%,transparent);border-top-color:var(--or);animation:sp 0.9s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.pendbox b{font-size:19px;display:block;line-height:1.4}
+.pendbox span{color:var(--mut);font-size:15px;font-weight:600;display:block;margin-top:5px;line-height:1.55}
+.pendsum{margin-top:12px;font-weight:800;color:var(--ord);font-size:15px;word-break:break-all}
+.cancelbtn{margin-top:15px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:13px;padding:11px 22px;font:inherit;font-weight:800;cursor:pointer;min-height:46px}
+.rejbox{display:none;margin-top:16px;background:var(--badbg);border:1.5px solid var(--bad);border-radius:16px;padding:20px 18px;text-align:center}
+.rejbox .rx{width:56px;height:56px;margin:0 auto 9px;border-radius:50%;background:var(--bad);color:#fff;display:grid;place-items:center}
+.rejbox b{font-size:19px;display:block;line-height:1.4}
+.rejbox span{color:var(--mut);font-size:15px;font-weight:600;display:block;margin-top:5px;line-height:1.55}
 .donebox{display:none;margin-top:16px;background:var(--okbg);border:1.5px solid var(--ok);border-radius:16px;padding:20px 18px;text-align:center}
 .donebox .ck{width:56px;height:56px;margin:0 auto 9px;border-radius:50%;background:var(--ok);color:#fff;display:grid;place-items:center}
 .donebox b{font-size:19px;display:block;line-height:1.4}
@@ -3064,23 +3077,36 @@ input[type=file]{display:none}
 <b data-bn="Complete — 100% · সব ফাইল পৌঁছে গেছে!" data-en="Complete — 100% · All files received!">Complete — 100% · সব ফাইল পৌঁছে গেছে!</b>
 <span data-bn="কাউন্টারে আপনার নাম বললেই প্রিন্ট পেয়ে যাবেন।" data-en="Tell your name at the counter to collect the print.">কাউন্টারে আপনার নাম বললেই প্রিন্ট পেয়ে যাবেন।</span>
 </div>
+<div class="pendbox" id="pendbox">
+<div class="spin" aria-hidden="true"></div>
+<b data-bn="কাউন্টারের অনুমতির অপেক্ষা করুন" data-en="Waiting for counter permission">কাউন্টারের অনুমতির অপেক্ষা করুন</b>
+<span data-bn="কাউন্টারে বলুন Accept করতে। অনুমতি পেলেই ফাইল পাঠানো শুরু হবে — এখনো কোনো ফাইল যায়নি।" data-en="Please ask the counter to press Accept. Files start only after permission — nothing has been sent yet.">কাউন্টারে বলুন Accept করতে। অনুমতি পেলেই ফাইল পাঠানো শুরু হবে — এখনো কোনো ফাইল যায়নি।</span>
+<div class="pendsum" id="pendsum"></div>
+<button class="cancelbtn" id="cancelReq" type="button" data-bn="বাতিল করুন" data-en="Cancel">বাতিল করুন</button>
+</div>
+<div class="rejbox" id="rejbox">
+<div class="rx" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></div>
+<b id="rejTitle"></b>
+<span id="rejText"></span>
+<button class="cancelbtn" id="rejRetry" type="button" data-bn="আবার চেষ্টা করুন" data-en="Try again">আবার চেষ্টা করুন</button>
+</div>
 </section>
 
 <section class="card">
 <h2 data-bn="কীভাবে পাঠাবেন" data-en="How to send">কীভাবে পাঠাবেন</h2>
 <div class="step"><span class="num">১</span><div><b data-bn="ফাইল বেছে নিন" data-en="Choose your files">ফাইল বেছে নিন</b><p data-bn="উপরে চাপ দিয়ে PDF বা ছবি বেছে নিন — একসাথে অনেকগুলোও হবে।" data-en="Tap above and pick your PDF or photos — many at once is fine.">উপরে চাপ দিয়ে PDF বা ছবি বেছে নিন — একসাথে অনেকগুলোও হবে।</p></div></div>
-<div class="step"><span class="num">২</span><div><b data-bn="পাঠান বোতামে চাপ দিন" data-en="Tap Send">পাঠান বোতামে চাপ দিন</b><p data-bn="প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।" data-en="You will see the % sent beside each file. Do not switch Wi-Fi until it finishes.">প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।</p></div></div>
+<div class="step"><span class="num">২</span><div><b data-bn="পাঠান চাপুন — কাউন্টার Accept করবে" data-en="Tap Send — the counter accepts">পাঠান চাপুন — কাউন্টার Accept করবে</b><p data-bn="কাউন্টার Accept করলেই ফাইল যাওয়া শুরু হবে। প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।" data-en="Files start only after the counter presses Accept. You will see the % sent beside each file. Do not switch Wi-Fi until it finishes.">কাউন্টার Accept করলেই ফাইল যাওয়া শুরু হবে। প্রতিটি ফাইলের পাশে কত % পাঠানো হলো দেখতে পাবেন। শেষ না হওয়া পর্যন্ত Wi-Fi বদলাবেন না।</p></div></div>
 <div class="step"><span class="num">৩</span><div><b data-bn="কাউন্টার থেকে প্রিন্ট নিন" data-en="Collect your print">কাউন্টার থেকে প্রিন্ট নিন</b><p data-bn="Complete — 100% দেখালে কাউন্টারে নাম বললেই প্রিন্ট পেয়ে যাবেন।" data-en="When you see Complete — 100%, tell your name at the counter to collect the print.">Complete — 100% দেখালে কাউন্টারে নাম বললেই প্রিন্ট পেয়ে যাবেন।</p></div></div>
 </section>
 
 <p class="foot"><span data-bn="কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি, উত্তর দিনাজপুর, পশ্চিমবঙ্গ ৭৩৩২১৫" data-en="Opposite Kartik Mandir, Madargachi, Karandighi, Uttar Dinajpur, West Bengal 733215">কার্তিক মন্দিরের বিপরীতে, মাদারগাছি, করণদিঘি, উত্তর দিনাজপুর, পশ্চিমবঙ্গ ৭৩৩২১৫</span><br><span data-bn="প্রতিদিন সকাল ৭:৩০ – রাত ৮টা" data-en="Open daily 7:30 AM – 8 PM">প্রতিদিন সকাল ৭:৩০ – রাত ৮টা</span></p>
 </main>
 <script>
-var TOKEN=%%TOKEN%%,items=[],busy=false,lang='bn';
+var TOKEN=%%TOKEN%%,items=[],busy=false,lang='bn',reqId=null,pollTimer=null;
 var $=function(id){return document.getElementById(id)};
 var L={
- bn:{send:'পাঠান',sending:'পাঠানো হচ্ছে…',again:'আবার পাঠান',wait:'অপেক্ষা করছে',done:'Complete — 100%',fail:'হয়নি',lost:'Wi-Fi সংযোগ ছিন্ন হয়েছে',files:'টি ফাইল',remove:'বাদ দিন'},
- en:{send:'Send',sending:'Sending…',again:'Send again',wait:'Waiting',done:'Complete — 100%',fail:'Failed',lost:'Wi-Fi connection lost',files:' file(s)',remove:'Remove'}
+ bn:{send:'পাঠান',sending:'পাঠানো হচ্ছে…',again:'আবার পাঠান',wait:'অপেক্ষা করছে',done:'Complete — 100%',fail:'হয়নি',lost:'Wi-Fi সংযোগ ছিন্ন হয়েছে',files:'টি ফাইল',remove:'বাদ দিন',rejected:'কাউন্টার থেকে অনুমতি দেওয়া হয়নি',rejText:'কোনো ফাইল পাঠানো হয়নি। কাউন্টারে কথা বলে আবার চেষ্টা করুন।',expired:'সময় শেষ হয়ে গেছে',expText:'কাউন্টার থেকে সাড়া পাওয়া যায়নি। কোনো ফাইল পাঠানো হয়নি — আবার চেষ্টা করুন।',reqFail:'অনুরোধ পাঠানো যায়নি — Wi-Fi দেখে আবার চেষ্টা করুন।'},
+ en:{send:'Send',sending:'Sending…',again:'Send again',wait:'Waiting',done:'Complete — 100%',fail:'Failed',lost:'Wi-Fi connection lost',files:' file(s)',remove:'Remove',rejected:'Not accepted at the counter',rejText:'No files were sent. Please talk to the counter and try again.',expired:'Request timed out',expText:'The counter did not respond. No files were sent — please try again.',reqFail:'Could not send the request — check Wi-Fi and try again.'}
 };
 var ICO_DOC='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h8L19 7.5v14H6z"/><path d="M13.5 2.5v5.5H19"/></svg>';
 var ICO_IMG='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5-5 3.5 3.5L16 13l4 4"/></svg>';
@@ -3105,6 +3131,7 @@ function render(){
  if(items.length){var tot=items.reduce(function(a,it){return a+it.file.size},0);
   sum.textContent=items.length+t.files+' · '+fmt(tot);sum.style.display='block';}
  else sum.style.display='none';
+ var ps=$('pendsum');if(ps&&items.length){var tot2=items.reduce(function(a,it){return a+it.file.size},0);var nmv=$('nm').value.trim();ps.textContent=(nmv?nmv+' · ':'')+items.length+t.files+' · '+fmt(tot2)}
  var pending=items.some(function(it){return it.state==='wait'||it.state==='fail'});
  $('send').disabled=busy||!items.length||!pending;
  $('sendLbl').textContent=busy?t.sending:(items.some(function(it){return it.state==='fail'})?t.again:t.send);
@@ -3119,7 +3146,7 @@ $('list').addEventListener('click',function(e){
 $('fl').addEventListener('change',function(){
  items=Array.prototype.slice.call(this.files).map(function(f){
   return {file:f,pct:0,state:'wait',err:''}});
- $('donebox').style.display='none';render();
+ $('donebox').style.display='none';$('rejbox').style.display='none';reqId=null;render();
 });
 function sendOne(it){
  return new Promise(function(resolve){
@@ -3128,7 +3155,7 @@ function sendOne(it){
   fd.append('file_size',String(it.file.size));
   fd.append('file',it.file,it.file.name);
   var x=new XMLHttpRequest();
-  x.open('POST','/upload?t='+encodeURIComponent(TOKEN));
+  x.open('POST','/upload?t='+encodeURIComponent(TOKEN)+(reqId?'&r='+encodeURIComponent(reqId):''));
   x.upload.onprogress=function(e){if(e.lengthComputable){it.pct=Math.min(99,Math.round(e.loaded*100/e.total));render()}};
   x.onload=function(){
    var r=null;try{r=JSON.parse(x.responseText)}catch(e){}
@@ -3140,13 +3167,58 @@ function sendOne(it){
   it.state='sending';it.pct=0;render();x.send(fd);
  });
 }
-$('send').addEventListener('click',async function(){
- if(busy)return;busy=true;$('donebox').style.display='none';render();
+async function startUploads(){
+ $('pendbox').style.display='none';$('rejbox').style.display='none';
  for(var i=0;i<items.length;i++){var it=items[i];
   if(it.state==='done')continue;
   await sendOne(it);}
  busy=false;render();
  if(items.length&&items.every(function(it){return it.state==='done'}))$('donebox').style.display='block';
+}
+function stopPoll(){if(pollTimer){clearInterval(pollTimer);pollTimer=null}}
+function showRej(kind){
+ var t=L[lang];
+ $('rejTitle').textContent=kind==='expired'?t.expired:t.rejected;
+ $('rejText').textContent=kind==='expired'?t.expText:t.rejText;
+ $('rejbox').style.display='block';
+}
+function pollStatus(){
+ fetch('/request-status?t='+encodeURIComponent(TOKEN)+'&id='+encodeURIComponent(reqId),{cache:'no-store'})
+ .then(function(r){return r.json()}).then(function(d){
+  if(!d||!d.ok)return;
+  if(d.status==='accepted'){stopPoll();startUploads()}
+  else if(d.status==='rejected'||d.status==='expired'||d.status==='cancelled'){
+   stopPoll();reqId=null;$('pendbox').style.display='none';busy=false;showRej(d.status);render()}
+ }).catch(function(){});
+}
+async function askPermission(){
+ busy=true;$('donebox').style.display='none';$('rejbox').style.display='none';render();
+ var payload={name:$('nm').value.trim(),files:items.filter(function(it){return it.state!=='done'})
+  .map(function(it){return{name:it.file.name,size:it.file.size}})};
+ try{
+  var r=await fetch('/request?t='+encodeURIComponent(TOKEN),{method:'POST',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  var d=await r.json();
+  if(!r.ok||!d.ok||!d.id)throw new Error('bad');
+  reqId=d.id;
+  $('pendbox').style.display='block';render();
+  stopPoll();pollTimer=setInterval(pollStatus,2000);pollStatus();
+ }catch(e){
+  busy=false;reqId=null;showRej('rejected');
+  $('rejTitle').textContent=L[lang].reqFail;$('rejText').textContent='';render();
+ }
+}
+$('cancelReq').addEventListener('click',function(){
+ stopPoll();
+ if(reqId)fetch('/request-cancel?t='+encodeURIComponent(TOKEN),{method:'POST',
+  headers:{'Content-Type':'application/json'},body:JSON.stringify({id:reqId})}).catch(function(){});
+ reqId=null;$('pendbox').style.display='none';busy=false;render();
+});
+$('rejRetry').addEventListener('click',function(){$('rejbox').style.display='none';reqId=null;render()});
+$('send').addEventListener('click',function(){
+ if(busy)return;
+ if(reqId){busy=true;$('donebox').style.display='none';render();startUploads()}
+ else askPermission();
 });
 function applyLang(){
  document.documentElement.lang=lang;
@@ -3248,7 +3320,7 @@ class WifiShare:
         self._log = log
         self.name = _wifi_device_name()
         self.my_id = uuid.uuid4().hex
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # v2.38: state() -> customer_info() -> request prune re-enters
         self.devices = {}            # key -> {id,name,platform,ip,port,seen}
         self.picked = []             # local paths chosen for sending
         self.send_queue = []         # [{file,size,sent,percent,status}] - multiple files, in order
@@ -3272,6 +3344,7 @@ class WifiShare:
         self.cust_error = ""
         self.cust_qr_img = ""
         self.cust_last_folder = ""
+        self.cust_reqs = {}          # v2.38: id -> customer send request (owner Accept/Reject first)
         self._cust_ip = ""
         self._cust_ip_at = 0.0
         self._cust_qr_url = ""
@@ -3537,9 +3610,12 @@ class WifiShare:
         return {"url": url, "ip": self._cust_ip, "port": self.cust_port,
                 "qr_img": self.cust_qr_img, "error": self.cust_error,
                 "last_folder": self.cust_last_folder,
+                "requests": self._cust_pending(),
                 "save_dir": _cust_customer_dir()}
 
     def rotate_customer_token(self):
+        with self.lock:
+            self.cust_reqs.clear()       # new QR cancels every pending request
         self.cust_token = secrets.token_urlsafe(18)
         self._cust_url_changed()
         self._say("Customer Wi-Fi Send: new QR made - the old QR/link no longer works.")
@@ -3558,6 +3634,121 @@ class WifiShare:
             return {"ok": True, "msg": "Opened " + folder, "folder": folder}
         except Exception as e:
             return {"ok": False, "msg": f"Could not open folder: {e}", "folder": folder}
+
+
+    # ---------- customer send requests (v2.38): owner Accept/Reject BEFORE transfer ----------
+    def _cust_fmt_size(self, n):
+        n = float(n or 0)
+        for unit in ("B", "KB", "MB", "GB"):
+            if n < 1024 or unit == "GB":
+                return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            n /= 1024
+
+    def _cust_reqs_prune(self):
+        now = time.time()
+        with self.lock:
+            for rid in list(self.cust_reqs):
+                r = self.cust_reqs[rid]
+                if r["status"] == "pending" and now - r["created"] > CUST_REQ_WAIT:
+                    r["status"] = "expired"; r["decided"] = now
+                gone = (r["status"] in ("rejected", "expired", "cancelled")
+                        and now - (r.get("decided") or r["created"]) > 1800)
+                stale = (r["status"] == "accepted"
+                         and now - (r.get("decided") or now) > CUST_REQ_ACCEPT_WINDOW)
+                if gone or stale:
+                    del self.cust_reqs[rid]
+
+    def cust_request(self, name, files, ip):
+        """Customer asks permission; NO file data moves until the owner Accepts."""
+        clean = []
+        for f in (files or [])[:CUST_MAX_FILES]:
+            if not isinstance(f, dict):
+                continue
+            fname = _wifi_safe_name(f.get("name") or "file")
+            try:
+                size = max(0, int(f.get("size") or 0))
+            except Exception:
+                size = 0
+            clean.append({"name": fname, "size": size})
+        if not clean:
+            return None
+        who = _cust_safe_person(name) if str(name or "").strip() else "Customer (Wi-Fi)"
+        rid = uuid.uuid4().hex[:16]
+        req = {"id": rid, "name": who, "files": clean,
+               "total": sum(f["size"] for f in clean), "ip": ip,
+               "status": "pending", "created": time.time(), "decided": 0}
+        self._cust_reqs_prune()
+        with self.lock:
+            self.cust_reqs[rid] = req
+        msg = (f"Customer Wi-Fi Send: {who} wants to send {len(clean)} file(s) "
+               f"({self._cust_fmt_size(req['total'])}) - press Accept/Reject in the Wi-Fi Share tab")
+        self._say(msg)
+        self._log("Customer Wi-Fi Send request: " + msg)
+        if self.on_incoming:
+            try:
+                self.on_incoming()       # pop the Agent up so Accept/Reject is seen at once
+            except Exception:
+                pass
+        if self.on_complete:
+            try:
+                self.on_complete(msg)    # tray notification too
+            except Exception:
+                pass
+        return {"id": rid, "status": "pending"}
+
+    def cust_request_status(self, rid, ip):
+        self._cust_reqs_prune()
+        with self.lock:
+            r = self.cust_reqs.get(str(rid or ""))
+        if not r or r["ip"] != ip:
+            return "unknown"
+        return r["status"]
+
+    def cust_request_cancel(self, rid, ip):
+        self._cust_reqs_prune()
+        with self.lock:
+            r = self.cust_reqs.get(str(rid or ""))
+            if r and r["ip"] == ip and r["status"] == "pending":
+                r["status"] = "cancelled"; r["decided"] = time.time()
+                who = r["name"]
+            else:
+                who = ""
+        if who:
+            self._say(f"Customer Wi-Fi Send: {who} cancelled the request - no files sent.")
+        return r["status"] if r else "unknown"
+
+    def cust_decide(self, rid, accept):
+        """Owner pressed Accept/Reject in the Wi-Fi Share tab."""
+        self._cust_reqs_prune()
+        with self.lock:
+            r = self.cust_reqs.get(str(rid or ""))
+            if r and r["status"] == "pending":
+                r["status"] = "accepted" if accept else "rejected"
+                r["decided"] = time.time()
+                who, status = r["name"], r["status"]
+            else:
+                who, status = "", ""
+        if who:
+            self._say(f"Customer Wi-Fi Send: {who} "
+                      + ("accepted - files are coming now." if status == "accepted"
+                         else "rejected - no files will be sent."))
+        return self.state()
+
+    def cust_upload_allowed(self, rid, ip):
+        self._cust_reqs_prune()
+        with self.lock:
+            r = self.cust_reqs.get(str(rid or ""))
+        return bool(r and r["status"] == "accepted" and r["ip"] == ip)
+
+    def _cust_pending(self):
+        self._cust_reqs_prune()
+        now = time.time()
+        with self.lock:
+            reqs = [dict(r) for r in self.cust_reqs.values() if r["status"] == "pending"]
+        reqs.sort(key=lambda r: r["created"])
+        return [{"id": r["id"], "name": r["name"], "files": r["files"],
+                 "total": r["total"], "ip": r["ip"],
+                 "wait_s": int(now - r["created"])} for r in reqs]
 
     def _cust_watcher(self):
         while True:
@@ -3618,6 +3809,13 @@ class WifiShare:
                         return self._reply(403, '{"ok":false}', "application/json")
                     return self._reply(200, '{"ok":true,"shop":"Digital Seva Kendra"}',
                                        "application/json")
+                if u.path == "/request-status":
+                    if not self._token_ok(qs):
+                        return self._reply(403, '{"ok":false}', "application/json")
+                    st = wifi.cust_request_status((qs.get("id") or [""])[0],
+                                                  self.client_address[0])
+                    return self._reply(200, json.dumps({"ok": True, "status": st}),
+                                       "application/json")
                 if u.path not in ("/", "/index.html"):
                     return self._reply(404, CUSTOMER_DENIED)   # no directory listing, ever
                 if not self._token_ok(qs):
@@ -3625,14 +3823,47 @@ class WifiShare:
                 page = CUSTOMER_PAGE.replace("%%TOKEN%%", json.dumps(wifi.cust_token))
                 self._reply(200, page)
 
+            def _read_json(self):
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except Exception:
+                    length = 0
+                if length <= 0 or length > 65536:
+                    return None
+                try:
+                    return json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+                except Exception:
+                    return None
+
             def do_POST(self):
                 u = urlparse(self.path)
                 qs = parse_qs(u.query)
-                if u.path != "/upload":
+                if u.path not in ("/upload", "/request", "/request-cancel"):
                     return self._reply(404, '{"ok":false}', "application/json")
                 if not self._lan_only() or not self._token_ok(qs):
                     return self._reply(403, '{"ok":false,"errors":["QR scan korun / scan the counter QR"]}',
                                        "application/json")
+                if u.path == "/request":
+                    d = self._read_json() or {}
+                    r = wifi.cust_request(d.get("name"), d.get("files"),
+                                          self.client_address[0])
+                    if not r:
+                        return self._reply(400, '{"ok":false,"errors":["no files"]}',
+                                           "application/json")
+                    return self._reply(200, json.dumps({"ok": True, **r}),
+                                       "application/json")
+                if u.path == "/request-cancel":
+                    d = self._read_json() or {}
+                    st = wifi.cust_request_cancel(d.get("id"), self.client_address[0])
+                    return self._reply(200, json.dumps({"ok": True, "status": st}),
+                                       "application/json")
+                # /upload: files move ONLY after the owner pressed Accept (v2.38)
+                if not wifi.cust_upload_allowed((qs.get("r") or [""])[0],
+                                                self.client_address[0]):
+                    return self._reply(403, json.dumps(
+                        {"ok": False, "errors": ["counter permission needed - tap Send "
+                         "and wait for Accept / counter-e Accept korte bolun"]}),
+                        "application/json")
                 ctype = self.headers.get("Content-Type") or ""
                 m = re.search(r"boundary=(?:\"([^\"]+)\"|([^;]+))", ctype)
                 try:
@@ -4213,6 +4444,9 @@ class Api:
 
     def wifi_open_folder(self):
         return self._wifi.open_folder()
+
+    def wifi_customer_decide(self, rid, accept):
+        return self._wifi.cust_decide(rid, bool(accept))
 
     def wifi_customer_new_qr(self):
         return self._wifi.rotate_customer_token()
@@ -5989,6 +6223,13 @@ html.paused .fade,html.paused .pulse{animation:none}
 .cust-side{flex:1;min-width:260px}
 .cust-url{font-family:ui-monospace,Consolas,monospace;font-size:15px;font-weight:800;word-break:break-all;background:var(--orange-soft,#FFF3EC);border:1.5px solid var(--line2);border-radius:12px;padding:11px 13px;margin:10px 0}
 .cust-steps{margin:8px 0 4px;padding-left:20px;line-height:1.65;font-size:14px}
+.cust-req{border:2px solid var(--orange);background:var(--orange-soft,#FFF3EC);border-radius:16px;padding:15px 16px;margin:0 0 14px}
+.cust-req h4{font-size:16.5px;margin:0 0 4px}
+.cust-req .rf{font-size:13.5px;line-height:1.6;word-break:break-all}
+.cust-req .rmeta{font-size:12.5px;opacity:.75;margin-top:5px}
+.cust-req .btnbar{margin-top:12px}
+.btn.green{background:#15803d;border-color:#15803d;color:#fff}
+.btn.green:hover{background:#166534;border-color:#166534}
 .toast-ok{background:#15803d!important;color:#fff!important}
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol></defs></svg>
 <div class="shell">
@@ -6247,13 +6488,14 @@ html.paused .fade,html.paused .pulse{animation:none}
    <div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div>
    <div class="card glass fade">
      <div class="ch"><span class="ci">📲</span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
+     <div id="custReqs"></div>
      <div class="cust-wrap">
        <div class="cust-qr" id="custQr"><p class="wifi-note">Starting…</p></div>
        <div class="cust-side">
          <ol class="cust-steps">
            <li>Customer joins the <b>shop Wi-Fi</b> and scans this QR with the phone camera.</li>
-           <li>They choose file(s), write their name (optional) and tap <b>Send</b>.</li>
-           <li>Files arrive here directly — <b>Complete 100%</b> — saved in <b>Downloads\RajeshShare\Customer</b>.</li>
+           <li>They choose file(s), write their name (optional) and tap <b>Send</b> — an <b>Accept/Reject</b> request appears here. <b>Nothing transfers before you Accept.</b></li>
+           <li>After <b>Accept</b>, files arrive here directly — <b>Complete 100%</b> — saved in <b>Downloads\RajeshShare\Customer</b>. <b>Reject</b> = no files, customer sees rejected.</li>
          </ol>
          <div class="cust-url" id="custUrl">Starting the local page…</div>
          <p class="wifi-note" id="custNote">No size limit. The QR/link changes every time the Agent restarts — press <b>New QR</b> to cancel the old one at once.</p>
@@ -6763,7 +7005,7 @@ function render(){
 let active=true,tick=null,busy=false;
 
 /* ---------- Wi-Fi Share (v2.35) ---------- */
-let wifiSel="",wifiSig="",wifiMsgSeq=0,wifiBusy=false,custSig="";
+let wifiSel="",wifiSig="",wifiMsgSeq=0,wifiBusy=false,custSig="",custReqSig="";
 function fmtSize(n){n=+n||0;if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"}
 async function wifiPoll(){if(!A()||!A().wifi_state)return;try{renderWifi(await A().wifi_state())}catch(e){}}
 function wifiQueueHtml(q,kind){
@@ -6780,9 +7022,11 @@ function wifiQueueHtml(q,kind){
 function renderWifi(w){
   if(!w)return;
   const rcv=w.recv||{},snd=w.send||{};
-  $("bdWifi").classList.toggle("hidden",!(rcv.active||snd.active));
+  const pendReqs=(w.customer&&w.customer.requests)||[];
+  $("bdWifi").classList.toggle("hidden",!(rcv.active||snd.active||pendReqs.length));
+  $("bdWifi").textContent=pendReqs.length?String(pendReqs.length):"!";
   if(w.msg_seq&&w.msg_seq!==wifiMsgSeq){const first=wifiMsgSeq===0;wifiMsgSeq=w.msg_seq;
-    if(!first&&w.last_msg){const ok=w.last_msg.indexOf("✅ Complete")===0;toast(w.last_msg,ok);if(ok)try{beep()}catch(e){}}}
+    if(!first&&w.last_msg){const ok=w.last_msg.indexOf("✅ Complete")===0;toast(w.last_msg,ok);if(ok||w.last_msg.indexOf("wants to send")>=0)try{beep()}catch(e){}}}
   if(tab!=="wifi")return;
   {const c=w.customer||{},sig=(c.url||"")+"|"+(c.qr_img?"img":"")+"|"+(c.error||"");
    if(sig!==custSig){custSig=sig;
@@ -6791,6 +7035,17 @@ function renderWifi(w){
      if(c.qr_img){const i=document.createElement("img");i.src=c.qr_img;i.alt="Customer Wi-Fi Send QR";q.appendChild(i)}
      else if(c.url&&window.QRCode){try{new QRCode(q,{text:c.url,width:210,height:210,correctLevel:QRCode.CorrectLevel.M})}catch(e){q.innerHTML='<p class="wifi-note">QR could not be drawn — customer can type the link below.</p>'}}
      else q.innerHTML='<p class="wifi-note">'+(c.url?"QR library could not load (internet?) — customer can type the link below.":"Waiting for Wi-Fi…")+"</p>";
+   }
+   const rsig=JSON.stringify(pendReqs.map(r=>[r.id,r.wait_s>60]));
+   if(rsig!==custReqSig){custReqSig=rsig;
+     $("custReqs").innerHTML=pendReqs.map(r=>
+       '<div class="cust-req"><h4>Customer wants to send files — '+esc(r.name)+'</h4>'
+       +'<div class="rf">'+(r.files||[]).map(f=>esc(f.name)+' <small>('+fmtSize(f.size)+')</small>').join('<br>')+'</div>'
+       +'<div class="rmeta">'+(r.files||[]).length+' file(s) · '+fmtSize(r.total)+' total · from '+esc(r.ip)+' · waiting for your decision</div>'
+       +'<div class="btnbar"><button class="btn green" data-cust-accept="'+esc(r.id)+'">Accept — receive files</button>'
+       +'<button class="btn red" data-cust-reject="'+esc(r.id)+'">Reject</button></div></div>').join("");
+     document.querySelectorAll("[data-cust-accept]").forEach(b=>b.onclick=async()=>{try{custReqSig="";renderWifi(await A().wifi_customer_decide(b.dataset.custAccept,true));toast("Accepted — files are coming",true)}catch(e){}});
+     document.querySelectorAll("[data-cust-reject]").forEach(b=>b.onclick=async()=>{try{custReqSig="";renderWifi(await A().wifi_customer_decide(b.dataset.custReject,false));toast("Rejected — no files will be sent")}catch(e){}});
    }
    $("custNote").textContent=(c.last_folder?("Last customer folder: "+c.last_folder+" · "):"")+"No size limit. The QR/link changes every time the Agent restarts — press New QR to cancel the old one at once.";
   }
