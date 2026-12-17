@@ -300,18 +300,19 @@ async function postStatus(state, qr) {
   let qrImg = '';
   if (qr) { try { qrImg = await require('qrcode').toDataURL(qr, { margin: 1, width: 300 }); } catch {} }
   emit({ state, qr: qr || '', qrImg, number: waNumber });
+  // v2.36 website contract (V11.40): wifi_send = customer LAN URL
+  // http://<LAN-IP>:8765/?t=<TOKEN> in EVERY presence + wa-status heartbeat
+  // while the local server runs, null when it stops. Only a private-LAN URL
+  // with token is ever sent; anything else becomes null.
+  const wifiSend = /^http:\/\/(?:192\.168|10|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:\d{2,5}\/\?t=[A-Za-z0-9_-]+$/.test(WS.wifi_send || '') ? WS.wifi_send : null;
   const send = async () => {
-    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default', agent: 'windows', bot_on: true }, timeout: 10000 });
+    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default', agent: 'windows', bot_on: true, wifi_send: wifiSend }, timeout: 10000 });
     if (!r.ok) throw new Error('website HTTP ' + r.status);
     await handleRestartCommand(await r.json().catch(() => null));
     // v2.30 auto-coordination: tell the website the PC bot is on, so the Android
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      // v2.36: wifi_send lets rajeshshop.in's Wi-Fi Send button open the local
-      // customer page directly. Only a private-LAN URL with token is ever sent;
-      // anything else becomes null. Extra field - old websites simply ignore it.
-      const wifiSend = /^http:\/\/(?:192\.168|10|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:\d{2,5}\/\?t=[A-Za-z0-9_-]+$/.test(WS.wifi_send || '') ? WS.wifi_send : null;
       const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.36', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
