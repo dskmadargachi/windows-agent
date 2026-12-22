@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="Windows Agent by rajeshshop.in">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF7ED"/><stop offset="1" stop-color="#FFEDD5"/></linearGradient><linearGradient id="bar" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#EA580C"/><stop offset="1" stop-color="#F97316"/></linearGradient></defs>
+<rect width="1200" height="380" fill="url(#bg)"/>
+<rect width="1200" height="10" fill="url(#bar)"/>
+<circle cx="1120" cy="40" r="150" fill="#EA580C" opacity="0.1"/>
+<circle cx="1180" cy="330" r="110" fill="#EA580C" opacity="0.08"/>
+<circle cx="1010" cy="360" r="60" fill="#EA580C" opacity="0.08"/>
+<rect x="64" y="72" width="236" height="236" rx="48" fill="#FFFFFF" stroke="#FED7AA" stroke-width="2"/>
+<g transform="translate(84,92) scale(0.1914)"><clipPath id="lc"><rect width="1024" height="1024" rx="200"/></clipPath><g clip-path="url(#lc)"><rect width="1024" height="1024" fill="#EA580C"/><rect x="352" y="92" width="320" height="320" rx="40" fill="#fff"/><g fill="#1C1917"><rect x="400" y="142" width="64" height="64" rx="14"/><rect x="416" y="158" width="32" height="32" rx="8" fill="#fff"/><circle cx="432" cy="174" r="9"/><rect x="560" y="142" width="64" height="64" rx="14"/><rect x="576" y="158" width="32" height="32" rx="8" fill="#fff"/><circle cx="592" cy="174" r="9"/><rect x="400" y="302" width="64" height="64" rx="14"/><rect x="416" y="318" width="32" height="32" rx="8" fill="#fff"/><circle cx="432" cy="334" r="9"/><rect x="496" y="150" width="28" height="28" rx="8"/><rect x="464" y="206" width="28" height="28" rx="8"/><rect x="528" y="206" width="28" height="28" rx="8"/><rect x="592" y="206" width="28" height="28" rx="8"/><rect x="496" y="238" width="28" height="28" rx="8"/><rect x="560" y="238" width="28" height="28" rx="8"/><rect x="464" y="270" width="28" height="28" rx="8"/><rect x="528" y="270" width="28" height="28" rx="8"/><rect x="592" y="270" width="28" height="28" rx="8"/><rect x="496" y="302" width="28" height="28" rx="8"/><rect x="560" y="302" width="28" height="28" rx="8"/><rect x="528" y="334" width="28" height="28" rx="8"/><rect x="592" y="334" width="28" height="28" rx="8"/></g><path d="M168 520v-64a48 48 0 0 1 48-48h592a48 48 0 0 1 48 48v64z" fill="#FDBA74"/><path d="M168 520h688v196a48 48 0 0 1-48 48H216a48 48 0 0 1-48-48z" fill="#1C1917"/><circle cx="780" cy="620" r="26" fill="#22C55E"/><rect x="318" y="552" width="388" height="388" rx="32" fill="#fff"/><rect x="318" y="600" width="388" height="8" fill="#E7E5E4"/><path d="M408 764l84 84 160-176" fill="none" stroke="#16A34A" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+<text x="348" y="128" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="58" font-weight="800" fill="#1C1917" text-anchor="start" letter-spacing="1">WINDOWS AGENT</text>
+<text x="348" y="172" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="27" font-weight="700" fill="#C2410C" text-anchor="start">rajeshshop.in  ·  Digital Seva Kendra</text>
+<text x="348" y="214" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="21" font-weight="400" fill="#44403C" text-anchor="start">The shop-PC agent: orders come in on WhatsApp and the</text>
+<text x="348" y="244" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="21" font-weight="400" fill="#44403C" text-anchor="start">website, print at the counter, and customers collect.</text>
+<rect x="348" y="272" width="197" height="42" rx="21" fill="#1C1917"/>
+<text x="446.6" y="299" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="17" font-weight="600" fill="#FFFFFF" text-anchor="middle">Live Print Queue</text>
+<rect x="559.2" y="272" width="156" height="42" rx="21" fill="#1C1917"/>
+<text x="637.4000000000001" y="299" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="17" font-weight="600" fill="#FFFFFF" text-anchor="middle">WhatsApp Bot</text>
+<rect x="729.6" y="272" width="177" height="42" rx="21" fill="#1C1917"/>
+<text x="818.0" y="299" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="17" font-weight="600" fill="#FFFFFF" text-anchor="middle">20 Cyber Tools</text>
+<rect x="920.4" y="272" width="146" height="42" rx="21" fill="#1C1917"/>
+<text x="993.5" y="299" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="17" font-weight="600" fill="#FFFFFF" text-anchor="middle">Auto Update</text>
+</svg>

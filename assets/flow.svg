@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="How it works">
+<rect width="1200" height="300" fill="#FFF7ED"/>
+<text x="48" y="56" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="32" font-weight="800" fill="#1C1917" text-anchor="start">How an order flows</text>
+<rect x="48" y="70" width="72" height="6" rx="3" fill="#EA580C"/>
+<rect x="48" y="104" width="258" height="156" rx="18" fill="#FFFFFF" stroke="#FED7AA" stroke-width="2"/>
+<circle cx="177.0" cy="150" r="30" fill="#FFEDD5"/>
+<g transform="translate(161.0,134) scale(1.3333333333333333)" fill="none" stroke="#C2410C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="#C2410C"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/><path d="M8.5 10.5h7M8.5 13.5h4"/></g>
+<text x="177.0" y="206" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="20" font-weight="700" fill="#1C1917" text-anchor="middle">1 · Customer sends</text>
+<text x="177.0" y="232" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">PDF or photo on WhatsApp</text>
+<text x="177.0" y="253" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">or the website</text>
+<path d="M312 182.0 h26 M330 174.0 l9 8 -9 8" fill="none" stroke="#EA580C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="346" y="104" width="258" height="156" rx="18" fill="#FFFFFF" stroke="#FED7AA" stroke-width="2"/>
+<circle cx="475.0" cy="150" r="30" fill="#FFEDD5"/>
+<g transform="translate(459.0,134) scale(1.3333333333333333)" fill="none" stroke="#C2410C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="#C2410C"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1" fill="currentColor"/><circle cx="3.5" cy="12" r="1" fill="currentColor"/><circle cx="3.5" cy="18" r="1" fill="currentColor"/></g>
+<text x="475.0" y="206" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="20" font-weight="700" fill="#1C1917" text-anchor="middle">2 · Bot replies</text>
+<text x="475.0" y="232" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">Options and price,</text>
+<text x="475.0" y="253" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">customer pays UPI / counter</text>
+<path d="M610 182.0 h26 M628 174.0 l9 8 -9 8" fill="none" stroke="#EA580C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="644" y="104" width="258" height="156" rx="18" fill="#FFFFFF" stroke="#FED7AA" stroke-width="2"/>
+<circle cx="773.0" cy="150" r="30" fill="#FFEDD5"/>
+<g transform="translate(757.0,134) scale(1.3333333333333333)" fill="none" stroke="#C2410C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="#C2410C"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></g>
+<text x="773.0" y="206" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="20" font-weight="700" fill="#1C1917" text-anchor="middle">3 · Queue prints</text>
+<text x="773.0" y="232" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">Order prints at the</text>
+<text x="773.0" y="253" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">counter printer</text>
+<path d="M908 182.0 h26 M926 174.0 l9 8 -9 8" fill="none" stroke="#EA580C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="942" y="104" width="258" height="156" rx="18" fill="#FFFFFF" stroke="#FED7AA" stroke-width="2"/>
+<circle cx="1071.0" cy="150" r="30" fill="#FFEDD5"/>
+<g transform="translate(1055.0,134) scale(1.3333333333333333)" fill="none" stroke="#C2410C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="#C2410C"><path d="M4 12.5l5 5L20 6.5"/></g>
+<text x="1071.0" y="206" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="20" font-weight="700" fill="#1C1917" text-anchor="middle">4 · Collect</text>
+<text x="1071.0" y="232" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">Customer collects</text>
+<text x="1071.0" y="253" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-size="16" font-weight="400" fill="#57534E" text-anchor="middle">from the counter</text>
+</svg>
