@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.39  -  rajeshshop.in
+Windows Agent (GUI) v2.42  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.41"
+APP_VERSION = "2.42"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -3126,6 +3126,7 @@ input[type=file]{display:none}
 .step b{display:block}.step p{color:var(--mut);font-size:15px}
 .foot{text-align:center;color:var(--mut);font-size:14px;margin-top:24px;line-height:1.7}
 @media(max-width:420px){.hero h1{font-size:26px}}
+
 </style></head><body>
 <header class="top"><span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0"/><circle cx="12" cy="19.4" r="1.4" fill="currentColor" stroke="none"/></svg></span><span><b>rajeshshop.in</b><small>Digital Seva Kendra</small></span><span class="sp"></span><button class="lang" id="langBtn" type="button">English</button></header>
 <main class="wrap">
@@ -4482,6 +4483,2300 @@ class WifiShare:
                 pass
 
 
+
+# ------------------------------------------------------------------ Cyber Tools (v2.42)
+# The 20 offline counter tools inside the Windows Agent (owner order
+# 2026-12-22, modelled on a competitor's offline toolkit; rajeshshop.in
+# branding and code, nothing of theirs copied). Everything lives in this one
+# file on purpose: the in-app updater replaces WindowsAgent.exe + the known
+# JS files only, so a separate module would never reach the shop PC.
+# FAST / NO PC LAG rules: nothing here runs at startup or in the background;
+# heavy libraries (PyMuPDF, Pillow, rembg) import lazily inside the tool that
+# needs them; every job runs on its own thread so the live queue, WhatsApp
+# bot and printing never wait for a tool; previews are downscaled; closing
+# the Cyber Tools tab stops its polling. Customer files are read from where
+# the owner picked them and results are written only to the output folder.
+import gc as _gc
+
+CYBER_TOOLS = [
+    ("print", "Print", "B&W / Colour / Duplex"),
+    ("scan", "Scan", "Any scanner, multi-page PDF"),
+    ("pvc", "PVC Tool", "Auto-crop ID cards for PVC"),
+    ("autoid", "Auto ID Card", "Front + back on A4"),
+    ("esign", "E Sign", "Verify signed PDFs"),
+    ("autocrop", "Auto Crop", "Photos to clean PDF"),
+    ("portalpdf", "Portal PDF — Under 500 KB", "One PDF under the limit"),
+    ("pdfeditor", "PDF Editor", "Click text & change it"),
+    ("screenshot", "Edit Screenshot", "Change words in a picture"),
+    ("photoprint", "Photo Print", "Passport sheets, AI background"),
+    ("photosign", "Photo & Sign", "Exact pixel & KB"),
+    ("pan", "PAN Tool", "Photo, sign & form"),
+    ("merge", "Merge Tool", "Anything to one PDF"),
+    ("compress", "Compress", "PDF & image to a size"),
+    ("convert", "Convert", "JPG · PNG · PDF · Word · Excel"),
+    ("miniprint", "Mini Print", "2–16 pages per sheet"),
+    ("qr", "QR Generator", "PNG · JPG · SVG"),
+    ("resume", "Resume Maker", "Templates, PDF + Word"),
+    ("bill", "Bill Maker", "Invoices with UPI QR"),
+    ("record", "Screen Recording", "Hide private areas"),
+]
+CYBER_TOOL_IDS = {t[0] for t in CYBER_TOOLS}
+CARD_W_MM, CARD_H_MM = 85.6, 53.98          # CR80 card, same as the website cards tool
+A4_PT = (595.28, 841.89)
+
+
+def _cy_fitz():
+    try:
+        import pymupdf
+        return pymupdf
+    except Exception:
+        import fitz
+        return fitz
+
+
+def _cy_outdir():
+    base = os.path.join(os.path.expanduser("~"), "Downloads", "RajeshCyberTools",
+                        time.strftime("%Y-%m-%d"))
+    try:
+        os.makedirs(base, exist_ok=True)
+        return base
+    except OSError:
+        base = os.path.join(CONFIG_DIR, "CyberTools", time.strftime("%Y-%m-%d"))
+        os.makedirs(base, exist_ok=True)
+        return base
+
+
+def _cy_unique(folder, name):
+    stem, dot, extn = name.rpartition(".")
+    if not dot:
+        stem, extn = name, ""
+    cand, n = os.path.join(folder, name), 2
+    while os.path.exists(cand):
+        cand = os.path.join(folder, f"{stem} ({n}).{extn}" if extn else f"{stem} ({n})")
+        n += 1
+    return cand
+
+
+def _cy_settings_path():
+    return os.path.join(CONFIG_DIR, "cyber-tools.json")
+
+
+_CY_SET_LOCK = threading.Lock()
+
+
+def _cy_settings():
+    try:
+        with open(_cy_settings_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cy_settings_save(d):
+    with _CY_SET_LOCK:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp = _cy_settings_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _cy_settings_path())
+
+
+def _cy_preview_uri(img, max_px=920):
+    """PIL image -> small JPEG data URI for the tool preview (never full size)."""
+    from PIL import Image
+    im = img.convert("RGB")
+    if max(im.size) > max_px:
+        im.thumbnail((max_px, max_px), Image.LANCZOS)
+    import io as _io
+    buf = _io.BytesIO()
+    im.save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _cy_pdf_preview(doc, page=0, max_px=920):
+    from PIL import Image
+    pg = doc[max(0, min(page, len(doc) - 1))]
+    zoom = max_px / max(pg.rect.width, pg.rect.height)
+    pix = pg.get_pixmap(matrix=_cy_fitz().Matrix(zoom, zoom), alpha=False)
+    return _cy_preview_uri(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), max_px)
+
+
+def _cy_is_pdf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(5).startswith(b"%PDF")
+    except OSError:
+        return False
+
+
+def _cy_open_pdf(path, password=""):
+    fitz = _cy_fitz()
+    doc = fitz.open(path)
+    if doc.needs_pass:
+        if not password or not doc.authenticate(password):
+            doc.close()
+            raise RuntimeError("This PDF is password protected — type its password in the tool and try again.")
+    if len(doc) == 0:
+        doc.close()
+        raise RuntimeError("This PDF has no pages.")
+    return doc
+
+
+def _cy_image_page(doc, img, fit="a4"):
+    """Add one PIL image as a page. fit='a4' whole image on A4 (landscape if
+    wide); fit='exact' page exactly the image size at 200 dpi."""
+    import io as _io
+    fitz = _cy_fitz()
+    buf = _io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=90)
+    if fit == "exact":
+        w, h = img.width * 72 / 200, img.height * 72 / 200
+        page = doc.new_page(width=w, height=h)
+        page.insert_image(page.rect, stream=buf.getvalue())
+        return page
+    pw, ph = A4_PT
+    if img.width > img.height:
+        pw, ph = ph, pw
+    page = doc.new_page(width=pw, height=ph)
+    margin = 28
+    box = fitz.Rect(margin, margin, pw - margin, ph - margin)
+    scale = min(box.width / img.width, box.height / img.height)
+    w, h = img.width * scale, img.height * scale
+    x, y = (pw - w) / 2, (ph - h) / 2
+    page.insert_image(fitz.Rect(x, y, x + w, y + h), stream=buf.getvalue())
+    return page
+
+
+# ---- Office files without Office: docx/xlsx are zip+XML, read/write directly
+def _cy_docx_paragraphs(path):
+    import zipfile
+    import xml.etree.ElementTree as ET
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    paras = []
+    for p in root.iter("{%s}p" % ns["w"]):
+        text = "".join(t.text or "" for t in p.iter("{%s}t" % ns["w"]))
+        paras.append(text)
+    return paras
+
+
+def _cy_xlsx_rows(path):
+    import zipfile
+    import xml.etree.ElementTree as ET
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for si in root.iter("{%s}si" % ns):
+                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns)))
+        sheet = next((n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)), None)
+        if not sheet:
+            raise RuntimeError("No sheet found in this Excel file.")
+        root = ET.fromstring(z.read(sheet))
+    rows = []
+    for r in root.iter("{%s}row" % ns):
+        cells = []
+        for c in r.iter("{%s}c" % ns):
+            v = c.find("{%s}v" % ns)
+            isv = c.find("{%s}is/{%s}t" % (ns, ns))
+            val = "" if v is None else (v.text or "")
+            if c.get("t") == "s" and val.isdigit() and int(val) < len(shared):
+                val = shared[int(val)]
+            elif isv is not None:
+                val = isv.text or ""
+            cells.append(val)
+        rows.append(cells)
+    return rows
+
+
+def _cy_write_docx(path, blocks):
+    """blocks: list of (text, style) style in title|head|normal|small. Minimal
+    valid .docx Word/LibreOffice open cleanly."""
+    import zipfile
+    from xml.sax.saxutils import escape
+    sizes = {"title": 40, "head": 26, "normal": 22, "small": 19}
+    paras = []
+    for text, style in blocks:
+        bold = "<w:b/>" if style in ("title", "head") else ""
+        color = '<w:color w:val="C2410C"/>' if style == "head" else ""
+        runs = []
+        for i, line in enumerate(str(text).split("\n")):
+            if i:
+                runs.append("<w:r><w:br/></w:r>")
+            runs.append(f'<w:r><w:rPr>{bold}{color}<w:sz w:val="{sizes.get(style, 22)}"/></w:rPr>'
+                        f'<w:t xml:space="preserve">{escape(line)}</w:t></w:r>')
+        paras.append("<w:p>" + "".join(runs) + "</w:p>")
+    document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body>" + "".join(paras) +
+                '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+                '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>'
+                "</w:body></w:document>")
+    content_types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                     '<Default Extension="xml" ContentType="application/xml"/>'
+                     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", document)
+
+
+def _cy_write_xlsx(path, rows):
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    def col(n):
+        s = ""
+        n += 1
+        while n:
+            n, r = divmod(n - 1, 26)
+            s = chr(65 + r) + s
+        return s
+
+    sheet_rows = []
+    for ri, row in enumerate(rows, 1):
+        cells = []
+        for ci, val in enumerate(row):
+            ref = f"{col(ci)}{ri}"
+            try:
+                num = float(str(val).replace(",", ""))
+                cells.append(f'<c r="{ref}"><v>{num:g}</v></c>')
+            except (TypeError, ValueError):
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(str(val))}</t></is></c>')
+        sheet_rows.append(f'<row r="{ri}">' + "".join(cells) + "</row>")
+    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             "<sheetData>" + "".join(sheet_rows) + "</sheetData></worksheet>")
+    workbook = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    content_types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                     '<Default Extension="xml" ContentType="application/xml"/>'
+                     '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                     '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    wb_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+               '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+               '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+
+
+def _cy_font():
+    """A Unicode TTF on this PC (Bengali/Hindi in resume/bill), else None ->
+    built-in Helvetica. Cached; searched once per process."""
+    if getattr(_cy_font, "_v", "x") != "x":
+        return _cy_font._v
+    cands = [r"C:\Windows\Fonts\Nirmala.ttc", r"C:\Windows\Fonts\NirmalaUI.ttf",
+             r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\segoeui.ttf",
+             "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    _cy_font._v = next((c for c in cands if os.path.exists(c)), None)
+    return _cy_font._v
+
+
+def _cy_text_pdf(blocks, title=""):
+    """blocks (text, style) -> fitz doc, A4, wrapped, paginated."""
+    fitz = _cy_fitz()
+    doc = fitz.open()
+    fontfile = _cy_font()
+    styles = {"title": (20, (0.09, 0.08, 0.07)), "head": (13, (0.76, 0.25, 0.05)),
+              "normal": (11, (0.12, 0.11, 0.10)), "small": (9.5, (0.35, 0.32, 0.29))}
+    page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
+    y = 56
+    for text, style in blocks:
+        size, color = styles.get(style, styles["normal"])
+        for para in str(text).split("\n"):
+            if not para.strip():
+                y += size * 0.7
+                continue
+            # wrap by measuring with the real font metrics
+            words, line = para.split(), ""
+            lines = []
+            for w in words:
+                trial = (line + " " + w).strip()
+                width = fitz.get_text_length(trial, fontname="helv", fontsize=size)
+                if width > A4_PT[0] - 112 and line:
+                    lines.append(line)
+                    line = w
+                else:
+                    line = trial
+            if line:
+                lines.append(line)
+            for ln in lines:
+                if y > A4_PT[1] - 56:
+                    page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
+                    y = 56
+                kw = {"fontfile": fontfile, "fontname": "cyfont"} if fontfile else {"fontname": "hebo" if style in ("title", "head") else "helv"}
+                page.insert_text((56, y), ln, fontsize=size, color=color, **kw)
+                y += size * 1.45
+        y += 4 if style != "head" else 2
+    if title:
+        doc.set_metadata({"title": title})
+    return doc
+
+
+def _cy_office_to_pdf(path, log):
+    """Old .doc/.xls/.ppt (and anything LibreOffice handles) -> temp PDF path.
+    Clear error when neither LibreOffice nor a converter is present."""
+    soffice = shutil.which("soffice") or next(
+        (p for p in (r"C:\Program Files\LibreOffice\program\soffice.exe",
+                     r"C:\Program Files (x86)\LibreOffice\program\soffice.exe") if os.path.exists(p)), None)
+    if not soffice:
+        raise RuntimeError("This old Office file needs LibreOffice (free) on this PC to convert. "
+                           "Install LibreOffice once, or save the file as .docx/.xlsx/.pdf and try again.")
+    out = tempfile.mkdtemp(prefix="cyconv_")
+    r = subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", out, path],
+                       capture_output=True, text=True, timeout=180, creationflags=CNW)
+    pdf = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + ".pdf")
+    if r.returncode != 0 or not os.path.exists(pdf):
+        shutil.rmtree(out, ignore_errors=True)
+        raise RuntimeError("LibreOffice could not convert this file: " + (r.stderr or r.stdout or "")[:140])
+    log(f"Cyber Tools: converted {os.path.basename(path)} with LibreOffice")
+    return pdf
+
+
+def _cy_any_to_doc(paths, password, log, progress=None):
+    """Any mix of PDF / photo / Word / Excel / text -> one fitz doc (A4 pages
+    for photos and text). The one proven path Merge, Portal PDF, Mini Print
+    and Convert all share."""
+    fitz = _cy_fitz()
+    doc = fitz.open()
+    for i, path in enumerate(paths):
+        if progress:
+            progress(i, len(paths), os.path.basename(path))
+        x = ext(path)
+        if _cy_is_pdf(path):
+            src = _cy_open_pdf(path, password)
+            doc.insert_pdf(src)
+            src.close()
+        elif x in IMG or sniff_image(path):
+            _cy_image_page(doc, load_print_image(path))
+        elif x == "docx":
+            blocks = [(p, "normal") for p in _cy_docx_paragraphs(path)]
+            tmp = _cy_text_pdf(blocks or [("", "normal")])
+            doc.insert_pdf(tmp)
+            tmp.close()
+        elif x == "xlsx":
+            rows = _cy_xlsx_rows(path)
+            blocks = [("    ".join(str(c) for c in r), "small") for r in rows]
+            tmp = _cy_text_pdf(blocks or [("", "normal")])
+            doc.insert_pdf(tmp)
+            tmp.close()
+        elif x in ("txt", "md", "csv", "log"):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(2_000_000)
+            tmp = _cy_text_pdf([(text, "small")])
+            doc.insert_pdf(tmp)
+            tmp.close()
+        elif x in OFFICE:
+            pdf = _cy_office_to_pdf(path, log)
+            try:
+                src = _cy_open_pdf(pdf)
+                doc.insert_pdf(src)
+                src.close()
+            finally:
+                shutil.rmtree(os.path.dirname(pdf), ignore_errors=True)
+        else:
+            raise RuntimeError(f"Cannot use {os.path.basename(path)} — supported: PDF, JPG/PNG photo, Word, Excel, text.")
+    if len(doc) == 0:
+        doc.close()
+        raise RuntimeError("Nothing to make — choose at least one file.")
+    return doc
+
+
+def _cy_save_doc(doc, path):
+    doc.save(path, garbage=3, deflate=True)
+    return os.path.getsize(path)
+
+
+def _cy_compress_doc(doc, target_bytes, log, progress=None):
+    """-> (bytes, note). Text stays text while that fits; only then pages are
+    rasterised, best quality that fits the target (never a blind crush)."""
+    fitz = _cy_fitz()
+    raw = doc.tobytes(garbage=3, deflate=True)
+    if len(raw) <= target_bytes:
+        return raw, "kept original quality (text stays sharp)"
+    best = None
+    steps = [(200, 85), (170, 82), (150, 80), (130, 76), (110, 72), (95, 68),
+             (80, 62), (70, 56), (60, 50), (50, 42), (42, 36)]
+    for si, (dpi, quality) in enumerate(steps):
+        if progress:
+            progress(si, len(steps), f"Trying {dpi} dpi")
+        out = fitz.open()
+        zoom = dpi / 72
+        for page in doc:
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            from PIL import Image
+            import io as _io
+            im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            buf = _io.BytesIO()
+            im.save(buf, "JPEG", quality=quality, optimize=True)
+            np_ = out.new_page(width=page.rect.width, height=page.rect.height)
+            np_.insert_image(np_.rect, stream=buf.getvalue())
+        data = out.tobytes(garbage=3, deflate=True)
+        out.close()
+        if best is None or len(data) < len(best[0]):
+            best = (data, dpi)
+        if len(data) <= target_bytes:
+            log(f"Cyber Tools: compressed to {len(data)//1024} KB at {dpi} dpi")
+            return data, f"best quality that fits ({dpi} dpi)"
+    log(f"Cyber Tools: smallest possible is {len(best[0])//1024} KB (target {target_bytes//1024} KB)")
+    return best[0], f"smallest possible {len(best[0])//1024} KB — target could not be reached, split the file or raise the limit"
+
+
+def _cy_jpeg_exact(img, target_bytes, exact=True):
+    """JPEG bytes at/under target; exact=True pads with a JPEG comment segment
+    so the file is EXACTLY target_bytes (portal KB checks pass first try)."""
+    import io as _io
+    im = img.convert("RGB")
+    lo_q, hi_q, best = 8, 96, None
+    work = im
+    for _round in range(6):
+        lo_q, hi_q, best = 8, 96, None
+        while lo_q <= hi_q:
+            q = (lo_q + hi_q) // 2
+            buf = _io.BytesIO()
+            work.save(buf, "JPEG", quality=q, optimize=True)
+            data = buf.getvalue()
+            if len(data) <= target_bytes:
+                best = data
+                lo_q = q + 1
+            else:
+                hi_q = q - 1
+        if best is not None:
+            break
+        work = work.resize((max(8, int(work.width * 0.8)), max(8, int(work.height * 0.8))))
+    if best is None:
+        buf = _io.BytesIO()
+        work.save(buf, "JPEG", quality=8)
+        best = buf.getvalue()
+    if exact and len(best) < target_bytes:
+        pad = target_bytes - len(best)
+        # COM segment(s) right after SOI: FF FE + 2-byte length (incl. length bytes)
+        seg = b""
+        while pad > 0:
+            chunk = min(pad, 65535)
+            if chunk < 4:
+                seg += b"\xff" * chunk
+                pad = 0
+                break
+            seg += b"\xff\xfe" + (chunk - 2).to_bytes(2, "big") + b" " * (chunk - 4)
+            pad -= chunk
+        best = best[:2] + seg + best[2:]
+    return best
+
+
+def _cy_white_bg(img, log, cfg=None):
+    """AI background -> white (existing passport engine); fail-open with log."""
+    try:
+        import passport_sheet
+        rgba, method = passport_sheet.remove_background(
+            img.convert("RGB"), log, (cfg or {}).get("removebg_key") or read_config_env("REMOVEBG_API_KEY"))
+        if method == "none":
+            log("Cyber Tools: background removal not available on this PC — original background kept")
+            return img.convert("RGB"), False
+        from PIL import Image
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg, True
+    except Exception as e:
+        log(f"Cyber Tools: background removal failed ({e}) — original background kept")
+        return img.convert("RGB"), False
+
+
+def _cy_sign_clean(img):
+    """Signature scan -> clean white background, dark ink (threshold)."""
+    from PIL import Image, ImageOps
+    g = ImageOps.autocontrast(img.convert("L"))
+    g = g.point(lambda v: 255 if v > 185 else max(0, int(v * 0.55)))
+    return g.convert("RGB")
+
+
+# ---- card / document auto-crop (pure Pillow; no OpenCV in the EXE) ----
+def _cy_doc_mask(img):
+    """Downscaled binary mask of 'document' vs background. Background colour is
+    sampled from the corners; anything clearly different counts as document."""
+    from PIL import Image
+    small = img.convert("RGB")
+    scale = 480 / max(small.size)
+    if scale < 1:
+        small = small.resize((max(1, int(small.width * scale)), max(1, int(small.height * scale))))
+    px = small.load()
+    w, h = small.size
+    corners = [px[2, 2], px[w - 3, 2], px[2, h - 3], px[w - 3, h - 3]]
+    bg = tuple(sorted(c[i] for c in corners)[1] for i in range(3))
+    mask = Image.new("L", (w, h), 0)
+    mp = mask.load()
+    for yy in range(h):
+        for xx in range(w):
+            r, g, b = px[xx, yy]
+            if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 70:
+                mp[xx, yy] = 255
+    return mask, scale
+
+
+def _cy_bbox(mask, frac=0.012):
+    """Bounding box ignoring stray specks: rows/cols need frac of the width."""
+    w, h = mask.size
+    px = mask.load()
+    rows = [sum(1 for x in range(w) if px[x, y]) for y in range(h)]
+    cols = [sum(1 for y in range(h) if px[x, y]) for x in range(w)]
+    ys = [y for y in range(h) if rows[y] > w * frac]
+    xs = [x for x in range(w) if cols[x] > h * frac]
+    if not xs or not ys:
+        return None
+    return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+
+
+def _cy_split_bands(mask, axis):
+    """Split a mask into 1 or 2 document bands along axis ('y' stacked cards,
+    'x' side-by-side) when a clear empty gap separates them."""
+    w, h = mask.size
+    px = mask.load()
+    if axis == "y":
+        prof = [sum(1 for x in range(w) if px[x, y]) for y in range(h)]
+        total, span = w, h
+    else:
+        prof = [sum(1 for y in range(h) if px[x, y]) for x in range(w)]
+        total, span = h, w
+    on = [v > total * 0.02 for v in prof]
+    bands, start = [], None
+    for i, v in enumerate(on + [False]):
+        if v and start is None:
+            start = i
+        if not v and start is not None:
+            if i - start > span * 0.12:
+                bands.append((start, i))
+            start = None
+    return bands if len(bands) == 2 else None
+
+
+def _cy_deskew(img, mask):
+    """Small-angle straighten by projection profile (search -6..6 degrees on
+    the downscaled mask, rotate the full image once)."""
+    from PIL import Image
+    best_angle, best_score = 0.0, -1
+    for tenth in range(-60, 61, 5):
+        ang = tenth / 10
+        rot = mask.rotate(ang, resample=Image.BILINEAR, fillcolor=0)
+        w, h = rot.size
+        px = rot.load()
+        score = 0
+        for y in range(h):
+            run = 0
+            for x in range(w):
+                if px[x, y]:
+                    run += 1
+                elif run:
+                    score += run * run
+                    run = 0
+            score += run * run
+        if score > best_score:
+            best_score, best_angle = score, ang
+    if abs(best_angle) < 0.4:
+        return img, 0.0
+    bg = img.getpixel((2, 2)) if img.mode == "RGB" else (255, 255, 255)
+    return img.rotate(best_angle, resample=Image.BICUBIC, expand=True, fillcolor=bg), best_angle
+
+
+def _cy_crop_cards(img, log, want=2):
+    """Photo/scan -> [card images] front/back. Handles: two files handled by
+    caller; here one image holding 1 card, or front+back stacked/side-by-side.
+    Falls back to the whole image (logged) rather than cropping wrong."""
+    from PIL import Image
+    img = img.convert("RGB")
+    mask, scale = _cy_doc_mask(img)
+    img, ang = _cy_deskew(img, mask)
+    if ang:
+        log(f"Cyber Tools: straightened by {ang:.1f} degrees")
+        mask, scale = _cy_doc_mask(img)
+    bands = _cy_split_bands(mask, "y") or _cy_split_bands(mask, "x")
+    axis = "y" if _cy_split_bands(mask, "y") else "x"
+    boxes = []
+    if bands and want >= 2:
+        for a, b in bands:
+            sub = mask.crop((0, a, mask.width, b)) if axis == "y" else mask.crop((a, 0, b, mask.height))
+            bb = _cy_bbox(sub)
+            if bb:
+                if axis == "y":
+                    bb = (bb[0], bb[1] + a, bb[2], bb[3] + a)
+                else:
+                    bb = (bb[0] + a, bb[1], bb[2] + a, bb[3])
+                boxes.append(bb)
+    if len(boxes) != 2:
+        bb = _cy_bbox(mask)
+        boxes = [bb] if bb else []
+    if not boxes:
+        log("Cyber Tools: card edge not found — using the whole image, check the preview")
+        return [img]
+    out = []
+    pad = 6
+    for (x0, y0, x1, y1) in boxes:
+        X0 = max(0, int(x0 / scale) - pad)
+        Y0 = max(0, int(y0 / scale) - pad)
+        X1 = min(img.width, int(x1 / scale) + pad)
+        Y1 = min(img.height, int(y1 / scale) + pad)
+        card = img.crop((X0, Y0, X1, Y1))
+        if card.height > card.width * 1.05:
+            card = card.rotate(-90, expand=True)   # cards are landscape
+        out.append(card)
+    return out
+
+
+def _cy_card_pdf(cards, mode):
+    """mode 'pvc': one CR80 page per side. mode 'a4': front+back large on A4
+    with cutting marks (+ small copies when mode='a4small')."""
+    fitz = _cy_fitz()
+    doc = fitz.open()
+    cw, ch = CARD_W_MM * 72 / 25.4, CARD_H_MM * 72 / 25.4
+    import io as _io
+
+    def place(page, card, rect):
+        buf = _io.BytesIO()
+        card.convert("RGB").save(buf, "JPEG", quality=92)
+        page.insert_image(rect, stream=buf.getvalue())
+        page.draw_rect(rect, color=(0.75, 0.75, 0.75), width=0.5)
+
+    if mode == "pvc":
+        for card in cards:
+            page = doc.new_page(width=cw, height=ch)
+            place(page, card, page.rect)
+        return doc
+    pw, ph = A4_PT
+    page = doc.new_page(width=pw, height=ph)
+    x = (pw - cw) / 2
+    y = 64
+    for card in cards[:2]:
+        place(page, card, fitz.Rect(x, y, x + cw, y + ch))
+        y += ch + 36
+    if mode == "a4small" and cards:
+        sw, sh = cw * 0.72, ch * 0.72
+        sx = (pw - 2 * sw - 24) / 2
+        for i, card in enumerate((cards * 2)[:4]):
+            cx = sx + (i % 2) * (sw + 24)
+            cy = y + 10 + (i // 2) * (sh + 24)
+            if cy + sh < ph - 40:
+                place(page, card, fitz.Rect(cx, cy, cx + sw, cy + sh))
+    return doc
+
+
+# ---- Resume / Bill templates (10 designs each: 5 accents x 2 layouts) ----
+CYBER_ACCENTS = [(0.92, 0.36, 0.05), (0.05, 0.45, 0.55), (0.10, 0.42, 0.25),
+                 (0.35, 0.20, 0.65), (0.12, 0.12, 0.14)]
+
+
+def _cy_draw_text(page, x, y, text, size=11, color=(0.12, 0.11, 0.10), bold=False, max_w=None):
+    """Draw (possibly multi-line, wrapped) text; returns new y."""
+    fitz = _cy_fitz()
+    fontfile = _cy_font()
+    kw = {"fontfile": fontfile, "fontname": "cyfont"} if fontfile else {"fontname": "hebo" if bold else "helv"}
+    for para in str(text or "").split("\n"):
+        if not para.strip():
+            y += size * 0.8
+            continue
+        lines, line = [], ""
+        for w in para.split():
+            trial = (line + " " + w).strip()
+            if max_w and fitz.get_text_length(trial, fontname="helv", fontsize=size) > max_w and line:
+                lines.append(line)
+                line = w
+            else:
+                line = trial
+        if line:
+            lines.append(line)
+        for ln in lines:
+            page.insert_text((x, y), ln, fontsize=size, color=color, **kw)
+            y += size * 1.42
+    return y
+
+
+def _cy_resume_doc(d, template=1):
+    fitz = _cy_fitz()
+    accent = CYBER_ACCENTS[(template - 1) % 5]
+    side = template > 5
+    doc = fitz.open()
+    page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
+    pw, ph = A4_PT
+    name = (d.get("name") or "Your Name").strip()
+    contact = "  ·  ".join(x for x in [d.get("mobile"), d.get("email"), d.get("address")] if str(x or "").strip())
+    if side:
+        page.draw_rect(fitz.Rect(0, 0, 168, ph), color=accent, fill=accent)
+        y = _cy_draw_text(page, 24, 64, name, 19, (1, 1, 1), True, 124)
+        y = _cy_draw_text(page, 24, y + 6, d.get("title") or "", 11, (1, 1, 1), False, 124)
+        y = _cy_draw_text(page, 24, y + 14, contact.replace("  ·  ", "\n"), 9.5, (1, 1, 1), False, 124)
+        for label, key in (("SKILLS", "skills"), ("LANGUAGES", "languages")):
+            if str(d.get(key) or "").strip():
+                y = _cy_draw_text(page, 24, y + 16, label, 10.5, (1, 1, 1), True, 124)
+                y = _cy_draw_text(page, 24, y + 2, d[key], 9.5, (1, 1, 1), False, 124)
+        x, w, y = 196, pw - 196 - 44, 64
+        sections = [("OBJECTIVE", "objective"), ("EDUCATION", "education"),
+                    ("EXPERIENCE", "experience"), ("PERSONAL DETAILS", "personal")]
+    else:
+        page.draw_rect(fitz.Rect(0, 0, pw, 118), color=accent, fill=accent)
+        _cy_draw_text(page, 48, 52, name, 24, (1, 1, 1), True, pw - 96)
+        _cy_draw_text(page, 48, 78, d.get("title") or "", 12.5, (1, 1, 1), False, pw - 96)
+        _cy_draw_text(page, 48, 100, contact, 10, (1, 1, 1), False, pw - 96)
+        x, w, y = 48, pw - 96, 152
+        sections = [("OBJECTIVE", "objective"), ("EDUCATION", "education"),
+                    ("EXPERIENCE", "experience"), ("SKILLS", "skills"),
+                    ("LANGUAGES", "languages"), ("PERSONAL DETAILS", "personal")]
+    for label, key in sections:
+        val = str(d.get(key) or "").strip()
+        if not val:
+            continue
+        if y > ph - 110:
+            page = doc.new_page(width=pw, height=ph)
+            if side:
+                page.draw_rect(fitz.Rect(0, 0, 168, ph), color=accent, fill=accent)
+            y = 64
+        y = _cy_draw_text(page, x, y, label, 12, accent, True, w)
+        page.draw_line(fitz.Point(x, y - 8), fitz.Point(x + w, y - 8), color=accent, width=1.1)
+        y = _cy_draw_text(page, x, y + 4, val, 11, (0.14, 0.13, 0.12), False, w) + 14
+    doc.set_metadata({"title": f"Resume - {name}"})
+    return doc
+
+
+def _cy_bill_doc(d, template=1, qr_png=None):
+    fitz = _cy_fitz()
+    accent = CYBER_ACCENTS[(template - 1) % 5]
+    doc = fitz.open()
+    page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
+    pw, ph = A4_PT
+    page.draw_rect(fitz.Rect(0, 0, pw, 104), color=accent, fill=accent)
+    _cy_draw_text(page, 44, 46, d.get("shop") or "Digital Seva Kendra", 21, (1, 1, 1), True, pw - 88)
+    _cy_draw_text(page, 44, 70, d.get("shop_line") or "rajeshshop.in", 11, (1, 1, 1), False, pw - 88)
+    _cy_draw_text(page, 44, 92, "TAX INVOICE" if d.get("gstin") else "BILL", 11, (1, 1, 1), True, pw - 88)
+    y = 132
+    left = f"Bill No: {d.get('bill_no') or ''}\nDate: {d.get('date') or time.strftime('%d-%m-%Y')}"
+    if d.get("gstin"):
+        left += f"\nGSTIN: {d['gstin']}"
+    _cy_draw_text(page, 44, y, left, 11)
+    cust = "Billed to:\n" + (d.get("customer") or "Customer")
+    if d.get("customer_mobile"):
+        cust += f"\n{d['customer_mobile']}"
+    _cy_draw_text(page, pw - 244, y, cust, 11, max_w=200)
+    y += 74
+    cols = [(44, "#"), (76, "Item"), (360, "Qty"), (410, "Rate"), (478, "Amount")]
+    page.draw_rect(fitz.Rect(40, y - 16, pw - 40, y + 8), color=accent, fill=accent)
+    for cx, label in cols:
+        _cy_draw_text(page, cx, y, label, 11, (1, 1, 1), True)
+    y += 30
+    total = 0.0
+    for i, it in enumerate(d.get("items") or [], 1):
+        qty = float(it.get("qty") or 0)
+        rate = float(it.get("rate") or 0)
+        amt = qty * rate
+        total += amt
+        if i % 2 == 0:
+            page.draw_rect(fitz.Rect(40, y - 15, pw - 40, y + 7), color=(0.97, 0.95, 0.92), fill=(0.97, 0.95, 0.92))
+        _cy_draw_text(page, 44, y, str(i), 11)
+        _cy_draw_text(page, 76, y, str(it.get("name") or ""), 11, max_w=272)
+        _cy_draw_text(page, 360, y, f"{qty:g}", 11)
+        _cy_draw_text(page, 410, y, f"{rate:,.2f}", 11)
+        _cy_draw_text(page, 478, y, f"{amt:,.2f}", 11)
+        y += 24
+        if y > ph - 190:
+            page = doc.new_page(width=pw, height=ph)
+            y = 64
+    gst_pct = float(d.get("gst_pct") or 0)
+    gst = total * gst_pct / 100
+    grand = total + gst
+    y += 8
+    page.draw_line(fitz.Point(340, y), fitz.Point(pw - 44, y), color=accent, width=1.2)
+    y += 22
+    _cy_draw_text(page, 340, y, f"Subtotal\n" + (f"GST ({gst_pct:g}%)\n" if gst_pct else "") + "TOTAL",
+                  11.5, bold=True)
+    _cy_draw_text(page, 478, y, f"{total:,.2f}\n" + (f"{gst:,.2f}\n" if gst_pct else "") + f"{grand:,.2f}",
+                  11.5, bold=True)
+    if qr_png:
+        page.insert_image(fitz.Rect(44, y - 6, 44 + 118, y + 112), stream=qr_png)
+        _cy_draw_text(page, 44, y + 130, "Scan to pay (UPI)", 10, (0.35, 0.32, 0.29))
+    _cy_draw_text(page, 44, ph - 52, d.get("note") or "Thank you!  ·  rajeshshop.in", 10.5, (0.35, 0.32, 0.29), max_w=pw - 88)
+    doc.set_metadata({"title": f"Bill {d.get('bill_no') or ''}"})
+    return doc, grand
+
+
+# ---- Screen recording: MJPEG AVI written directly (no ffmpeg download,
+# nothing runs until Record is pressed; hide-areas are blacked per frame) ----
+class _CyAviWriter:
+    def __init__(self, path, width, height, fps):
+        self.f = open(path, "wb")
+        self.w, self.h, self.fps = width, height, fps
+        self.frames = []          # (offset, size) for the index
+        self._header()
+
+    def _header(self):
+        import struct
+        w, h, fps = self.w, self.h, self.fps
+        avih = struct.pack("<IIIIIIIIIIIIII", int(1_000_000 / fps), 0, 0, 0x10, 0, 0, 1, 0, w, h, 0, 0, 0, 0)
+        strh = struct.pack("<4s4sIHHIIIIIIIIhhhh", b"vids", b"MJPG", 0, 0, 0, 0, 1, fps, 0, 0, 0, 0xFFFFFFFF, 0, 0, 0, w, h)
+        strf = struct.pack("<IiiHH4sIiiII", 40, w, h, 1, 24, b"MJPG", w * h * 3, 0, 0, 0, 0)
+        strl = b"LIST" + struct.pack("<I", 4 + 8 + len(strh) + 8 + len(strf)) + b"strl" + \
+            b"strh" + struct.pack("<I", len(strh)) + strh + b"strf" + struct.pack("<I", len(strf)) + strf
+        hdrl = b"LIST" + struct.pack("<I", 4 + 8 + len(avih) + len(strl)) + b"hdrl" + \
+            b"avih" + struct.pack("<I", len(avih)) + avih + strl
+        self.f.write(b"RIFF" + struct.pack("<I", 0) + b"AVI " + hdrl)
+        self.movi_pos = self.f.tell()
+        self.f.write(b"LIST" + struct.pack("<I", 0) + b"movi")
+        self.data_start = self.f.tell()
+
+    def add(self, jpeg):
+        import struct
+        off = self.f.tell() - self.data_start + 4
+        self.f.write(b"00dc" + struct.pack("<I", len(jpeg)) + jpeg)
+        if len(jpeg) % 2:
+            self.f.write(b"\0")
+        self.frames.append((off, len(jpeg)))
+
+    def close(self):
+        import struct
+        idx = b"".join(b"00dc" + struct.pack("<III", 0x10, off, size) for off, size in self.frames)
+        movi_size = self.f.tell() - self.movi_pos - 8 + 4
+        self.f.write(b"idx1" + struct.pack("<I", len(idx)) + idx)
+        total = self.f.tell()
+        self.f.seek(4)
+        self.f.write(struct.pack("<I", total - 8))
+        self.f.seek(self.movi_pos + 4)
+        self.f.write(struct.pack("<I", movi_size))
+        # patch frame counts in avih (offset: RIFF hdr 12 + hdrl 12 + avih tag/size 8 + 16) and strh length
+        self.f.seek(12 + 12 + 8 + 16)
+        self.f.write(struct.pack("<I", len(self.frames)))
+        self.f.close()
+        return len(self.frames)
+
+
+_CY_WIA_LIST_PS = r'''
+$ErrorActionPreference='Stop'
+$dm=New-Object -ComObject WIA.DeviceManager
+$out=@()
+for($i=1;$i -le $dm.DeviceInfos.Count;$i++){
+  $info=$dm.DeviceInfos.Item($i)
+  if($info.Type -ne 1){continue}
+  $out+=@{index=$i;name=[string]$info.Properties.Item('Name').Value;id=[string]$info.DeviceID}
+}
+ConvertTo-Json -InputObject @($out) -Compress
+'''
+
+_CY_WIA_SCAN_PS = r'''
+param([string]$Out,[int]$Index=0,[int]$Dpi=300,[int]$Intent=1,[string]$Source='flatbed')
+$ErrorActionPreference='Stop'
+$fmt='{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
+$dm=New-Object -ComObject WIA.DeviceManager
+$info=$null
+for($i=1;$i -le $dm.DeviceInfos.Count;$i++){
+  $it=$dm.DeviceInfos.Item($i)
+  if($it.Type -ne 1){continue}
+  if($Index -le 0 -or $i -eq $Index){$info=$it;break}
+}
+if(-not $info){throw 'No WIA scanner found. Check the scanner is ON and its driver is installed.'}
+$device=$info.Connect()
+try{
+  if($Source -eq 'feeder'){$device.Properties.Item('3088').Value=1}
+  elseif($Source -eq 'duplex'){$device.Properties.Item('3088').Value=5}
+  else{$device.Properties.Item('3088').Value=2}
+}catch{}
+$item=$device.Items.Item(1)
+function SetP($id,$v){try{$item.Properties.Item($id).Value=$v}catch{}}
+SetP '6146' $Intent
+SetP '6147' $Dpi
+SetP '6148' $Dpi
+SetP '6149' 0
+SetP '6150' 0
+SetP '6151' ([int](210/25.4*$Dpi))
+SetP '6152' ([int](297/25.4*$Dpi))
+$image=$item.Transfer($fmt)
+if(Test-Path $Out){Remove-Item $Out -Force}
+$image.SaveFile($Out)
+Write-Output 'OK'
+'''
+
+_CY_OCR_PS = r'''
+param([Parameter(Mandatory)][string]$Path,[string]$Lang='en-US')
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$Path=(Resolve-Path $Path).Path
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]
+function Await($op,$t){$task=$asTaskGeneric.MakeGenericMethod($t).Invoke($null,@($op));$task.Wait(-1)|Out-Null;$task.Result}
+$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+$null=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
+$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+$null=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($Lang))
+if(-not $engine){$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()}
+if(-not $engine){throw 'Windows OCR language pack is not installed on this PC.'}
+$file=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+$stream=Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap=Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$result=Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$words=@()
+foreach($line in $result.Lines){foreach($w in $line.Words){
+  $words+=@{text=$w.Text;x=$w.BoundingRect.X;y=$w.BoundingRect.Y;w=$w.BoundingRect.Width;h=$w.BoundingRect.Height}
+}}
+ConvertTo-Json -InputObject @{text=$result.Text;words=@($words)} -Depth 5 -Compress
+'''
+
+
+def _cy_run_ps(script, args, timeout=120):
+    if not IS_WIN:
+        raise RuntimeError("This tool needs Windows (it uses the scanner/OCR built into Windows).")
+    fd, ps1 = tempfile.mkstemp(prefix="cyber_", suffix=".ps1")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
+            f.write(script)
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1] + args,
+                           capture_output=True, text=True, timeout=timeout, creationflags=CNW)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "PowerShell failed").strip()[-300:])
+        return r.stdout.strip()
+    finally:
+        try:
+            os.unlink(ps1)
+        except OSError:
+            pass
+
+
+class CyberTools:
+    """Job runner for the 20 tools. One job at a time per tool press; jobs run
+    on daemon threads, report progress, and log every attempt + failure to the
+    Agent log (copyable) — no silent failures."""
+
+    def __init__(self, cfg, log):
+        self._cfg, self._log = cfg, log
+        self._jobs = {}
+        self._lock = threading.Lock()
+        self._rec = None          # active screen recording state
+
+    # ---------- job plumbing ----------
+    def start(self, tool, opts):
+        if tool not in CYBER_TOOL_IDS:
+            return {"ok": False, "msg": "Unknown tool."}
+        jid = uuid.uuid4().hex[:12]
+        job = {"id": jid, "tool": tool, "state": "running", "msg": "Working…",
+               "pct": 0, "outputs": [], "preview": "", "detail": "", "cancel": False}
+        with self._lock:
+            self._jobs = {k: v for k, v in self._jobs.items() if v["state"] == "running"}
+            self._jobs[jid] = job
+        self._log(f"Cyber Tools: {tool} started")
+        threading.Thread(target=self._run, args=(job, opts or {}), daemon=True).start()
+        return {"ok": True, "job": jid}
+
+    def job_state(self, jid):
+        with self._lock:
+            j = self._jobs.get(jid)
+            return dict(j) if j else {"state": "error", "msg": "Job not found."}
+
+    def cancel(self, jid):
+        with self._lock:
+            j = self._jobs.get(jid)
+            if j:
+                j["cancel"] = True
+        if self._rec and self._rec.get("job") == jid:
+            self._rec["stop"] = True
+        return {"ok": True}
+
+    def _run(self, job, opts):
+        t0 = time.time()
+        try:
+            fn = getattr(self, "_tool_" + job["tool"])
+            result = fn(job, opts) or {}
+            job.update(result)
+            job["state"] = "done"
+            job["pct"] = 100
+            job.setdefault("msg", "Done.")
+            self._log(f"Cyber Tools: {job['tool']} done in {time.time()-t0:.1f}s — {job['msg']}")
+        except Exception as e:
+            job["state"] = "error"
+            job["msg"] = str(e)[:400]
+            self._log(f"Cyber Tools: {job['tool']} FAILED — {e}")
+        finally:
+            _gc.collect()
+
+    def _prog(self, job):
+        def progress(i, n, label=""):
+            job["pct"] = int(100 * i / max(1, n))
+            if label:
+                job["msg"] = label
+            if job["cancel"]:
+                raise RuntimeError("Stopped by you.")
+        return progress
+
+    def _out(self, job, path, preview_img=None, preview_doc=None):
+        job["outputs"].append({"path": path, "name": os.path.basename(path),
+                                "size": os.path.getsize(path) if os.path.exists(path) else 0})
+        if preview_img is not None:
+            job["preview"] = _cy_preview_uri(preview_img)
+        elif preview_doc is not None:
+            job["preview"] = _cy_pdf_preview(preview_doc)
+
+    @staticmethod
+    def _files(opts, key="files", need=1):
+        files = [f for f in (opts.get(key) or []) if f and os.path.isfile(f)]
+        if len(files) < need:
+            raise RuntimeError("Choose file(s) first, then press the button.")
+        return files
+
+    # ---------- 1 Print ----------
+    def _tool_print(self, job, opts):
+        files = self._files(opts)
+        printer = str(opts.get("printer") or "")
+        if not printer:
+            raise RuntimeError("Choose a printer first (Printers & Rules sets the defaults).")
+        colour = bool(opts.get("colour", True))
+        duplex = bool(opts.get("duplex"))
+        copies = max(1, min(99, int(opts.get("copies") or 1)))
+        pages = str(opts.get("pages") or "").strip()
+        role = "color" if colour else "bw"
+        prog = self._prog(job)
+        for i, path in enumerate(files):
+            prog(i, len(files), f"Printing {os.path.basename(path)}")
+            use_path, cleanup = path, None
+            if pages and _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                sel = _cy_page_range(pages, len(doc))
+                out = _cy_fitz().open()
+                for p in sel:
+                    out.insert_pdf(doc, from_page=p, to_page=p)
+                cleanup = _cy_unique(_cy_outdir(), "print-pages.pdf")
+                _cy_save_doc(out, cleanup)
+                out.close()
+                doc.close()
+                use_path = cleanup
+            try:
+                print_one({"copies": copies, "duplex": duplex, "paper": "A4"},
+                          use_path, os.path.basename(use_path), None, role, printer, self._log)
+            finally:
+                if cleanup:
+                    try:
+                        os.unlink(cleanup)
+                    except OSError:
+                        pass
+        return {"msg": f"Sent {len(files)} file(s) to {printer} ({'Colour' if colour else 'B&W'}, "
+                       f"{'both sides' if duplex else 'one side'}, {copies} copy)."}
+
+    # ---------- 2 Scan ----------
+    def scanners(self):
+        out = _cy_run_ps(_CY_WIA_LIST_PS, [], timeout=30)
+        data = json.loads(out or "[]")
+        return data if isinstance(data, list) else [data]
+
+    def scan_page(self, opts):
+        folder = os.path.join(_cy_outdir(), "scans")
+        os.makedirs(folder, exist_ok=True)
+        out = _cy_unique(folder, "scan.jpg")
+        _cy_run_ps(_CY_WIA_SCAN_PS, ["-Out", out, "-Index", str(int(opts.get("index") or 0)),
+                                     "-Dpi", str(int(opts.get("dpi") or 300)),
+                                     "-Intent", str(int(opts.get("intent") or 1)),
+                                     "-Source", str(opts.get("source") or "flatbed")], timeout=240)
+        if not os.path.exists(out) or os.path.getsize(out) == 0:
+            raise RuntimeError("Scanner gave no page — check paper and try again.")
+        self._log(f"Cyber Tools: scanned one page -> {out}")
+        return {"ok": True, "path": out, "name": os.path.basename(out),
+                "preview": _cy_preview_uri(load_print_image(out))}
+
+    def _tool_scan(self, job, opts):
+        files = self._files(opts)
+        doc = _cy_any_to_doc(files, "", self._log, self._prog(job))
+        out = _cy_unique(_cy_outdir(), str(opts.get("name") or "scanned.pdf"))
+        if not out.lower().endswith(".pdf"):
+            out += ".pdf"
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        return {"msg": f"{len(files)} scanned page(s) saved as one PDF."}
+
+    # ---------- 3 PVC / 4 Auto ID / 6 Auto Crop ----------
+    def _cards_from(self, job, opts):
+        files = self._files(opts)
+        cards = []
+        for path in files:
+            if _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                from PIL import Image
+                for page in doc:
+                    pix = page.get_pixmap(matrix=_cy_fitz().Matrix(300 / 72, 300 / 72), alpha=False)
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    cards.extend(_cy_crop_cards(img, self._log))
+                doc.close()
+            else:
+                cards.extend(_cy_crop_cards(load_print_image(path), self._log))
+        if not cards:
+            raise RuntimeError("No card found in the file(s).")
+        return cards
+
+    def _tool_pvc(self, job, opts):
+        cards = self._cards_from(job, opts)
+        outdir = _cy_outdir()
+        doc = _cy_card_pdf(cards, "pvc")
+        pdf = _cy_unique(outdir, "pvc-card.pdf")
+        _cy_save_doc(doc, pdf)
+        self._out(job, pdf, preview_doc=doc)
+        doc.close()
+        for i, card in enumerate(cards):
+            jpg = _cy_unique(outdir, f"pvc-{'front' if i == 0 else 'back' if i == 1 else i + 1}.jpg")
+            card.resize((1011, 638)).save(jpg, "JPEG", quality=94, dpi=(300, 300))
+            self._out(job, jpg)
+        return {"msg": f"{len(cards)} side(s) ready at exact PVC size (85.6×54 mm). "
+                       "Print the PDF on the PVC printer, or use the JPGs in the PVC printer software.",
+                "detail": "Front/back auto-cropped and straightened. Check the preview before printing."}
+
+    def _tool_autoid(self, job, opts):
+        cards = self._cards_from(job, opts)
+        mode = "a4small" if opts.get("small") else "a4"
+        doc = _cy_card_pdf(cards, mode)
+        out = _cy_unique(_cy_outdir(), "id-card-a4.pdf")
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        return {"msg": f"ID card front/back placed on A4 at real size ({len(cards)} side(s))"
+                       + (" with small copies below." if opts.get("small") else ".")}
+
+    def _tool_autocrop(self, job, opts):
+        files = self._files(opts)
+        doc = _cy_fitz().open()
+        prog = self._prog(job)
+        pages = 0
+        for i, path in enumerate(files):
+            prog(i, len(files), f"Cleaning {os.path.basename(path)}")
+            if _cy_is_pdf(path):
+                src = _cy_open_pdf(path, opts.get("password") or "")
+                from PIL import Image
+                for page in src:
+                    pix = page.get_pixmap(matrix=_cy_fitz().Matrix(220 / 72, 220 / 72), alpha=False)
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    for card in _cy_crop_cards(img, self._log):
+                        _cy_image_page(doc, card)
+                        pages += 1
+                src.close()
+            else:
+                for card in _cy_crop_cards(load_print_image(path), self._log):
+                    _cy_image_page(doc, card)
+                    pages += 1
+        out = _cy_unique(_cy_outdir(), "clean-document.pdf")
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        return {"msg": f"{pages} clean straight page(s) saved as PDF."}
+
+    # ---------- 5 E Sign ----------
+    def _tool_esign(self, job, opts):
+        path = self._files(opts)[0]
+        if not _cy_is_pdf(path):
+            raise RuntimeError("Choose a signed PDF file.")
+        with open(path, "rb") as f:
+            data = f.read()
+        if b"/ByteRange" not in data:
+            return {"msg": "This PDF has NO digital signature.", "detail": "Nothing to verify — it is a normal PDF."}
+        node = node_exe()
+        script = os.path.join(app_dir(), "sig-verify.js")
+        if not node or not os.path.exists(script):
+            return {"msg": "Signature found, but Node/sig-verify.js is missing on this PC, so it could not be verified.",
+                    "detail": "Install the WhatsApp bot setup once (Node.js) and this tool will verify fully."}
+        out = _cy_unique(_cy_outdir(), os.path.splitext(os.path.basename(path))[0] + "-verified.pdf")
+        r = subprocess.run([node, script, "stamp", path, out], capture_output=True,
+                           text=True, timeout=60, creationflags=CNW, cwd=app_dir())
+        if r.returncode == 3:
+            return {"msg": "This PDF is signed but encrypted, or already carries our verified badge.",
+                    "detail": "The original file was not changed."}
+        if r.returncode != 0 or not os.path.exists(out):
+            raise RuntimeError("Verification failed: " + (r.stderr or "")[:200])
+        verdict = {}
+        try:
+            verdict = json.loads((r.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            pass
+        kind = verdict.get("kind") or "notverified"
+        signer = verdict.get("signer") or ""
+        doc = _cy_open_pdf(out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        msgs = {"valid": "✅ Signature VALID" + (f" — {signer}" if signer else ""),
+                "invalid": "⚠ Signature INVALID — the file may have been changed after signing.",
+                "notverified": "Signature present, but the signer could not be fully verified."}
+        return {"msg": msgs.get(kind, msgs["notverified"]),
+                "detail": "Your original file is untouched. The saved copy carries the verification badge for printing."}
+
+    # ---------- 7 Portal PDF / 13 Merge / 14 Compress / 16 Mini Print ----------
+    def _tool_portalpdf(self, job, opts):
+        files = self._files(opts)
+        target = max(50, int(opts.get("target_kb") or 500)) * 1024
+        doc = _cy_any_to_doc(files, opts.get("password") or "", self._log, self._prog(job))
+        data, note = _cy_compress_doc(doc, target, self._log, self._prog(job))
+        out = _cy_unique(_cy_outdir(), "portal-upload.pdf")
+        with open(out, "wb") as f:
+            f.write(data)
+        chk = _cy_open_pdf(out)
+        self._out(job, out, preview_doc=chk)
+        chk.close()
+        doc.close()
+        return {"msg": f"One PDF ready: {len(data)//1024} KB (limit {target//1024} KB) — {note}."}
+
+    def _tool_merge(self, job, opts):
+        files = self._files(opts)
+        doc = _cy_any_to_doc(files, opts.get("password") or "", self._log, self._prog(job))
+        out = _cy_unique(_cy_outdir(), "merged.pdf")
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        n = len(doc)
+        doc.close()
+        return {"msg": f"{len(files)} file(s) merged into one PDF ({n} page(s))."}
+
+    def _tool_compress(self, job, opts):
+        path = self._files(opts)[0]
+        target = max(10, int(opts.get("target_kb") or 200)) * 1024
+        outdir = _cy_outdir()
+        if _cy_is_pdf(path):
+            doc = _cy_open_pdf(path, opts.get("password") or "")
+            data, note = _cy_compress_doc(doc, target, self._log, self._prog(job))
+            out = _cy_unique(outdir, os.path.splitext(os.path.basename(path))[0] + "-compressed.pdf")
+            with open(out, "wb") as f:
+                f.write(data)
+            chk = _cy_open_pdf(out)
+            self._out(job, out, preview_doc=chk)
+            chk.close()
+            doc.close()
+            return {"msg": f"PDF is now {len(data)//1024} KB — {note}."}
+        img = load_print_image(path)
+        data = _cy_jpeg_exact(img, target, exact=False)
+        out = _cy_unique(outdir, os.path.splitext(os.path.basename(path))[0] + "-compressed.jpg")
+        with open(out, "wb") as f:
+            f.write(data)
+        self._out(job, out, preview_img=img)
+        return {"msg": f"Photo is now {len(data)//1024} KB (limit {target//1024} KB)."}
+
+    def _tool_miniprint(self, job, opts):
+        files = self._files(opts)
+        per = int(opts.get("per") or 4)
+        if per not in (2, 4, 6, 8, 9, 12, 16):
+            per = 4
+        src = _cy_any_to_doc(files, opts.get("password") or "", self._log, self._prog(job))
+        fitz = _cy_fitz()
+        grids = {2: (1, 2), 4: (2, 2), 6: (2, 3), 8: (2, 4), 9: (3, 3), 12: (3, 4), 16: (4, 4)}
+        cols, rows = grids[per]
+        pw, ph = A4_PT
+        out_doc = fitz.open()
+        margin, gap = 30, 14
+        cw = (pw - 2 * margin - (cols - 1) * gap) / cols
+        ch = (ph - 2 * margin - (rows - 1) * gap) / rows
+        for start in range(0, len(src), per):
+            page = out_doc.new_page(width=pw, height=ph)
+            for k in range(per):
+                if start + k >= len(src):
+                    break
+                r, c = divmod(k, cols)
+                rect = fitz.Rect(margin + c * (cw + gap), margin + r * (ch + gap),
+                                 margin + c * (cw + gap) + cw, margin + r * (ch + gap) + ch)
+                page.show_pdf_page(rect, src, start + k)
+                page.draw_rect(rect, color=(0.8, 0.8, 0.8), width=0.5)
+        out = _cy_unique(_cy_outdir(), f"mini-print-{per}-per-sheet.pdf")
+        _cy_save_doc(out_doc, out)
+        self._out(job, out, preview_doc=out_doc)
+        sheets = len(out_doc)
+        out_doc.close()
+        src.close()
+        return {"msg": f"{per} pages per A4 sheet — {sheets} sheet(s) ready to print."}
+
+    # ---------- 15 Convert ----------
+    def _tool_convert(self, job, opts):
+        path = self._files(opts)[0]
+        target = str(opts.get("to") or "pdf").lower()
+        outdir = _cy_outdir()
+        stem = os.path.splitext(os.path.basename(path))[0]
+        x = ext(path)
+        if target == "pdf":
+            doc = _cy_any_to_doc([path], opts.get("password") or "", self._log, self._prog(job))
+            out = _cy_unique(outdir, stem + ".pdf")
+            _cy_save_doc(doc, out)
+            self._out(job, out, preview_doc=doc)
+            doc.close()
+            return {"msg": "Converted to PDF."}
+        if target in ("jpg", "png"):
+            if _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                from PIL import Image
+                for i, page in enumerate(doc):
+                    pix = page.get_pixmap(matrix=_cy_fitz().Matrix(200 / 72, 200 / 72), alpha=False)
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    out = _cy_unique(outdir, f"{stem}-page{i + 1}.{target}")
+                    img.save(out, "JPEG" if target == "jpg" else "PNG", quality=92)
+                    self._out(job, out, preview_img=img if i == 0 else None)
+                n = len(doc)
+                doc.close()
+                return {"msg": f"{n} page(s) converted to {target.upper()} (200 dpi)."}
+            img = load_print_image(path)
+            out = _cy_unique(outdir, stem + "." + target)
+            img.save(out, "JPEG" if target == "jpg" else "PNG", quality=92)
+            self._out(job, out, preview_img=img)
+            return {"msg": f"Converted to {target.upper()}."}
+        if target == "docx":
+            if _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                blocks = []
+                for page in doc:
+                    for para in page.get_text().split("\n\n"):
+                        if para.strip():
+                            blocks.append((para.strip(), "normal"))
+                doc.close()
+            elif x == "xlsx":
+                blocks = [("    ".join(str(c) for c in r), "normal") for r in _cy_xlsx_rows(path)]
+            elif x in ("txt", "md", "csv"):
+                blocks = [(open(path, encoding="utf-8", errors="replace").read(), "normal")]
+            else:
+                raise RuntimeError("Word conversion works from PDF, Excel or text files.")
+            out = _cy_unique(outdir, stem + ".docx")
+            _cy_write_docx(out, blocks or [("", "normal")])
+            self._out(job, out)
+            return {"msg": "Converted to Word (.docx). Text is editable; exact layout of a PDF cannot be kept in Word."}
+        if target == "xlsx":
+            if x == "xlsx":
+                raise RuntimeError("This is already an Excel file.")
+            if _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                rows = []
+                for page in doc:
+                    for line in page.get_text().splitlines():
+                        if line.strip():
+                            rows.append(re.split(r"\s{2,}|\t", line.strip()))
+                doc.close()
+            elif x == "docx":
+                rows = [[p] for p in _cy_docx_paragraphs(path)]
+            elif x == "csv":
+                import csv as _csv
+                with open(path, encoding="utf-8", errors="replace", newline="") as f:
+                    rows = list(_csv.reader(f))
+            else:
+                raise RuntimeError("Excel conversion works from PDF, Word or CSV files.")
+            out = _cy_unique(outdir, stem + ".xlsx")
+            _cy_write_xlsx(out, rows or [[""]])
+            self._out(job, out)
+            return {"msg": "Converted to Excel (.xlsx)."}
+        if target == "txt":
+            if _cy_is_pdf(path):
+                doc = _cy_open_pdf(path, opts.get("password") or "")
+                text = "\n\n".join(page.get_text() for page in doc)
+                doc.close()
+            elif x == "docx":
+                text = "\n".join(_cy_docx_paragraphs(path))
+            elif x == "xlsx":
+                text = "\n".join("\t".join(str(c) for c in r) for r in _cy_xlsx_rows(path))
+            else:
+                raise RuntimeError("Text conversion works from PDF, Word or Excel files.")
+            out = _cy_unique(outdir, stem + ".txt")
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+            self._out(job, out)
+            return {"msg": "Text extracted to .txt."}
+        raise RuntimeError("Choose what to convert to.")
+
+    # ---------- 8 PDF Editor ----------
+    def pdf_words(self, path, page_no, password=""):
+        doc = _cy_open_pdf(path, password)
+        page = doc[max(0, min(int(page_no or 0), len(doc) - 1))]
+        words = [{"t": w[4], "x": w[0], "y": w[1], "x1": w[2], "y1": w[3]}
+                 for w in page.get_text("words")]
+        result = {"ok": True, "pages": len(doc), "page": page.number,
+                  "w": page.rect.width, "h": page.rect.height,
+                  "preview": _cy_pdf_preview(doc, page.number, 1100), "words": words}
+        doc.close()
+        return result
+
+    def _tool_pdfeditor(self, job, opts):
+        path = self._files(opts)[0]
+        edits = opts.get("edits") or []
+        if not edits:
+            raise RuntimeError("Click a word in the preview, type the correction, then press Apply.")
+        fitz = _cy_fitz()
+        doc = _cy_open_pdf(path, opts.get("password") or "")
+        fontfile = _cy_font()
+        for e in edits:
+            page = doc[int(e["page"])]
+            rect = fitz.Rect(float(e["x"]), float(e["y"]), float(e["x1"]), float(e["y1"]))
+            size = max(6.0, rect.height * 0.74)
+            page.add_redact_annot(rect, fill=(1, 1, 1))
+            page.apply_redactions()
+            text0 = str(e["text"])
+            kw = {"fontfile": fontfile, "fontname": "cyfont"} if (fontfile and not text0.isascii()) else {"fontname": "helv"}
+            # shrink to fit the original word's width, same place, same size
+            text = str(e["text"])
+            while size > 5 and fitz.get_text_length(text, fontname="helv", fontsize=size) > rect.width * 1.02:
+                size -= 0.5
+            page.insert_text((rect.x0, rect.y1 - rect.height * 0.16), text,
+                             fontsize=size, color=(0, 0, 0), **kw)
+        out = _cy_unique(_cy_outdir(), os.path.splitext(os.path.basename(path))[0] + "-edited.pdf")
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        return {"msg": f"{len(edits)} correction(s) applied in the same place and size.",
+                "detail": "Font is matched as closely as the PC's fonts allow. Signed PDFs: editing breaks the signature — use E Sign to check first."}
+
+    # ---------- 9 Edit Screenshot ----------
+    def ocr_words(self, path):
+        out = _cy_run_ps(_CY_OCR_PS, ["-Path", os.path.abspath(path)], timeout=90)
+        data = json.loads(out)
+        img = load_print_image(path)
+        return {"ok": True, "words": data.get("words") or [], "w": img.width, "h": img.height,
+                "preview": _cy_preview_uri(img, 1100)}
+
+    def image_preview(self, path):
+        img = load_print_image(path)
+        return {"ok": True, "w": img.width, "h": img.height, "preview": _cy_preview_uri(img, 1100)}
+
+    def _tool_screenshot(self, job, opts):
+        from PIL import Image, ImageDraw, ImageFont
+        path = self._files(opts)[0]
+        boxes = opts.get("boxes") or []
+        if not boxes:
+            raise RuntimeError("Drag a box over the words to change (or press Find text), type the new words, then Apply.")
+        img = load_print_image(path)
+        draw = ImageDraw.Draw(img)
+        fontfile = _cy_font()
+        for b in boxes:
+            x, y = float(b["x"]) * img.width, float(b["y"]) * img.height
+            w, h = float(b["w"]) * img.width, float(b["h"]) * img.height
+            # background = median colour just outside the box
+            ring = img.crop((max(0, int(x) - 4), max(0, int(y) - 4),
+                             min(img.width, int(x + w) + 4), min(img.height, int(y + h) + 4)))
+            pixels = sorted(ring.getdata())
+            bg = pixels[len(pixels) // 2]
+            draw.rectangle([x, y, x + w, y + h], fill=bg)
+            text = str(b.get("text") or "")
+            if not text:
+                continue
+            size = max(9, int(h * 0.82))
+            while size > 8:
+                try:
+                    font = ImageFont.truetype(fontfile, size) if fontfile else ImageFont.load_default()
+                except Exception:
+                    font = ImageFont.load_default()
+                if draw.textlength(text, font=font) <= w * 0.98:
+                    break
+                size -= 2
+            dark = sum(bg) / 3 > 140
+            draw.text((x + 2, y + (h - size) / 2 - 1), text,
+                      fill=(15, 15, 15) if dark else (245, 245, 245), font=font)
+        out = _cy_unique(_cy_outdir(), os.path.splitext(os.path.basename(path))[0] + "-edited.jpg")
+        img.save(out, "JPEG", quality=94)
+        self._out(job, out, preview_img=img)
+        return {"msg": f"{len(boxes)} change(s) applied. Background colour and text size matched automatically."}
+
+    # ---------- 10 Photo Print ----------
+    def _tool_photoprint(self, job, opts):
+        path = self._files(opts)[0]
+        size = str(opts.get("size") or "35x45")
+        count = max(1, min(60, int(opts.get("count") or 8)))
+        bg = str(opts.get("bg") or "white")
+        sheet = str(opts.get("sheet") or "4x6")
+        outdir = _cy_outdir()
+        if sheet == "4x6" and bg == "none":
+            import passport_sheet
+            from PIL import Image, ImageDraw
+            spec = passport_sheet.SIZES[passport_sheet.normalize_size(size)]
+            photo = _cy_cover_crop(load_print_image(path), spec["w"], spec["h"])
+            per = PASSPORT_PER.get(passport_sheet.normalize_size(size), 8)
+            cols = max(1, (1800 - 60 + 24) // (spec["w"] + 24))
+            sheets = -(-count // per)
+            made = 0
+            for si in range(sheets):
+                sheet_img = Image.new("RGB", (1800, 1200), (255, 255, 255))
+                d = ImageDraw.Draw(sheet_img)
+                for k in range(min(per, count - made)):
+                    r, c = divmod(k, cols)
+                    x, y = 30 + c * (spec["w"] + 24), 30 + r * (spec["h"] + 24)
+                    sheet_img.paste(photo, (x, y))
+                    d.rectangle([x, y, x + spec["w"] - 1, y + spec["h"] - 1], outline=(190, 190, 190), width=2)
+                    made += 1
+                out = _cy_unique(outdir, f"passport-sheet-{size}" + (f"-{si + 1}" if sheets > 1 else "") + ".jpg")
+                sheet_img.save(out, "JPEG", quality=94, dpi=(300, 300))
+                self._out(job, out, preview_img=sheet_img if si == 0 else None)
+            return {"msg": f"{count} passport photo(s) ({size}) on {sheets} 4×6 sheet(s), original background kept."}
+        if sheet == "4x6":
+            tmp = tempfile.mkdtemp(prefix="cypp_")
+            try:
+                sheets = passport_sheets(path, count, tmp, {**self._cfg, "passport_bg": bg},
+                                         self._log, size)
+                from PIL import Image
+                for i, sp in enumerate(sheets):
+                    out = _cy_unique(outdir, f"passport-sheet-{size}" + (f"-{i + 1}" if len(sheets) > 1 else "") + ".jpg")
+                    shutil.copyfile(sp, out)
+                    self._out(job, out, preview_img=Image.open(out) if i == 0 else None)
+                return {"msg": f"{count} passport photo(s) ({size}) on {len(sheets)} 4×6 sheet(s), background {bg}. "
+                               "Print with the Print tool (Colour) or from the queue photo printer."}
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        # A4 sheet: same photo size, grid computed for A4 at 300 dpi
+        import passport_sheet
+        spec = passport_sheet.SIZES[passport_sheet.normalize_size(size)]
+        img = load_print_image(path)
+        if bg != "none":
+            img, _ok = self._bg_colour(img, bg)
+        photo = _cy_cover_crop(img, spec["w"], spec["h"])
+        from PIL import Image, ImageDraw
+        W, H = 2480, 3508
+        margin, gap = 90, 36
+        cols = max(1, (W - 2 * margin + gap) // (spec["w"] + gap))
+        rows = max(1, (H - 2 * margin + gap) // (spec["h"] + gap))
+        per = cols * rows
+        sheets = -(-count // per)
+        made = 0
+        for s in range(sheets):
+            sheet_img = Image.new("RGB", (W, H), (255, 255, 255))
+            d = ImageDraw.Draw(sheet_img)
+            for k in range(min(per, count - made)):
+                r, c = divmod(k, cols)
+                x = margin + c * (spec["w"] + gap)
+                y = margin + r * (spec["h"] + gap)
+                sheet_img.paste(photo, (x, y))
+                d.rectangle([x, y, x + spec["w"] - 1, y + spec["h"] - 1], outline=(190, 190, 190), width=2)
+                made += 1
+            out = _cy_unique(outdir, f"passport-a4-{size}" + (f"-{s + 1}" if sheets > 1 else "") + ".jpg")
+            sheet_img.save(out, "JPEG", quality=94, dpi=(300, 300))
+            self._out(job, out, preview_img=sheet_img if s == 0 else None)
+        return {"msg": f"{count} passport photo(s) ({size}) on {sheets} A4 sheet(s) — {per} per sheet."}
+
+    def _bg_colour(self, img, bg):
+        white, ok = _cy_white_bg(img, self._log, self._cfg)
+        if bg == "blue" and ok:
+            from PIL import Image
+            # recolour near-white background to the website's light blue
+            px = white.load()
+            for yy in range(white.height):
+                for xx in range(white.width):
+                    r, g, b = px[xx, yy]
+                    if r > 242 and g > 242 and b > 242:
+                        px[xx, yy] = (214, 232, 250)
+        return white, ok
+
+    # ---------- 11 Photo & Sign ----------
+    def _tool_photosign(self, job, opts):
+        path = self._files(opts)[0]
+        kind = str(opts.get("kind") or "photo")
+        w = max(20, int(opts.get("w") or 413))
+        h = max(20, int(opts.get("h") or 531))
+        target = max(5, int(opts.get("target_kb") or 20)) * 1024
+        exact = bool(opts.get("exact", True))
+        img = load_print_image(path)
+        if kind == "sign":
+            img = _cy_sign_clean(img)
+            img = _cy_fit_canvas(img, w, h)
+        else:
+            if opts.get("white_bg", True):
+                img, _ok = _cy_white_bg(img, self._log, self._cfg)
+            img = _cy_cover_crop(img, w, h)
+        data = _cy_jpeg_exact(img, target, exact=exact)
+        out = _cy_unique(_cy_outdir(), f"{kind}-{w}x{h}.jpg")
+        with open(out, "wb") as f:
+            f.write(data)
+        self._out(job, out, preview_img=img)
+        return {"msg": f"{'Signature' if kind == 'sign' else 'Photo'} ready: {w}×{h} px, "
+                       f"{len(data) / 1024:.1f} KB" + (" (exact)" if exact and len(data) == target else "") + "."}
+
+    # ---------- 12 PAN Tool ----------
+    def _tool_pan(self, job, opts):
+        preset = str(opts.get("preset") or "protean")
+        outdir = _cy_outdir()
+        msgs = []
+        if preset == "uti":
+            pw, ph, pkb, sw, sh, skb = 213, 213, 30, 400, 200, 60
+        else:
+            pw, ph, pkb, sw, sh, skb = 197, 276, 20, 354, 157, 10
+        photo_img = sign_img = None
+        if opts.get("photo"):
+            img = load_print_image(opts["photo"][0])
+            img, _ok = _cy_white_bg(img, self._log, self._cfg)
+            photo_img = _cy_cover_crop(img, pw, ph)
+            data = _cy_jpeg_exact(photo_img, pkb * 1024, exact=False)
+            out = _cy_unique(outdir, "pan-photo.jpg")
+            with open(out, "wb") as f:
+                f.write(data)
+            self._out(job, out, preview_img=photo_img)
+            msgs.append(f"photo {pw}×{ph} px, {len(data)//1024} KB (limit {pkb} KB)")
+        if opts.get("sign"):
+            img = _cy_sign_clean(load_print_image(opts["sign"][0]))
+            if opts.get("sign_rotate"):
+                img = img.rotate(-90, expand=True)
+            sign_img = _cy_fit_canvas(img, sw, sh)
+            data = _cy_jpeg_exact(sign_img, skb * 1024, exact=False)
+            out = _cy_unique(outdir, "pan-signature.jpg")
+            with open(out, "wb") as f:
+                f.write(data)
+            self._out(job, out)
+            msgs.append(f"signature {sw}×{sh} px, {len(data)//1024} KB (limit {skb} KB)")
+        if opts.get("form"):
+            doc = _cy_open_pdf(opts["form"][0], opts.get("password") or "")
+            page = doc[0]
+            import io as _io
+            def place(img, x_mm, y_mm, w_mm, h_mm):
+                if img is None:
+                    return
+                buf = _io.BytesIO()
+                img.save(buf, "JPEG", quality=92)
+                rect = _cy_fitz().Rect(x_mm * 72 / 25.4, y_mm * 72 / 25.4,
+                                       (x_mm + w_mm) * 72 / 25.4, (y_mm + h_mm) * 72 / 25.4)
+                page.insert_image(rect, stream=buf.getvalue())
+            place(photo_img, float(opts.get("photo_x") or 168), float(opts.get("photo_y") or 18), 25, 35)
+            place(sign_img, float(opts.get("sign_x") or 150), float(opts.get("sign_y") or 58), 45, 20)
+            extra = [f for f in (opts.get("extra") or []) if os.path.isfile(f)]
+            if extra:
+                more = _cy_any_to_doc(extra, opts.get("password") or "", self._log)
+                doc.insert_pdf(more)
+                more.close()
+            target = max(100, int(opts.get("target_kb") or 300)) * 1024
+            data, note = _cy_compress_doc(doc, target, self._log, self._prog(job))
+            out = _cy_unique(outdir, "pan-form-ready.pdf")
+            with open(out, "wb") as f:
+                f.write(data)
+            chk = _cy_open_pdf(out)
+            self._out(job, out, preview_doc=chk)
+            chk.close()
+            doc.close()
+            msgs.append(f"form with photo+sign placed, {len(data)//1024} KB ({note})")
+        if not msgs:
+            raise RuntimeError("Choose the photo, signature or form file first.")
+        return {"msg": "PAN ready — " + "; ".join(msgs) + ".",
+                "detail": "Check the preview: if photo/sign sit in the wrong box, move the X/Y sliders and run again."}
+
+    # ---------- 17 QR Generator ----------
+    def _tool_qr(self, job, opts):
+        text = str(opts.get("text") or "").strip()
+        if not text:
+            raise RuntimeError("Type the text, link or UPI ID first.")
+        from PIL import Image
+        matrix = _cy_qr_matrix(text, str(opts.get("ecc") or "M"))
+        n = len(matrix)
+        border = 4
+        scale = max(4, int(opts.get("scale") or 12))
+        img = Image.new("RGB", ((n + 2 * border) * scale, (n + 2 * border) * scale), (255, 255, 255))
+        px = img.load()
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    for dy in range(scale):
+                        for dx in range(scale):
+                            px[(x + border) * scale + dx, (y + border) * scale + dy] = (0, 0, 0)
+        outdir = _cy_outdir()
+        fmt = str(opts.get("format") or "png").lower()
+        if fmt == "svg":
+            out = _cy_unique(outdir, "qr-code.svg")
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(_cy_qr_svg(matrix, border))
+        else:
+            out = _cy_unique(outdir, "qr-code." + ("jpg" if fmt == "jpg" else "png"))
+            img.save(out, "JPEG" if fmt == "jpg" else "PNG", quality=95)
+        self._out(job, out, preview_img=img)
+        return {"msg": f"QR code ready ({fmt.upper()}). Scan the preview with a phone to check it."}
+
+    # ---------- 18 Resume Maker ----------
+    def _tool_resume(self, job, opts):
+        d = opts.get("data") or {}
+        if not str(d.get("name") or "").strip():
+            raise RuntimeError("Type the person's name first.")
+        template = max(1, min(10, int(opts.get("template") or 1)))
+        outdir = _cy_outdir()
+        doc = _cy_resume_doc(d, template)
+        safe = re.sub(r"[^A-Za-z0-9 ]+", "", str(d["name"])).strip().replace(" ", "-") or "resume"
+        pdf = _cy_unique(outdir, f"resume-{safe}.pdf")
+        _cy_save_doc(doc, pdf)
+        self._out(job, pdf, preview_doc=doc)
+        doc.close()
+        blocks = [(d["name"], "title")]
+        if d.get("title"):
+            blocks.append((d["title"], "normal"))
+        contact = "  ·  ".join(x for x in [d.get("mobile"), d.get("email"), d.get("address")] if str(x or "").strip())
+        if contact:
+            blocks.append((contact, "small"))
+        for label, key in (("Objective", "objective"), ("Education", "education"), ("Experience", "experience"),
+                           ("Skills", "skills"), ("Languages", "languages"), ("Personal Details", "personal")):
+            if str(d.get(key) or "").strip():
+                blocks.append((label, "head"))
+                blocks.append((str(d[key]), "normal"))
+        docx = _cy_unique(outdir, f"resume-{safe}.docx")
+        _cy_write_docx(docx, blocks)
+        self._out(job, docx)
+        settings = _cy_settings()
+        resumes = settings.get("resumes") or {}
+        mobile = re.sub(r"\D", "", str(d.get("mobile") or ""))[-10:]
+        if mobile:
+            resumes[mobile] = {"name": d["name"], "template": template, "data": d,
+                               "saved": time.strftime("%Y-%m-%d %H:%M")}
+            settings["resumes"] = resumes
+            _cy_settings_save(settings)
+        return {"msg": f"Resume ready (design {template}) — PDF + Word saved."
+                       + (f" Find it again later by mobile {mobile}." if mobile else "")}
+
+    def resume_find(self, mobile):
+        mobile = re.sub(r"\D", "", str(mobile or ""))[-10:]
+        rec = (_cy_settings().get("resumes") or {}).get(mobile)
+        return {"ok": bool(rec), "record": rec,
+                "msg": "" if rec else "No saved resume for this mobile number."}
+
+    # ---------- 19 Bill Maker ----------
+    def _tool_bill(self, job, opts):
+        d = dict(opts.get("data") or {})
+        items = [i for i in (d.get("items") or []) if str(i.get("name") or "").strip()]
+        if not items:
+            raise RuntimeError("Add at least one bill item.")
+        d["items"] = items
+        settings = _cy_settings()
+        shop = settings.get("shop") or {}
+        d.setdefault("shop", shop.get("name") or "Digital Seva Kendra")
+        d.setdefault("shop_line", shop.get("line") or "rajeshshop.in")
+        d.setdefault("gstin", shop.get("gstin") or "")
+        if not d.get("bill_no"):
+            settings["bill_counter"] = int(settings.get("bill_counter") or 0) + 1
+            d["bill_no"] = str(settings["bill_counter"])
+        rates = settings.get("rates") or {}
+        for it in items:
+            rates[str(it["name"]).strip()] = float(it.get("rate") or 0)
+        settings["rates"] = rates
+        _cy_settings_save(settings)
+        total = sum(float(i.get("qty") or 0) * float(i.get("rate") or 0) for i in items)
+        grand = total * (1 + float(d.get("gst_pct") or 0) / 100)
+        qr_png = None
+        upi = str(d.get("upi") or shop.get("upi") or "").strip()
+        if upi:
+            from urllib.parse import quote
+            payload = (f"upi://pay?pa={quote(upi)}&pn={quote(str(d['shop']))}"
+                       f"&am={grand:.2f}&cu=INR&tn={quote('Bill ' + str(d['bill_no']))}")
+            qr_png = _cy_qr_png_bytes(payload, scale=8)
+        template = max(1, min(10, int(opts.get("template") or 1)))
+        doc, grand2 = _cy_bill_doc(d, template, qr_png)
+        out = _cy_unique(_cy_outdir(), f"bill-{d['bill_no']}.pdf")
+        _cy_save_doc(doc, out)
+        self._out(job, out, preview_doc=doc)
+        doc.close()
+        return {"msg": f"Bill {d['bill_no']} ready — total ₹{grand2:,.2f}"
+                       + (" with UPI QR for exactly this amount." if qr_png else ". Add your UPI ID in shop settings to print a payment QR.")}
+
+    def shop_settings(self, save=None):
+        settings = _cy_settings()
+        if save is not None:
+            settings["shop"] = save
+            _cy_settings_save(settings)
+            return {"ok": True, "msg": "Shop name/logo/UPI saved — every bill will use it."}
+        return {"ok": True, "shop": settings.get("shop") or {},
+                "rates": settings.get("rates") or {}}
+
+    # ---------- 20 Screen Recording ----------
+    def record_start(self, opts, job_id=""):
+        if self._rec:
+            return {"ok": False, "msg": "Recording is already running — press Stop first."}
+        if not IS_WIN:
+            return {"ok": False, "msg": "Screen recording needs Windows."}
+        fps = max(5, min(15, int(opts.get("fps") or 10)))
+        width = int(opts.get("width") or 1280)
+        hide = opts.get("hide") or []
+        out = _cy_unique(_cy_outdir(), "screen-recording.avi")
+        state = {"stop": False, "out": out, "job": job_id, "frames": 0, "error": ""}
+        self._rec = state
+
+        def work():
+            import io as _io
+            from PIL import Image, ImageDraw, ImageGrab
+            writer = None
+            try:
+                first = ImageGrab.grab()
+                scale = width / first.width if first.width > width else 1.0
+                w = int(first.width * scale) // 2 * 2
+                h = int(first.height * scale) // 2 * 2
+                writer = _CyAviWriter(out, w, h, fps)
+                interval = 1.0 / fps
+                deadline = time.time() + 30 * 60
+                while not state["stop"] and time.time() < deadline:
+                    t0 = time.time()
+                    frame = ImageGrab.grab().convert("RGB")
+                    if scale != 1.0:
+                        frame = frame.resize((w, h))
+                    if hide:
+                        d = ImageDraw.Draw(frame)
+                        for a in hide:
+                            d.rectangle([float(a["x"]) / 100 * w, float(a["y"]) / 100 * h,
+                                         (float(a["x"]) + float(a["w"])) / 100 * w,
+                                         (float(a["y"]) + float(a["h"])) / 100 * h], fill=(0, 0, 0))
+                    buf = _io.BytesIO()
+                    frame.save(buf, "JPEG", quality=62)
+                    writer.add(buf.getvalue())
+                    state["frames"] += 1
+                    wait = interval - (time.time() - t0)
+                    if wait > 0:
+                        time.sleep(wait)
+            except Exception as e:
+                state["error"] = str(e)
+                self._log(f"Cyber Tools: screen recording failed — {e}")
+            finally:
+                if writer:
+                    writer.close()
+                self._log(f"Cyber Tools: recording saved {out} ({state['frames']} frames)")
+                self._rec = None
+
+        threading.Thread(target=work, daemon=True).start()
+        self._log("Cyber Tools: screen recording started")
+        return {"ok": True, "msg": "Recording… press Stop when finished. Private areas you marked stay black.",
+                "out": out}
+
+    def record_stop(self):
+        if not self._rec:
+            return {"ok": False, "msg": "No recording is running."}
+        out = self._rec["out"]
+        self._rec["stop"] = True
+        for _ in range(40):
+            if self._rec is None:
+                break
+            time.sleep(0.1)
+        size = os.path.getsize(out) if os.path.exists(out) else 0
+        return {"ok": True, "msg": f"Recording saved ({size // 1024} KB). No sound — picture only.",
+                "outputs": [{"path": out, "name": os.path.basename(out), "size": size}]}
+
+    def _tool_record(self, job, opts):
+        # Recording is start/stop from the page; this job form is not used.
+        raise RuntimeError("Use the Start / Stop recording buttons.")
+
+
+def _cy_page_range(text, total):
+    pages = []
+    for part in str(text).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            a, b = int(a), int(b)
+            pages.extend(range(min(a, b), max(a, b) + 1))
+        else:
+            pages.append(int(part))
+    sel = [p - 1 for p in pages if 1 <= p <= total]
+    if not sel:
+        raise RuntimeError(f"Page range is outside this PDF (1–{total}).")
+    return sel
+
+
+def _cy_cover_crop(img, w, h):
+    """Centre-crop to the exact aspect, then resize to exact pixels."""
+    from PIL import Image
+    img = img.convert("RGB")
+    target = w / h
+    cur = img.width / img.height
+    if cur > target:
+        nw = int(img.height * target)
+        x = (img.width - nw) // 2
+        img = img.crop((x, 0, x + nw, img.height))
+    elif cur < target:
+        nh = int(img.width / target)
+        y = max(0, int((img.height - nh) * 0.32))   # keep the face (upper part), not dead centre
+        img = img.crop((0, y, img.width, y + nh))
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def _cy_fit_canvas(img, w, h):
+    """Whole image fitted inside exact pixels on white (signatures)."""
+    from PIL import Image
+    img = img.convert("RGB")
+    scale = min(w / img.width, h / img.height)
+    nw, nh = max(1, int(img.width * scale)), max(1, int(img.height * scale))
+    canvas = Image.new("RGB", (w, h), (255, 255, 255))
+    canvas.paste(img.resize((nw, nh), Image.LANCZOS), ((w - nw) // 2, (h - nh) // 2))
+    return canvas
+
+
+def _cy_qr_png_bytes(text, scale=8, border=4):
+    from PIL import Image
+    import io as _io
+    matrix = _cy_qr_matrix(text, "M")
+    n = len(matrix)
+    img = Image.new("RGB", ((n + 2 * border) * scale, (n + 2 * border) * scale), (255, 255, 255))
+    px = img.load()
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            if dark:
+                for dy in range(scale):
+                    for dx in range(scale):
+                        px[(x + border) * scale + dx, (y + border) * scale + dy] = (0, 0, 0)
+    buf = _io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _cy_qr_svg(matrix, border=4):
+    n = len(matrix)
+    size = n + 2 * border
+    rects = "".join(f'<rect x="{x + border}" y="{y + border}" width="1" height="1"/>'
+                    for y, row in enumerate(matrix) for x, dark in enumerate(row) if dark)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">'
+            f'<rect width="{size}" height="{size}" fill="#fff"/><g fill="#000">{rects}</g></svg>')
+
+
+"""Compact pure-Python QR Code encoder (ISO/IEC 18004), written from the spec.
+
+Byte mode (UTF-8), error-correction levels M and Q, versions 1-10
+(smallest fitting version chosen automatically). No imports at all.
+
+    qr_matrix(text, ecc='M') -> list[list[bool]]   True = dark, no quiet zone
+    qr_svg(text, ecc='M', scale=10, border=4) -> str
+"""
+
+# Per version (1-10) and ECC level: (ecc codewords per block,
+# ((block count, data codewords per block), ...)) for block groups 1[, 2].
+_BLOCKS = {
+    1:  {"M": (10, ((1, 16),)),        "Q": (13, ((1, 13),))},
+    2:  {"M": (16, ((1, 28),)),        "Q": (22, ((1, 22),))},
+    3:  {"M": (26, ((1, 44),)),        "Q": (18, ((2, 17),))},
+    4:  {"M": (18, ((2, 32),)),        "Q": (26, ((2, 24),))},
+    5:  {"M": (24, ((2, 43),)),        "Q": (18, ((2, 15), (2, 16)))},
+    6:  {"M": (16, ((4, 27),)),        "Q": (24, ((4, 19),))},
+    7:  {"M": (18, ((4, 31),)),        "Q": (18, ((2, 14), (4, 15)))},
+    8:  {"M": (22, ((2, 38), (2, 39))), "Q": (22, ((4, 18), (2, 19)))},
+    9:  {"M": (22, ((3, 36), (2, 37))), "Q": (20, ((4, 16), (4, 17)))},
+    10: {"M": (26, ((4, 43), (1, 44))), "Q": (24, ((6, 19), (2, 20)))},
+}
+_ALIGN = {1: (), 2: (6, 18), 3: (6, 22), 4: (6, 26), 5: (6, 30),
+          6: (6, 34), 7: (6, 22, 38), 8: (6, 24, 42), 9: (6, 26, 46),
+          10: (6, 28, 50)}
+_REMAINDER_BITS = {1: 0, 2: 7, 3: 7, 4: 7, 5: 7, 6: 7, 7: 0, 8: 0, 9: 0, 10: 0}
+_FORMAT_ECC_BITS = {"M": 0b00, "Q": 0b11}  # format-information ECC indicator
+
+# GF(256) with primitive polynomial x^8+x^4+x^3+x^2+1 (0x11D), generator 2.
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_x = 1
+for _i in range(255):
+    _GF_EXP[_i] = _x
+    _GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _gf_mul(a, b):
+    return 0 if a == 0 or b == 0 else _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+
+
+def _rs_generator(degree):
+    """Coefficients (highest degree first, leading 1 dropped) of
+    prod_{i=0}^{degree-1} (x - alpha^i)."""
+    poly = [1]
+    for i in range(degree):
+        nxt = [0] * (len(poly) + 1)
+        for j, coef in enumerate(poly):
+            nxt[j] ^= coef                                # coef * x
+            nxt[j + 1] ^= _gf_mul(coef, _GF_EXP[i])       # coef * alpha^i
+        poly = nxt
+    return poly[1:]
+
+
+def _rs_ecc(data, gen):
+    """Reed-Solomon parity: remainder of data * x^len(gen) divided by the
+    generator polynomial whose dropped-leading coefficients are gen."""
+    rem = [0] * len(gen)
+    for byte in data:
+        factor = byte ^ rem.pop(0)
+        rem.append(0)
+        if factor:
+            for i, coef in enumerate(gen):
+                rem[i] ^= _gf_mul(coef, factor)
+    return rem
+
+
+def _data_capacity(version, ecc):
+    """Number of data codewords."""
+    return sum(count * size for count, size in _BLOCKS[version][ecc][1])
+
+
+def _byte_capacity(version, ecc):
+    """Max payload bytes: 4-bit mode + count field (8 bits up to v9,
+    16 bits at v10) + 8 bits per byte must fit the data codewords."""
+    count_bits = 8 if version <= 9 else 16
+    return (_data_capacity(version, ecc) * 8 - 4 - count_bits) // 8
+
+
+def _encode_codewords(payload, version, ecc):
+    """Payload bytes -> interleaved data+ECC codewords plus remainder bits,
+    as a flat list of bits (ints 0/1)."""
+    capacity = _data_capacity(version, ecc)
+    bits = []
+
+    def put(value, length):
+        for i in range(length - 1, -1, -1):
+            bits.append((value >> i) & 1)
+
+    put(0b0100, 4)                                        # byte mode
+    put(len(payload), 8 if version <= 9 else 16)          # character count
+    for byte in payload:
+        put(byte, 8)
+    put(0, min(4, capacity * 8 - len(bits)))              # terminator
+    while len(bits) % 8:
+        bits.append(0)
+    codewords = []
+    for i in range(0, len(bits), 8):
+        byte = 0
+        for bit in bits[i:i + 8]:
+            byte = (byte << 1) | bit
+        codewords.append(byte)
+    pad = 0
+    while len(codewords) < capacity:                      # pad bytes EC 11 ...
+        codewords.append(0xEC if pad % 2 == 0 else 0x11)
+        pad += 1
+
+    ecc_len, groups = _BLOCKS[version][ecc]
+    gen = _rs_generator(ecc_len)
+    blocks, pos = [], 0
+    for count, size in groups:
+        for _ in range(count):
+            block = codewords[pos:pos + size]
+            pos += size
+            blocks.append((block, _rs_ecc(block, gen)))
+    out = []
+    for i in range(max(len(b) for b, _ in blocks)):       # interleave data
+        for block, _ in blocks:
+            if i < len(block):
+                out.append(block[i])
+    for i in range(ecc_len):                              # interleave ECC
+        for _, parity in blocks:
+            out.append(parity[i])
+    result = []
+    for byte in out:
+        for i in range(7, -1, -1):
+            result.append((byte >> i) & 1)
+    result.extend([0] * _REMAINDER_BITS[version])
+    return result
+
+
+def _format_bits(ecc, mask):
+    """15-bit format information: 5 data bits + 10 BCH bits, XOR-masked."""
+    data = (_FORMAT_ECC_BITS[ecc] << 3) | mask
+    rem = data
+    for _ in range(10):
+        rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _version_bits(version):
+    """18-bit version information (versions >= 7): 6 bits + 12 BCH bits."""
+    rem = version
+    for _ in range(12):
+        rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+    return (version << 12) | rem
+
+
+def _base_matrix(version):
+    """Function patterns drawn; returns (matrix, is_function) grids."""
+    size = 17 + 4 * version
+    m = [[False] * size for _ in range(size)]
+    fn = [[False] * size for _ in range(size)]
+
+    def set_fn(x, y, dark):
+        m[y][x] = dark
+        fn[y][x] = True
+
+    for i in range(size):                                 # timing patterns
+        set_fn(6, i, i % 2 == 0)
+        set_fn(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):  # finder + separator
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    dist = max(abs(dx), abs(dy))
+                    set_fn(x, y, dist != 2 and dist != 4)
+    centers = _ALIGN[version]                             # alignment patterns
+    for cy in centers:
+        for cx in centers:
+            if (cx, cy) in ((6, 6), (6, size - 7), (size - 7, 6)):
+                continue                                  # overlaps a finder
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    set_fn(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    for i in range(6):                                    # reserve format info
+        set_fn(8, i, False)
+        set_fn(i, 8, False)
+    set_fn(8, 7, False)
+    set_fn(8, 8, False)
+    set_fn(7, 8, False)
+    for i in range(8):
+        set_fn(size - 1 - i, 8, False)
+    for i in range(7):
+        set_fn(8, size - 1 - i, False)
+    set_fn(8, size - 8, True)                             # dark module
+    if version >= 7:                                      # version information
+        bits = _version_bits(version)
+        for i in range(18):
+            dark = ((bits >> i) & 1) == 1
+            set_fn(size - 11 + i % 3, i // 3, dark)
+            set_fn(i // 3, size - 11 + i % 3, dark)
+    return m, fn
+
+
+def _place_data(m, fn, bits):
+    size = len(m)
+    idx = 0
+    upward = True
+    right = size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5                                     # skip timing column
+        for vert in range(size):
+            y = size - 1 - vert if upward else vert
+            for x in (right, right - 1):
+                if not fn[y][x]:
+                    m[y][x] = bits[idx] == 1
+                    idx += 1
+        upward = not upward
+        right -= 2
+    if idx != len(bits):
+        raise AssertionError("data bits do not fill the symbol")
+
+
+def _mask_bit(mask, r, c):
+    if mask == 0:
+        return (r + c) % 2 == 0
+    if mask == 1:
+        return r % 2 == 0
+    if mask == 2:
+        return c % 3 == 0
+    if mask == 3:
+        return (r + c) % 3 == 0
+    if mask == 4:
+        return (r // 2 + c // 3) % 2 == 0
+    if mask == 5:
+        return (r * c) % 2 + (r * c) % 3 == 0
+    if mask == 6:
+        return ((r * c) % 2 + (r * c) % 3) % 2 == 0
+    return ((r + c) % 2 + (r * c) % 3) % 2 == 0
+
+
+def _draw_format(m, ecc, mask):
+    size = len(m)
+    bits = _format_bits(ecc, mask)
+
+    def bit(i):
+        return ((bits >> i) & 1) == 1
+
+    for i in range(6):
+        m[i][8] = bit(i)
+    m[7][8] = bit(6)
+    m[8][8] = bit(7)
+    m[8][7] = bit(8)
+    for i in range(9, 15):
+        m[8][14 - i] = bit(i)
+    for i in range(8):
+        m[8][size - 1 - i] = bit(i)
+    for i in range(8, 15):
+        m[size - 15 + i][8] = bit(i)
+    m[size - 8][8] = True                                 # dark module
+
+
+def _penalty(m):
+    size = len(m)
+    lines = list(m) + [[m[r][c] for r in range(size)] for c in range(size)]
+    score = 0
+    for line in lines:                                    # rule 1: long runs
+        run, color = 1, line[0]
+        for cell in line[1:]:
+            if cell == color:
+                run += 1
+            else:
+                if run >= 5:
+                    score += run - 2                      # 3 + (run - 5)
+                run, color = 1, cell
+        if run >= 5:
+            score += run - 2
+    for r in range(size - 1):                             # rule 2: 2x2 blocks
+        for c in range(size - 1):
+            if m[r][c] == m[r][c + 1] == m[r + 1][c] == m[r + 1][c + 1]:
+                score += 3
+    pat_a = [True, False, True, True, True, False, True,
+             False, False, False, False]
+    pat_b = pat_a[::-1]
+    for line in lines:                                    # rule 3: finder-like
+        for i in range(size - 10):
+            window = line[i:i + 11]
+            if window == pat_a or window == pat_b:
+                score += 40
+    dark = sum(sum(row) for row in m)                     # rule 4: balance
+    percent = dark * 100.0 / (size * size)
+    lower = int(percent // 5) * 5
+    upper = lower + 5
+    score += int(min(abs(lower - 50), abs(upper - 50)) // 5) * 10
+    return score
+
+
+def _cy_qr_matrix(text, ecc="M"):
+    """Encode text as a QR symbol. Returns rows of booleans (True = dark),
+    without quiet zone. Byte mode, UTF-8; ecc is 'M' or 'Q'; the smallest
+    version in 1-10 that fits is used. Raises ValueError for a bad ecc
+    level or text exceeding version 10 capacity."""
+    if ecc not in _FORMAT_ECC_BITS:
+        raise ValueError("ecc must be 'M' or 'Q', got %r" % (ecc,))
+    if not isinstance(text, str):
+        raise TypeError("text must be str, got %s" % type(text).__name__)
+    payload = text.encode("utf-8")
+    version = None
+    for v in range(1, 11):
+        if len(payload) <= _byte_capacity(v, ecc):
+            version = v
+            break
+    if version is None:
+        raise ValueError(
+            "text is %d UTF-8 bytes; version 10-%s holds at most %d bytes"
+            % (len(payload), ecc, _byte_capacity(10, ecc)))
+    bits = _encode_codewords(payload, version, ecc)
+    base, fn = _base_matrix(version)
+    _place_data(base, fn, bits)
+    best, best_score = None, None
+    for mask in range(8):
+        cand = [row[:] for row in base]
+        for r in range(len(cand)):
+            for c in range(len(cand)):
+                if not fn[r][c] and _mask_bit(mask, r, c):
+                    cand[r][c] = not cand[r][c]
+        _draw_format(cand, ecc, mask)
+        score = _penalty(cand)
+        if best_score is None or score < best_score:
+            best, best_score = cand, score
+    return best
+
+
+def _cy_qr_svg_full(text, ecc="M", scale=10, border=4):
+    """Encode text as a standalone SVG string. scale = pixels per module,
+    border = quiet-zone width in modules."""
+    if scale <= 0:
+        raise ValueError("scale must be positive")
+    if border < 0:
+        raise ValueError("border must be >= 0")
+    m = qr_matrix(text, ecc)
+    size = len(m)
+    dim = size + 2 * border
+    path = "".join(
+        "M%d %dh1v1h-1z" % (c + border, r + border)
+        for r in range(size) for c in range(size) if m[r][c])
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
+        'viewBox="0 0 %d %d"><rect width="100%%" height="100%%" fill="#fff"/>'
+        '<path d="%s" fill="#000"/></svg>'
+        % (dim * scale, dim * scale, dim, dim, path))
+
+
 class Api:
     """Methods the page can call (window.pywebview.api.*). Attributes start with _ so pywebview does not expose them."""
     def __init__(self, cfg, agent, st, wa, mirror):
@@ -4534,6 +6829,121 @@ class Api:
 
     def wifi_open_customer_folder(self):
         return self._wifi.open_customer_folder()
+
+
+    # ---- Cyber Tools (v2.42): 20 offline counter tools ----
+    def _cyber(self):
+        if getattr(self, "_cyber_tools", None) is None:
+            self._cyber_tools = CyberTools(self._cfg, self._st.log)
+        return self._cyber_tools
+
+    def cyber_pick(self, multiple=True):
+        paths = None
+        if self._window is not None:
+            try:
+                import webview
+                dlg = getattr(webview, "OPEN_DIALOG", None)
+                if dlg is None:
+                    dlg = webview.FileDialog.OPEN
+                paths = self._window.create_file_dialog(dlg, allow_multiple=bool(multiple))
+            except Exception as e:
+                self._st.log(f"Cyber Tools: file dialog failed ({e})")
+        if not paths:
+            try:
+                import tkinter
+                from tkinter import filedialog
+                root = tkinter.Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                paths = (filedialog.askopenfilenames(title="Choose file(s)") if multiple
+                         else [filedialog.askopenfilename(title="Choose file")])
+                root.destroy()
+            except Exception:
+                paths = None
+        files = [{"path": str(p), "name": os.path.basename(str(p)),
+                  "size": os.path.getsize(str(p))} for p in (paths or []) if p and os.path.isfile(str(p))]
+        return {"ok": bool(files), "files": files}
+
+    def cyber_start(self, tool, opts):
+        return self._cyber().start(str(tool), opts if isinstance(opts, dict) else {})
+
+    def cyber_job(self, jid):
+        return self._cyber().job_state(str(jid))
+
+    def cyber_cancel(self, jid):
+        return self._cyber().cancel(str(jid))
+
+    def cyber_print(self, path, printer, colour=True, duplex=False, copies=1):
+        def go():
+            try:
+                print_one({"copies": max(1, int(copies or 1)), "duplex": bool(duplex), "paper": "A4"},
+                          str(path), os.path.basename(str(path)), None,
+                          "color" if colour else "bw", str(printer), self._st.log)
+                self._st.log(f"Cyber Tools: printed {os.path.basename(str(path))} on {printer}")
+            except Exception as e:
+                self._st.log(f"Cyber Tools: print FAILED — {e}")
+        threading.Thread(target=go, daemon=True).start()
+        return {"ok": True, "msg": "Printing… watch the printer. (Log shows if anything fails.)"}
+
+    def cyber_open(self, path):
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(str(path))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(path)])
+            else:
+                subprocess.Popen(["xdg-open", str(path)])
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+
+    def cyber_open_folder(self, path):
+        return self.cyber_open(os.path.dirname(str(path)) or _cy_outdir())
+
+    def cyber_scanners(self):
+        try:
+            return {"ok": True, "scanners": self._cyber().scanners()}
+        except Exception as e:
+            self._st.log(f"Cyber Tools: scanner search failed — {e}")
+            return {"ok": False, "msg": str(e), "scanners": []}
+
+    def cyber_scan_page(self, opts):
+        try:
+            return self._cyber().scan_page(opts or {})
+        except Exception as e:
+            self._st.log(f"Cyber Tools: scan FAILED — {e}")
+            return {"ok": False, "msg": str(e)}
+
+    def cyber_pdf_words(self, path, page=0, password=""):
+        try:
+            return self._cyber().pdf_words(str(path), page, password or "")
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+
+    def cyber_image_preview(self, path):
+        try:
+            return self._cyber().image_preview(str(path))
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+
+    def cyber_ocr(self, path):
+        try:
+            return self._cyber().ocr_words(str(path))
+        except Exception as e:
+            self._st.log(f"Cyber Tools: OCR failed — {e}")
+            return {"ok": False, "msg": str(e)}
+
+    def cyber_resume_find(self, mobile):
+        return self._cyber().resume_find(mobile)
+
+    def cyber_shop(self, save=None):
+        return self._cyber().shop_settings(save if isinstance(save, dict) else None)
+
+    def cyber_record_start(self, opts):
+        return self._cyber().record_start(opts or {})
+
+    def cyber_record_stop(self):
+        return self._cyber().record_stop()
 
     def _on_printers(self):
         a, c = self._agent, self._cfg
@@ -6312,7 +8722,49 @@ html.paused .fade,html.paused .pulse{animation:none}
 .btn.green{background:#15803d;border-color:#15803d;color:#fff}
 .btn.green:hover{background:#166534;border-color:#166534}
 .toast-ok{background:#15803d!important;color:#fff!important}
-</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol></defs></svg>
+/* ---------- Cyber Tools (v2.42) ---------- */
+.cy-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:12px}
+.cy-tile{display:flex;gap:12px;align-items:flex-start;text-align:left;padding:16px;border:1.5px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit;transition:border-color .15s,transform .1s}
+.cy-tile:hover{border-color:var(--orange)}
+.cy-tile:active{transform:scale(.985)}
+.cy-tile .ci{width:44px;height:44px;flex:none;border-radius:13px;display:grid;place-items:center;background:var(--orange-soft);color:var(--orange-d)}
+.cy-tile .ci .vi{width:23px;height:23px}
+.cy-tile b{display:block;font-size:14.5px;line-height:1.3}
+.cy-tile small{display:block;color:var(--mute);font-size:12px;margin-top:3px;line-height:1.45}
+.cy-row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+.cy-f{display:flex;flex-direction:column;gap:6px;font-weight:700;font-size:13px;min-width:150px;flex:1}
+.cy-f small{color:var(--mute);font-weight:500;font-size:12px}
+.cy-f input,.cy-f select,.cy-f textarea{width:100%}
+.cy-check{display:flex;gap:9px;align-items:center;font-weight:650;font-size:13.5px;padding:10px 0}
+.cy-check input{width:19px;height:19px;accent-color:var(--orange)}
+.cy-files{border:1.5px dashed var(--line);border-radius:14px;padding:13px 15px;margin-bottom:12px;background:var(--card2)}
+.cy-files .fn{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;padding:4px 0;word-break:break-all}
+.cy-files .fn small{color:var(--mute);white-space:nowrap}
+#cyStageWrap{margin-top:14px}
+#cyStage{position:relative;display:inline-block;max-width:100%;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+#cyPreview{display:block;max-width:100%;max-height:560px}
+#cyOverlay{position:absolute;inset:0}
+.cy-word{position:absolute;border:1.5px solid rgba(234,88,12,.0);border-radius:3px;cursor:pointer;padding:0;background:transparent}
+.cy-word:hover{border-color:rgba(234,88,12,.9);background:rgba(234,88,12,.14)}
+.cy-word.edited{border-color:#15803d;background:rgba(21,128,61,.18)}
+.cy-box{position:absolute;border:2px solid var(--orange);background:rgba(234,88,12,.14);border-radius:3px}
+.cy-out{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1.5px solid var(--line2);border-radius:13px;padding:11px 14px;margin-top:10px;font-size:13.5px}
+.cy-out b{word-break:break-all}
+.cy-out small{color:var(--mute)}
+.cy-out .sp{flex:1}
+.cy-items{width:100%;border-collapse:collapse;margin-bottom:10px}
+.cy-items th{text-align:left;font-size:12px;color:var(--mute);padding:6px}
+.cy-items td{padding:4px 6px}
+.cy-items input{padding:9px 11px}
+.cy-tpl{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.cy-tpl button{width:44px;height:56px;border-radius:9px;border:2px solid var(--line);cursor:pointer;color:#fff;font-weight:800;font-size:13px}
+.cy-tpl button.on{border-color:var(--ink);box-shadow:0 0 0 3px var(--orange-soft)}
+.cy-live{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff;color:#171410;margin-top:12px}
+.cy-live .hd{padding:16px 20px;color:#fff}
+.cy-live .bd{padding:14px 20px;font-size:13.5px;line-height:1.6;white-space:pre-wrap}
+.cy-live h4{margin:12px 0 4px;font-size:12px;letter-spacing:.08em}
+input[type=range]{accent-color:var(--orange);width:100%}
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol><symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M3 12h18"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8" cy="11" r="2.2"/><path d="M5.5 17c.6-1.6 1.5-2.4 2.5-2.4s1.9.8 2.5 2.4M14.5 9.5h4M14.5 13h4"/></symbol><symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></symbol><symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 4v4a4 4 0 0 1-4 4H8.5M18 20v-4a4 4 0 0 0-4-4"/></symbol><symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
   <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>rajeshshop.in</b></small></div></div>
@@ -6324,6 +8776,7 @@ html.paused .fade,html.paused .pulse{animation:none}
     <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules</button>
     <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter</button>
     <button class="tab" data-t="wifi"><svg class="vi"><use href="#i-wifi"/></svg> Wi-Fi Share <span class="bd hidden" id="bdWifi">!</span></button>
+    <button class="tab" data-t="cyber"><svg class="vi"><use href="#i-wrench"/></svg> Cyber Tools <small>20 offline</small></button>
   </nav>
   <button class="poster" id="sidePoster" title="Click for a bigger poster">
     <h4>Scan to Print</h4>
@@ -6614,6 +9067,31 @@ html.paused .fade,html.paused .pulse{animation:none}
    </div>
   </div>
 
+  <div class="page hidden" id="pCyber">
+   <div class="pagehead"><h2>Cyber Tools</h2><p>20 counter tools inside this Agent — <b>100% offline</b>, customer files never leave this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div>
+   <div id="cyGrid" class="cy-grid"></div>
+   <div class="card glass fade hidden" id="cyWork" style="margin-top:14px">
+     <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
+       <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
+     <div id="cyForm"></div>
+     <div class="btnbar" id="cyActions"></div>
+     <div id="cyProgWrap" class="hidden"><div class="wifi-barwrap"><div class="wifi-bar" id="cyProg"></div></div></div>
+     <p class="wifi-note" id="cyMsg"></p>
+     <div id="cyStageWrap" class="hidden"><div id="cyStage"><img id="cyPreview" alt=""><div id="cyOverlay"></div></div></div>
+     <div id="cyOutputs"></div>
+     <div id="cyPrintRow" class="hidden">
+       <div class="cy-row">
+         <label class="cy-f">Printer<select id="cyPrinter"></select></label>
+         <label class="cy-f">Colour<select id="cyColour"><option value="1">Colour</option><option value="0">B&amp;W</option></select></label>
+         <label class="cy-f">Sides<select id="cyDuplex"><option value="0">One side</option><option value="1">Both sides</option></select></label>
+         <label class="cy-f">Copies<input type="number" id="cyCopies" value="1" min="1" max="99"></label>
+         <button class="btn pri" id="cyPrintBtn">Print result</button>
+         <button class="btn" id="cyOpenBtn">Open folder</button>
+       </div>
+     </div>
+   </div>
+  </div>
+
 </main>
 <footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 rajeshshop.in</span></footer>
 </div></div>
@@ -6702,10 +9180,11 @@ $("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$(
   try{document.execCommand("copy");toast("🔗 Link copied")}catch(e){toast("Copy failed")}ta.remove()};
 
 /* ---------- tabs ---------- */
-function showTab(t){tab=t;["queue","wa","tg","rules","counter","wifi"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter",wifi:"Wifi"}[k]).classList.toggle("hidden",k!==t)});
+function showTab(t){tab=t;["queue","wa","tg","rules","counter","wifi","cyber"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter",wifi:"Wifi",cyber:"Cyber"}[k]).classList.toggle("hidden",k!==t)});
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
   if(t==="counter")loadNativeCounter();
   if(t==="wifi")wifiPoll();
+  if(t==="cyber")cyBuild();
   if(S)render()}
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.t));
 /* ---------- native counter (v2.7) ---------- */
@@ -7172,6 +9651,509 @@ async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_stat
 function schedule(){clearInterval(tick);tick=active?setInterval(refresh,2000):null}
 window.__setActive=function(on){active=!!on;document.documentElement.classList.toggle("paused",!active);if(active)refresh();schedule()};   /* called by the app when the window is hidden / shown */
 document.addEventListener("visibilitychange",()=>window.__setActive(!document.hidden));
+
+/* ---------- Cyber Tools (v2.42): 20 offline counter tools, lazy-built on first open ---------- */
+const CY_TOOLS=[
+ ["print","Print","B&W / Colour / Duplex","printer"],
+ ["scan","Scan","Any scanner, multi-page PDF","scan"],
+ ["pvc","PVC Tool","Auto-crop ID cards for PVC","card"],
+ ["autoid","Auto ID Card","Front + back on A4","card"],
+ ["esign","E Sign","Verify signed PDFs","check"],
+ ["autocrop","Auto Crop","Photos to clean PDF","crop"],
+ ["portalpdf","Portal PDF — Under 500 KB","One PDF under the limit","doc"],
+ ["pdfeditor","PDF Editor","Click text & change it","pen"],
+ ["screenshot","Edit Screenshot","Change words in a picture","image"],
+ ["photoprint","Photo Print","Passport sheets, AI background","image"],
+ ["photosign","Photo & Sign","Exact pixel & KB","palette"],
+ ["pan","PAN Tool","Photo, sign & form","file"],
+ ["merge","Merge Tool","Anything to one PDF","merge"],
+ ["compress","Compress","PDF & image to a size","box"],
+ ["convert","Convert","JPG · PNG · PDF · Word · Excel","refresh"],
+ ["miniprint","Mini Print","2–16 pages per sheet","clip"],
+ ["qr","QR Generator","PNG · JPG · SVG","qr"],
+ ["resume","Resume Maker","Templates, PDF + Word","doc"],
+ ["bill","Bill Maker","Invoices with UPI QR","receipt"],
+ ["record","Screen Recording","Hide private areas","video"]];
+let cyBuilt=false,cyTool=null,cyFiles={},cyJob=null,cyPoll=null,cyOutputs=[],cyEdits=[],cyBoxes=[],cyWords=null,cyScanPages=[],cyTpl=1,cyShop=null,cyRates={};
+const cyIcon=n=>'<svg class="vi"><use href="#i-'+n+'"/></svg>';
+function cySay(m){$("cyMsg").textContent=m||""}
+function cyBuild(){
+  if(cyBuilt)return;cyBuilt=true;
+  $("cyGrid").innerHTML=CY_TOOLS.map(t=>
+    '<button class="cy-tile" data-cy="'+t[0]+'"><span class="ci">'+cyIcon(t[3])+'</span><span><b>'+esc(t[1])+'</b><small>'+esc(t[2])+'</small></span></button>').join("");
+  document.querySelectorAll("[data-cy]").forEach(b=>b.onclick=()=>cyOpen(b.dataset.cy));
+}
+function cyFileBox(key,label,multiple,hint){
+  return '<div class="cy-files"><div class="row" style="justify-content:space-between"><b>'+esc(label)+'</b>'+
+    '<button class="btn sm" data-pick="'+key+'" data-multi="'+(multiple?1:0)+'">Choose file'+(multiple?"(s)":"")+'</button></div>'+
+    (hint?'<p class="hint">'+esc(hint)+'</p>':"")+'<div id="cyFiles_'+key+'"><p class="hint">No file chosen yet.</p></div></div>';
+}
+function cyRenderFiles(key){
+  const el=$("cyFiles_"+key);if(!el)return;
+  const list=cyFiles[key]||[];
+  el.innerHTML=list.length?list.map((f,i)=>'<div class="fn"><span>'+esc(f.name)+'</span><small>'+Math.max(1,Math.round(f.size/1024))+' KB <a href="#" data-rm="'+key+':'+i+'">remove</a></small></div>').join("")
+    :'<p class="hint">No file chosen yet.</p>';
+  el.querySelectorAll("[data-rm]").forEach(a=>a.onclick=e=>{e.preventDefault();const p=a.dataset.rm.split(":");cyFiles[p[0]].splice(+p[1],1);cyRenderFiles(p[0])});
+}
+async function cyPick(key,multi){
+  if(!A()||!A().cyber_pick)return;
+  const r=await A().cyber_pick(!!multi);
+  if(r&&r.files&&r.files.length){cyFiles[key]=(multi?(cyFiles[key]||[]):[]).concat(r.files);cyRenderFiles(key);cyAfterPick(key)}
+}
+function cyF(id,label,inner,hint){return '<label class="cy-f">'+esc(label)+(hint?'<small>'+esc(hint)+'</small>':"")+inner+'</label>'}
+function cySel(id,opts,val){return '<select id="'+id+'">'+opts.map(o=>'<option value="'+o[0]+'"'+(String(o[0])===String(val)?" selected":"")+'>'+esc(o[1])+'</option>').join("")+'</select>'}
+function cyNum(id,val,min,max){return '<input type="number" id="'+id+'" value="'+val+'" min="'+(min||0)+'" max="'+(max||99999)+'">'}
+function cyTxt(id,val,ph){return '<input type="text" id="'+id+'" value="'+esc(val||"")+'" placeholder="'+esc(ph||"")+'">'}
+function cyChk(id,label,on){return '<label class="cy-check"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+'> '+esc(label)+'</label>'}
+const cyVal=id=>{const e=$(id);return e?e.value:""};
+const cyChecked=id=>{const e=$(id);return !!(e&&e.checked)};
+const cyPaths=key=>(cyFiles[key]||[]).map(f=>f.path);
+function cyPrinterOptions(sel){
+  const list=(S&&S.printers)||[];
+  sel.innerHTML=list.length?list.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+(p.state?" — "+esc(p.state):"")+'</option>').join("")
+    :'<option value="">No printer found</option>';
+  const role=S&&S.roles&&(S.roles.color||S.roles.bw);
+  if(role)sel.value=role;
+}
+function cyOpen(tool){
+  cyTool=tool;cyFiles={};cyEdits=[];cyBoxes=[];cyWords=null;cyOutputs=[];cyTpl=1;
+  const t=CY_TOOLS.find(x=>x[0]===tool);
+  $("cyWork").classList.remove("hidden");
+  $("cyIcon").innerHTML=cyIcon(t[3]);$("cyTitle").textContent=t[1];$("cyDesc").textContent=t[2]+" · Works offline on this PC.";
+  $("cyOutputs").innerHTML="";$("cyPrintRow").classList.add("hidden");
+  $("cyStageWrap").classList.add("hidden");$("cyOverlay").innerHTML="";cySay("");
+  cyForm(tool);
+  $("cyWork").scrollIntoView({behavior:"smooth",block:"start"});
+}
+$("cyBack").onclick=()=>{$("cyWork").classList.add("hidden");cyTool=null;if(cyPoll){clearInterval(cyPoll);cyPoll=null}};
+function cyActions(buttons){
+  $("cyActions").innerHTML=buttons.map((b,i)=>'<button class="btn '+(b.cls||"")+'" id="cyAct'+i+'">'+esc(b.label)+'</button>').join("");
+  buttons.forEach((b,i)=>$("cyAct"+i).onclick=b.fn);
+}
+async function cyRun(tool,opts){
+  if(!A()||!A().cyber_start)return;
+  cySay("Working…");$("cyProgWrap").classList.remove("hidden");$("cyProg").style.width="4%";
+  $("cyOutputs").innerHTML="";$("cyPrintRow").classList.add("hidden");
+  const r=await A().cyber_start(tool,opts);
+  if(!r||!r.ok){cySay((r&&r.msg)||"Could not start.");$("cyProgWrap").classList.add("hidden");return}
+  cyJob=r.job;
+  if(cyPoll)clearInterval(cyPoll);
+  cyPoll=setInterval(cyPollJob,650);cyPollJob();
+}
+async function cyPollJob(){
+  if(!cyJob||!A())return;
+  let j;try{j=await A().cyber_job(cyJob)}catch(e){return}
+  if(!j)return;
+  $("cyProg").style.width=Math.max(4,j.pct||0)+"%";
+  if(j.state==="running"){cySay(j.msg||"Working…");return}
+  clearInterval(cyPoll);cyPoll=null;
+  $("cyProgWrap").classList.add("hidden");
+  cySay(j.msg||"");
+  if(j.detail){const d=document.createElement("p");d.className="hint";d.textContent=j.detail;$("cyMsg").appendChild(d)}
+  if(j.preview){$("cyPreview").src=j.preview;$("cyStageWrap").classList.remove("hidden");$("cyOverlay").innerHTML=""}
+  cyOutputs=j.outputs||[];
+  cyRenderOutputs();
+  if(cyOutputs.length){$("cyPrintRow").classList.remove("hidden");cyPrinterOptions($("cyPrinter"))}
+  if(j.state==="done")toast("Cyber Tools: done",true);
+}
+function cyRenderOutputs(){
+  $("cyOutputs").innerHTML=cyOutputs.map((o,i)=>
+    '<div class="cy-out"><b>'+esc(o.name)+'</b><small>'+Math.max(1,Math.round(o.size/1024))+' KB</small><span class="sp"></span>'+
+    '<button class="btn sm" data-open="'+i+'">Open</button></div>').join("");
+  $("cyOutputs").querySelectorAll("[data-open]").forEach(b=>b.onclick=async()=>{
+    const o=cyOutputs[+b.dataset.open];if(A()&&A().cyber_open)await A().cyber_open(o.path)});
+}
+$("cyPrintBtn").onclick=async()=>{
+  const o=cyOutputs.find(x=>/\.pdf$/i.test(x.name))||cyOutputs[0];
+  if(!o||!A())return;
+  cySay("Printing "+o.name+"…");
+  const r=await A().cyber_print(o.path,$("cyPrinter").value,$("cyColour").value==="1",$("cyDuplex").value==="1",+$("cyCopies").value||1);
+  cySay((r&&r.msg)||"Sent to printer.");
+};
+$("cyOpenBtn").onclick=async()=>{if(cyOutputs[0]&&A())await A().cyber_open_folder(cyOutputs[0].path)};
+function cyForm(tool){
+  const F=$("cyForm");let h="";
+  const run=(label,optsFn)=>cyActions([{label:label,cls:"pri",fn:()=>cyRun(tool,optsFn())}]);
+  if(tool==="print"){
+    h=cyFileBox("files","Files to print",true,"PDF, photo, Word, Excel — many at once is fine.")
+      +'<div class="cy-row">'+cyF("cyPPrinter","Printer",'<select id="cyPPrinter"></select>')
+      +cyF("cyPColour","Colour",cySel("cyPColour",[[1,"Colour"],[0,"B&W"]],1))
+      +cyF("cyPDuplex","Sides",cySel("cyPDuplex",[[0,"One side"],[1,"Both sides"]],0))
+      +cyF("cyPCopies","Copies",cyNum("cyPCopies",1,1,99))
+      +cyF("cyPPages","Pages (PDF only)",cyTxt("cyPPages","","All — or 1-3,5"))+'</div>';
+    F.innerHTML=h;cyPrinterOptions($("cyPPrinter"));
+    run("Print now",()=>({files:cyPaths("files"),printer:cyVal("cyPPrinter"),colour:cyVal("cyPColour")==="1",
+      duplex:cyVal("cyPDuplex")==="1",copies:+cyVal("cyPCopies")||1,pages:cyVal("cyPPages")}));
+  }
+  else if(tool==="scan"){
+    h='<div class="cy-row">'+cyF("cyScanner","Scanner",'<select id="cyScanner"><option value="0">First scanner found</option></select>')
+      +cyF("cyDpi","Quality",cySel("cyDpi",[[200,"200 dpi — fast"],[300,"300 dpi — best"],[150,"150 dpi — small file"]],300))
+      +cyF("cyIntent","Type",cySel("cyIntent",[[1,"Colour"],[2,"Grey"],[4,"Black & white"]],1))
+      +cyF("cySource","Paper from",cySel("cySource",[["flatbed","Flatbed (glass)"],["feeder","Feeder (ADF)"],["duplex","Feeder both sides"]],"flatbed"))+'</div>'
+      +'<div id="cyScanList"><p class="hint">No pages scanned yet. Put the paper on the scanner and press Scan page.</p></div>'
+      +cyF("cyScanName","PDF name",cyTxt("cyScanName","scanned.pdf"));
+    F.innerHTML=h;cyScanPages=[];
+    cyActions([
+      {label:"Find scanners",fn:async()=>{cySay("Searching for scanners…");const r=await A().cyber_scanners();
+        if(r&&r.ok&&r.scanners.length){$("cyScanner").innerHTML=r.scanners.map(s=>'<option value="'+s.index+'">'+esc(s.name)+'</option>').join("");cySay(r.scanners.length+" scanner(s) found.")}
+        else cySay((r&&r.msg)||"No scanner found. Check it is ON and the driver is installed.")}},
+      {label:"Scan page",cls:"pri",fn:async()=>{cySay("Scanning… keep the lid closed.");
+        const r=await A().cyber_scan_page({index:+cyVal("cyScanner")||0,dpi:+cyVal("cyDpi")||300,intent:+cyVal("cyIntent")||1,source:cyVal("cySource")});
+        if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, or make the PDF.")}
+        else cySay((r&&r.msg)||"Scan failed — check paper and scanner.")}},
+      {label:"Make PDF of scanned pages",cls:"go",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName")})}]);
+  }
+  else if(tool==="pvc"||tool==="autoid"||tool==="autocrop"){
+    h=cyFileBox("files","Card / document file(s)",true,
+      tool==="autocrop"?"Photo or PDF — front and back are found and straightened automatically."
+      :"Aadhaar / PAN / voter — one file with front+back, or two files. Edges are found automatically.")
+      +(tool==="autoid"?cyChk("cySmall","Also add small copies below (70% size)",true):"")
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw" placeholder="Only for locked PDFs">');
+    F.innerHTML=h;
+    run(tool==="pvc"?"Make PVC card":tool==="autoid"?"Make A4 ID sheet":"Clean & make PDF",
+      ()=>({files:cyPaths("files"),small:cyChecked("cySmall"),password:cyVal("cyPw")}));
+  }
+  else if(tool==="esign"){
+    h=cyFileBox("files","Signed PDF",false,"e-Aadhaar, signed agreement — the original file is never changed.");
+    F.innerHTML=h;run("Verify signature",()=>({files:cyPaths("files")}));
+  }
+  else if(tool==="portalpdf"||tool==="merge"){
+    h=cyFileBox("files","Files (photo / PDF / Word / Excel)",true,"Any mix — they become one PDF in this order.")
+      +(tool==="portalpdf"?'<div class="cy-row">'+cyF("cyTarget","Size limit (KB)",cyNum("cyTarget",500,50,10000),"500 KB fits most government portals")+'</div>':"")
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">');
+    F.innerHTML=h;
+    run(tool==="portalpdf"?"Make one small PDF":"Merge into one PDF",
+      ()=>({files:cyPaths("files"),target_kb:+cyVal("cyTarget")||500,password:cyVal("cyPw")}));
+  }
+  else if(tool==="compress"){
+    h=cyFileBox("files","PDF or photo",false)
+      +'<div class="cy-row">'+cyF("cyTarget","Make it under (KB)",cyNum("cyTarget",200,10,10000))+'</div>'
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">');
+    F.innerHTML=h;run("Compress",()=>({files:cyPaths("files"),target_kb:+cyVal("cyTarget")||200,password:cyVal("cyPw")}));
+  }
+  else if(tool==="convert"){
+    h=cyFileBox("files","File to convert",false,"PDF, photo, Word (.docx), Excel (.xlsx), text. Old .doc/.xls need LibreOffice on this PC.")
+      +'<div class="cy-row">'+cyF("cyTo","Convert to",cySel("cyTo",[["pdf","PDF"],["jpg","JPG photo"],["png","PNG photo"],["docx","Word (.docx)"],["xlsx","Excel (.xlsx)"],["txt","Text (.txt)"]],"pdf"))+'</div>'
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">');
+    F.innerHTML=h;run("Convert",()=>({files:cyPaths("files"),to:cyVal("cyTo"),password:cyVal("cyPw")}));
+  }
+  else if(tool==="miniprint"){
+    h=cyFileBox("files","Files",true)
+      +'<div class="cy-row">'+cyF("cyPer","Pages on one A4 sheet",cySel("cyPer",[[2,"2"],[4,"4"],[6,"6"],[8,"8"],[9,"9"],[12,"12"],[16,"16"]],4))+'</div>';
+    F.innerHTML=h;run("Make mini-print PDF",()=>({files:cyPaths("files"),per:+cyVal("cyPer")||4}));
+  }
+  else if(tool==="pdfeditor"){
+    h=cyFileBox("files","PDF to correct",false,"Then click the wrong word in the preview below.")
+      +'<div class="cy-row">'+cyF("cyPage","Page",cyNum("cyPage",1,1,9999))
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">')+'</div>'
+      +'<div id="cyEditBox"></div>';
+    F.innerHTML=h;
+    cyActions([
+      {label:"Show page & words",cls:"pri",fn:cyPdfShow},
+      {label:"Apply corrections",cls:"go",fn:()=>cyRun("pdfeditor",{files:cyPaths("files"),edits:cyEdits,password:cyVal("cyPw")})}]);
+  }
+  else if(tool==="screenshot"){
+    h=cyFileBox("files","Picture / screenshot",false,"Drag a box over the words to change, or press Find text (English).")
+      +'<div id="cyEditBox"></div>';
+    F.innerHTML=h;
+    cyActions([
+      {label:"Show picture",cls:"pri",fn:cyShotShow},
+      {label:"Find text (OCR)",fn:cyShotOcr},
+      {label:"Apply changes",cls:"go",fn:()=>cyRun("screenshot",{files:cyPaths("files"),boxes:cyBoxes})}]);
+  }
+  else if(tool==="photoprint"){
+    h=cyFileBox("files","Photo",false,"Background is removed automatically and the face is framed — same as the website passport maker.")
+      +'<div class="cy-row">'+cyF("cySize","Photo size",cySel("cySize",[["35x45","35×45 mm (passport)"],["30x35","3×3.5 cm"],["25x35","25×35 mm"],["2x2","2×2 inch"],["4x6","4×6 full photo"]],"35x45"))
+      +cyF("cyCount","How many photos",cyNum("cyCount",8,1,60))
+      +cyF("cyBg","Background",cySel("cyBg",[["white","White"],["blue","Light blue"],["none","Keep original"]],"white"))
+      +cyF("cySheet","Sheet",cySel("cySheet",[["4x6","4×6 photo paper"],["a4","A4 paper"]],"4x6"))+'</div>';
+    F.innerHTML=h;
+    run("Make photo sheet",()=>({files:cyPaths("files"),size:cyVal("cySize"),count:+cyVal("cyCount")||8,bg:cyVal("cyBg"),sheet:cyVal("cySheet")}));
+  }
+  else if(tool==="photosign"){
+    h=cyFileBox("files","Photo or signature",false)
+      +'<div class="cy-row">'+cyF("cyKind","This is a",cySel("cyKind",[["photo","Photo"],["sign","Signature"]],"photo"))
+      +cyF("cyPreset","Ready size",cySel("cyPreset",[["custom","Custom below"],["panphoto","PAN photo 197×276 · 20 KB"],["pansign","PAN sign 354×157 · 10 KB"],["passport","Passport 413×531 · 50 KB"],["sign140","Signature 1654×709 · 50 KB"]],"custom"))
+      +cyF("cyW","Width (pixel)",cyNum("cyW",413,20,4000))
+      +cyF("cyH","Height (pixel)",cyNum("cyH",531,20,4000))
+      +cyF("cyKb","Size (KB)",cyNum("cyKb",20,5,2000))+'</div>'
+      +cyChk("cyExact","Exact KB (portal checks pass first try)",true)
+      +cyChk("cyWhite","White background (AI removal for photo)",true);
+    F.innerHTML=h;
+    $("cyPreset").onchange=()=>{const p={panphoto:["photo",197,276,20],pansign:["sign",354,157,10],
+      passport:["photo",413,531,50],sign140:["sign",1654,709,50]}[cyVal("cyPreset")];
+      if(p){$("cyKind").value=p[0];$("cyW").value=p[1];$("cyH").value=p[2];$("cyKb").value=p[3]}};
+    run("Make exact size",()=>({files:cyPaths("files"),kind:cyVal("cyKind"),w:+cyVal("cyW"),h:+cyVal("cyH"),
+      target_kb:+cyVal("cyKb"),exact:cyChecked("cyExact"),white_bg:cyChecked("cyWhite")}));
+  }
+  else if(tool==="pan"){
+    h='<div class="cy-row">'+cyF("cyPreset","Portal",cySel("cyPreset",[["protean","Protean / NSDL (photo 20 KB, sign 10 KB)"],["uti","UTIITSL (photo 30 KB, sign 60 KB)"]],"protean"))+'</div>'
+      +cyFileBox("photo","Customer photo",false)+cyFileBox("sign","Signature photo",false)
+      +cyChk("cySignRot","Signature photo is sideways — rotate it",false)
+      +cyFileBox("form","PAN form PDF (optional)",false,"Photo and signature are placed on page 1 — move them with the sliders if needed.")
+      +cyFileBox("extra","Extra pages (Aadhaar, marksheet…)",true)
+      +'<div class="cy-row">'
+      +cyF("cyPhotoX","Photo position X (mm from left)",'<input type="range" id="cyPhotoX" min="0" max="185" value="168">')
+      +cyF("cyPhotoY","Photo position Y (mm from top)",'<input type="range" id="cyPhotoY" min="0" max="260" value="18">')
+      +cyF("cySignX","Sign position X (mm)",'<input type="range" id="cySignX" min="0" max="165" value="150">')
+      +cyF("cySignY","Sign position Y (mm)",'<input type="range" id="cySignY" min="0" max="277" value="58">')
+      +cyF("cyTarget","Form PDF under (KB)",cyNum("cyTarget",300,100,5000))+'</div>';
+    F.innerHTML=h;
+    run("Make PAN photo, sign & form",()=>({preset:cyVal("cyPreset"),photo:cyPaths("photo"),sign:cyPaths("sign"),
+      form:cyPaths("form"),extra:cyPaths("extra"),sign_rotate:cyChecked("cySignRot"),
+      photo_x:+cyVal("cyPhotoX"),photo_y:+cyVal("cyPhotoY"),sign_x:+cyVal("cySignX"),sign_y:+cyVal("cySignY"),
+      target_kb:+cyVal("cyTarget")||300}));
+  }
+  else if(tool==="qr"){
+    h=cyF("cyText","Text / link / UPI ID",'<textarea id="cyText" rows="3" placeholder="https://rajeshshop.in  or  yourname@okbank"></textarea>')
+      +'<div class="cy-row">'+cyF("cyFmt","File type",cySel("cyFmt",[["png","PNG"],["jpg","JPG"],["svg","SVG (for printing big)"]],"png"))
+      +cyF("cyEcc","Strength",cySel("cyEcc",[["M","Normal"],["Q","Strong (scans when damaged)"]],"M"))+'</div>';
+    F.innerHTML=h;run("Make QR code",()=>({text:cyVal("cyText"),format:cyVal("cyFmt"),ecc:cyVal("cyEcc")}));
+  }
+  else if(tool==="resume"){cyResumeForm()}
+  else if(tool==="bill"){cyBillForm()}
+  else if(tool==="record"){
+    h='<p class="hint">Records the whole screen as a video file (no sound). Mark private areas below — they stay black in the video. '
+      +'Short clips are best: about 25–60 MB per minute.</p>'
+      +'<div class="cy-row">'+cyF("cyFps","Smoothness",cySel("cyFps",[[5,"5 fps — smallest file"],[10,"10 fps — normal"],[15,"15 fps — smooth"]],10))
+      +cyF("cyWidth","Picture width",cySel("cyWidth",[[1280,"1280 — normal"],[1920,"1920 — sharp, big file"],[960,"960 — small file"]],1280))+'</div>'
+      +'<div id="cyHideList"></div>'
+      +'<button class="btn sm" id="cyHideAdd">+ Hide a private area</button>';
+    F.innerHTML=h;cyHideAreas=[];
+    $("cyHideAdd").onclick=()=>{cyHideAreas.push({x:70,y:0,w:30,h:12});cyRenderHide()};
+    cyActions([
+      {label:"● Start recording",cls:"pri",fn:async()=>{const r=await A().cyber_record_start({fps:+cyVal("cyFps"),width:+cyVal("cyWidth"),hide:cyHideAreas});cySay((r&&r.msg)||"")}},
+      {label:"■ Stop & save",cls:"go",fn:async()=>{const r=await A().cyber_record_stop();cySay((r&&r.msg)||"");
+        if(r&&r.outputs){cyOutputs=r.outputs;cyRenderOutputs();$("cyPrintRow").classList.remove("hidden");cyPrinterOptions($("cyPrinter"))}}}]);
+  }
+  F.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>cyPick(b.dataset.pick,b.dataset.multi==="1"));
+}
+let cyHideAreas=[];
+function cyRenderHide(){
+  $("cyHideList").innerHTML=cyHideAreas.map((a,i)=>
+    '<div class="cy-row"><b>Hidden area '+(i+1)+'</b>'
+    +["x","y","w","h"].map(k=>cyF("cyHide"+i+k,k.toUpperCase()+" %",'<input type="number" id="cyHide'+i+k+'" value="'+a[k]+'" min="0" max="100" data-hide="'+i+':'+k+'">')).join("")
+    +'<button class="btn sm red" data-hiderm="'+i+'">Remove</button></div>').join("");
+  $("cyHideList").querySelectorAll("[data-hide]").forEach(inp=>inp.onchange=()=>{
+    const p=inp.dataset.hide.split(":");cyHideAreas[+p[0]][p[1]]=+inp.value||0});
+  $("cyHideList").querySelectorAll("[data-hiderm]").forEach(b=>b.onclick=()=>{cyHideAreas.splice(+b.dataset.hiderm,1);cyRenderHide()});
+}
+function cyRenderScan(){
+  $("cyScanList").innerHTML=cyScanPages.length
+    ?cyScanPages.map((p,i)=>'<div class="fn" style="display:flex;justify-content:space-between;padding:4px 0"><span>Page '+(i+1)+' — '+esc(p.name)+'</span><a href="#" data-scanrm="'+i+'">remove</a></div>').join("")
+    :'<p class="hint">No pages scanned yet.</p>';
+  $("cyScanList").querySelectorAll("[data-scanrm]").forEach(a=>a.onclick=e=>{e.preventDefault();cyScanPages.splice(+a.dataset.scanrm,1);cyRenderScan()});
+}
+function cyAfterPick(key){
+  if(cyTool==="pdfeditor"&&key==="files")cyPdfShow();
+  if(cyTool==="screenshot"&&key==="files")cyShotShow();
+}
+async function cyPdfShow(){
+  const path=cyPaths("files")[0];
+  if(!path){cySay("Choose the PDF first.");return}
+  cySay("Reading page…");
+  const r=await A().cyber_pdf_words(path,(+cyVal("cyPage")||1)-1,cyVal("cyPw"));
+  if(!r||!r.ok){cySay((r&&r.msg)||"Could not read this PDF.");return}
+  cyWords=r;cyEdits=cyEdits.filter(e=>e.page!==r.page);
+  $("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");
+  cySay("Page "+(r.page+1)+" of "+r.pages+" — click the wrong word to correct it.");
+  const ov=$("cyOverlay");ov.innerHTML="";
+  const img=$("cyPreview");
+  const draw=()=>{
+    ov.innerHTML="";
+    r.words.forEach(w=>{
+      const b=document.createElement("button");b.className="cy-word";b.title=w.t;
+      b.style.left=(w.x/r.w*100)+"%";b.style.top=(w.y/r.h*100)+"%";
+      b.style.width=((w.x1-w.x)/r.w*100)+"%";b.style.height=((w.y1-w.y)/r.h*100)+"%";
+      b.onclick=()=>{
+        $("cyEditBox").innerHTML='<div class="cy-row">'+cyF("cyNewWord","Correct word (was: "+w.t+")",cyTxt("cyNewWord",w.t))
+          +'<button class="btn pri" id="cyWordOk">Use this correction</button></div>';
+        $("cyNewWord").focus();$("cyNewWord").select();
+        $("cyWordOk").onclick=()=>{
+          cyEdits.push({page:r.page,x:w.x,y:w.y,x1:w.x1,y1:w.y1,text:cyVal("cyNewWord")});
+          b.classList.add("edited");$("cyEditBox").innerHTML="";
+          cySay(cyEdits.length+" correction(s) ready — press Apply corrections.");
+        };
+      };
+      ov.appendChild(b);
+    });
+  };
+  if(img.complete)draw();else img.onload=draw;
+}
+async function cyShotShow(){
+  const path=cyPaths("files")[0];
+  if(!path){cySay("Choose the picture first.");return}
+  const r=await A().cyber_image_preview(path);
+  if(!r||!r.ok){cySay((r&&r.msg)||"Could not open this picture.");return}
+  cyWords=r;$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");
+  cySay("Drag a box over the words to change.");
+  cyShotDrag();
+}
+function cyShotDrag(){
+  const ov=$("cyOverlay"),stage=$("cyStage");ov.innerHTML="";
+  let start=null,boxEl=null;
+  ov.onmousedown=e=>{
+    const rect=stage.getBoundingClientRect();
+    start={x:(e.clientX-rect.left)/rect.width,y:(e.clientY-rect.top)/rect.height};
+    boxEl=document.createElement("div");boxEl.className="cy-box";ov.appendChild(boxEl);
+  };
+  ov.onmousemove=e=>{
+    if(!start||!boxEl)return;
+    const rect=stage.getBoundingClientRect();
+    const x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;
+    boxEl.style.left=Math.min(start.x,x)*100+"%";boxEl.style.top=Math.min(start.y,y)*100+"%";
+    boxEl.style.width=Math.abs(x-start.x)*100+"%";boxEl.style.height=Math.abs(y-start.y)*100+"%";
+    boxEl._box={x:Math.min(start.x,x),y:Math.min(start.y,y),w:Math.abs(x-start.x),h:Math.abs(y-start.y)};
+  };
+  ov.onmouseup=()=>{
+    if(!boxEl||!boxEl._box||boxEl._box.w<0.01){if(boxEl)boxEl.remove();start=null;return}
+    const box=boxEl._box;start=null;
+    $("cyEditBox").innerHTML='<div class="cy-row">'+cyF("cyNewText","New words (empty = hide only)",cyTxt("cyNewText",""))
+      +'<button class="btn pri" id="cyBoxOk">Use this change</button></div>';
+    $("cyNewText").focus();
+    $("cyBoxOk").onclick=()=>{
+      box.text=cyVal("cyNewText");cyBoxes.push(box);$("cyEditBox").innerHTML="";
+      cySay(cyBoxes.length+" change(s) ready — drag more, or press Apply changes.");
+    };
+  };
+}
+async function cyShotOcr(){
+  const path=cyPaths("files")[0];
+  if(!path){cySay("Choose the picture first.");return}
+  cySay("Finding text…");
+  const r=await A().cyber_ocr(path);
+  if(!r||!r.ok){cySay((r&&r.msg)||"Text finding is not available on this PC — drag a box instead.");return}
+  cyWords=r;$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");
+  const ov=$("cyOverlay");ov.innerHTML="";
+  r.words.forEach(w=>{
+    const b=document.createElement("button");b.className="cy-word";b.title=w.text;
+    b.style.left=(w.x/r.w*100)+"%";b.style.top=(w.y/r.h*100)+"%";
+    b.style.width=(w.w/r.w*100)+"%";b.style.height=(w.h/r.h*100)+"%";
+    b.onclick=()=>{
+      $("cyEditBox").innerHTML='<div class="cy-row">'+cyF("cyNewText","Correct word (was: "+w.text+")",cyTxt("cyNewText",w.text))
+        +'<button class="btn pri" id="cyBoxOk">Use this correction</button></div>';
+      $("cyNewText").focus();$("cyNewText").select();
+      $("cyBoxOk").onclick=()=>{
+        cyBoxes.push({x:w.x/r.w,y:w.y/r.h,w:w.w/r.w,h:w.h/r.h,text:cyVal("cyNewText")});
+        b.classList.add("edited");$("cyEditBox").innerHTML="";
+        cySay(cyBoxes.length+" change(s) ready — press Apply changes.");
+      };
+    };
+    ov.appendChild(b);
+  });
+  cySay(r.words.length+" word(s) found — click one to correct it. (English text only.)");
+}
+const CY_ACCENT_CSS=["#EA580C","#0E7490","#15803D","#6D28D9","#1F2937"];
+function cyTplPicker(){
+  return '<b style="display:block;margin-bottom:8px">Design (10)</b><div class="cy-tpl">'
+    +Array.from({length:10},(_,i)=>'<button data-tpl="'+(i+1)+'" class="'+(cyTpl===i+1?"on":"")+
+      '" style="background:'+CY_ACCENT_CSS[i%5]+'">'+(i+1)+'</button>').join("")+'</div>';
+}
+function cyTplWire(refresh){
+  document.querySelectorAll("[data-tpl]").forEach(b=>b.onclick=()=>{
+    cyTpl=+b.dataset.tpl;
+    document.querySelectorAll("[data-tpl]").forEach(x=>x.classList.toggle("on",+x.dataset.tpl===cyTpl));
+    if(refresh)refresh();
+  });
+}
+function cyResumeForm(){
+  const F=$("cyForm");
+  F.innerHTML='<div class="cy-row">'+cyF("cyFindMobile","Find old resume by mobile",cyTxt("cyFindMobile","","10-digit mobile"))
+    +'<button class="btn" id="cyFindBtn">Find</button></div>'
+    +cyTplPicker()
+    +'<div class="cy-row">'+cyF("rName","Full name",cyTxt("rName"))+cyF("rTitle","Job title",cyTxt("rTitle","","e.g. Computer Operator"))
+    +cyF("rMobile","Mobile",cyTxt("rMobile"))+cyF("rEmail","Email",cyTxt("rEmail"))+'</div>'
+    +cyF("rAddress","Address",cyTxt("rAddress"))
+    +cyF("rObjective","Objective",'<textarea id="rObjective" rows="2"></textarea>')
+    +cyF("rEducation","Education (one per line)",'<textarea id="rEducation" rows="3" placeholder="B.A. — University, 2022&#10;H.S. — School, 2019"></textarea>')
+    +cyF("rExperience","Experience (one per line)",'<textarea id="rExperience" rows="3"></textarea>')
+    +'<div class="cy-row">'+cyF("rSkills","Skills",cyTxt("rSkills","","Typing, Excel, Tally"))
+    +cyF("rLanguages","Languages",cyTxt("rLanguages","","Bengali, Hindi, English"))+'</div>'
+    +cyF("rPersonal","Personal details",'<textarea id="rPersonal" rows="2" placeholder="Date of birth, father name, etc."></textarea>')
+    +'<div class="cy-live" id="cyResumeLive"></div>';
+  const data=()=>({name:cyVal("rName"),title:cyVal("rTitle"),mobile:cyVal("rMobile"),email:cyVal("rEmail"),
+    address:cyVal("rAddress"),objective:cyVal("rObjective"),education:cyVal("rEducation"),
+    experience:cyVal("rExperience"),skills:cyVal("rSkills"),languages:cyVal("rLanguages"),personal:cyVal("rPersonal")});
+  const live=()=>{
+    const d=data(),acc=CY_ACCENT_CSS[(cyTpl-1)%5];
+    $("cyResumeLive").innerHTML='<div class="hd" style="background:'+acc+'"><b style="font-size:20px">'+esc(d.name||"Your Name")+'</b>'
+      +'<div>'+esc(d.title)+'</div><small>'+esc([d.mobile,d.email,d.address].filter(Boolean).join("  ·  "))+'</small></div>'
+      +'<div class="bd">'+[["OBJECTIVE",d.objective],["EDUCATION",d.education],["EXPERIENCE",d.experience],
+        ["SKILLS",d.skills],["LANGUAGES",d.languages],["PERSONAL DETAILS",d.personal]]
+        .filter(s=>s[1].trim()).map(s=>'<h4 style="color:'+acc+'">'+s[0]+'</h4>'+esc(s[1])).join("")+'</div>';
+  };
+  F.querySelectorAll("input,textarea").forEach(e=>e.oninput=live);
+  cyTplWire(live);live();
+  $("cyFindBtn").onclick=async()=>{
+    const r=await A().cyber_resume_find(cyVal("cyFindMobile"));
+    if(r&&r.ok&&r.record){
+      const d=r.record.data||{};cyTpl=r.record.template||1;
+      const set=(id,v)=>{if($(id))$(id).value=v||""};
+      set("rName",d.name);set("rTitle",d.title);set("rMobile",d.mobile);set("rEmail",d.email);
+      set("rAddress",d.address);set("rObjective",d.objective);set("rEducation",d.education);
+      set("rExperience",d.experience);set("rSkills",d.skills);set("rLanguages",d.languages);set("rPersonal",d.personal);
+      cyTplWire(live);live();cySay("Saved resume loaded — edit anything, then make it again.");
+    }else cySay((r&&r.msg)||"Not found.");
+  };
+  cyActions([{label:"Make resume (PDF + Word)",cls:"pri",fn:()=>cyRun("resume",{template:cyTpl,data:data()})}]);
+}
+function cyBillForm(){
+  const F=$("cyForm");
+  F.innerHTML=cyTplPicker()
+    +'<div class="cy-row">'+cyF("bShop","Shop name",cyTxt("bShop"))+cyF("bLine","Shop line",cyTxt("bLine","","rajeshshop.in"))
+    +cyF("bUpi","UPI ID (for payment QR)",cyTxt("bUpi","","yourname@okbank"))
+    +cyF("bGstin","GSTIN (optional)",cyTxt("bGstin"))+'</div>'
+    +'<div class="cy-row">'+cyF("bCustomer","Customer name",cyTxt("bCustomer"))
+    +cyF("bCustMobile","Customer mobile",cyTxt("bCustMobile"))
+    +cyF("bGst","GST %",cyNum("bGst",0,0,28))+'</div>'
+    +'<table class="cy-items"><thead><tr><th>Item</th><th style="width:90px">Qty</th><th style="width:120px">Rate ₹</th><th style="width:110px">Amount</th><th></th></tr></thead>'
+    +'<tbody id="cyBillItems"></tbody></table>'
+    +'<button class="btn sm" id="cyBillAdd">+ Add item</button> <b id="cyBillTotal" style="margin-left:14px"></b>'
+    +'<datalist id="cyRateList"></datalist>';
+  let items=[{name:"",qty:1,rate:0}];
+  const renderItems=()=>{
+    $("cyBillItems").innerHTML=items.map((it,i)=>
+      '<tr><td><input list="cyRateList" data-bi="'+i+':name" value="'+esc(it.name)+'" placeholder="e.g. Colour print A4"></td>'
+      +'<td><input type="number" data-bi="'+i+':qty" value="'+it.qty+'" min="0" step="any"></td>'
+      +'<td><input type="number" data-bi="'+i+':rate" value="'+it.rate+'" min="0" step="any"></td>'
+      +'<td><b>₹'+((+it.qty||0)*(+it.rate||0)).toFixed(2)+'</b></td>'
+      +'<td><button class="btn sm red" data-birm="'+i+'">✕</button></td></tr>').join("");
+    $("cyBillItems").querySelectorAll("[data-bi]").forEach(inp=>inp.oninput=()=>{
+      const p=inp.dataset.bi.split(":"),it=items[+p[0]];
+      it[p[1]]=p[1]==="name"?inp.value:+inp.value||0;
+      if(p[1]==="name"&&cyRates[inp.value]!=null&&!it.rate)it.rate=cyRates[inp.value];
+      renderItems();
+      const focus=document.querySelector('[data-bi="'+inp.dataset.bi+'"]');
+      if(focus){focus.focus();focus.setSelectionRange(focus.value.length,focus.value.length)}
+    });
+    $("cyBillItems").querySelectorAll("[data-birm]").forEach(b=>b.onclick=()=>{
+      items.splice(+b.dataset.birm,1);if(!items.length)items=[{name:"",qty:1,rate:0}];renderItems()});
+    const total=items.reduce((s,it)=>s+(+it.qty||0)*(+it.rate||0),0);
+    const gst=total*(+cyVal("bGst")||0)/100;
+    $("cyBillTotal").textContent="Total ₹"+(total+gst).toFixed(2)+(gst?" (incl. GST ₹"+gst.toFixed(2)+")":"");
+  };
+  $("cyBillAdd").onclick=()=>{items.push({name:"",qty:1,rate:0});renderItems()};
+  $("bGst").oninput=renderItems;
+  cyTplWire(null);renderItems();
+  (async()=>{
+    const r=await A().cyber_shop(null);
+    if(r&&r.ok){
+      cyShop=r.shop||{};cyRates=r.rates||{};
+      $("bShop").value=cyShop.name||"Digital Seva Kendra";
+      $("bLine").value=cyShop.line||"rajeshshop.in";
+      $("bUpi").value=cyShop.upi||"";$("bGstin").value=cyShop.gstin||"";
+      $("cyRateList").innerHTML=Object.keys(cyRates).map(n=>'<option value="'+esc(n)+'">').join("");
+    }
+  })();
+  cyActions([
+    {label:"Save shop name & UPI",fn:async()=>{
+      const r=await A().cyber_shop({name:cyVal("bShop"),line:cyVal("bLine"),upi:cyVal("bUpi"),gstin:cyVal("bGstin")});
+      cySay((r&&r.msg)||"Saved.");}},
+    {label:"Make bill PDF",cls:"pri",fn:()=>cyRun("bill",{template:cyTpl,data:{
+      shop:cyVal("bShop"),shop_line:cyVal("bLine"),upi:cyVal("bUpi"),gstin:cyVal("bGstin"),
+      customer:cyVal("bCustomer"),customer_mobile:cyVal("bCustMobile"),gst_pct:+cyVal("bGst")||0,items:items}})}]);
+}
+
 function boot(){refresh();schedule()}
 if(window.pywebview&&window.pywebview.api)boot();else window.addEventListener("pywebviewready",boot);
 </script>
