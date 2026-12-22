@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.40"
+APP_VERSION = "2.41"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -478,15 +478,7 @@ def _thumb_forget(identity):
 
 
 # ------------------------------------------------------------------ icon / taskbar identity
-LOGO_SVG = ('<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">'
-            '<rect width="100" height="100" rx="22" fill="#EA580C"/>'
-            '<rect x="31" y="17" width="34" height="19" rx="3" fill="#fff"/>'
-            '<rect x="17" y="34" width="62" height="30" rx="9" fill="#fff"/>'
-            '<rect x="31" y="53" width="34" height="26" rx="3" fill="#fff" stroke="#EA580C" stroke-width="2.6"/>'
-            '<path d="M38 62h20M38 69h15" stroke="#EA580C" stroke-width="2.6" stroke-linecap="round"/>'
-            '<circle cx="70" cy="44" r="3.4" fill="#EA580C"/>'
-            '<circle cx="76" cy="76" r="17" fill="#111110" stroke="#FAFAF8" stroke-width="3"/>'
-            '<path d="M76 85V68M68.5 75.5 76 68l7.5 7.5" stroke="#fff" stroke-width="4.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#EA580C"/><rect x="352" y="92" width="320" height="320" rx="40" fill="#fff"/><g fill="#1C1917"><rect x="400" y="142" width="64" height="64" rx="14"/><rect x="416" y="158" width="32" height="32" rx="8" fill="#fff"/><circle cx="432" cy="174" r="9"/><rect x="560" y="142" width="64" height="64" rx="14"/><rect x="576" y="158" width="32" height="32" rx="8" fill="#fff"/><circle cx="592" cy="174" r="9"/><rect x="400" y="302" width="64" height="64" rx="14"/><rect x="416" y="318" width="32" height="32" rx="8" fill="#fff"/><circle cx="432" cy="334" r="9"/><rect x="496" y="150" width="28" height="28" rx="8"/><rect x="464" y="206" width="28" height="28" rx="8"/><rect x="528" y="206" width="28" height="28" rx="8"/><rect x="592" y="206" width="28" height="28" rx="8"/><rect x="496" y="238" width="28" height="28" rx="8"/><rect x="560" y="238" width="28" height="28" rx="8"/><rect x="464" y="270" width="28" height="28" rx="8"/><rect x="528" y="270" width="28" height="28" rx="8"/><rect x="592" y="270" width="28" height="28" rx="8"/><rect x="496" y="302" width="28" height="28" rx="8"/><rect x="560" y="302" width="28" height="28" rx="8"/><rect x="528" y="334" width="28" height="28" rx="8"/><rect x="592" y="334" width="28" height="28" rx="8"/></g><path d="M168 520v-64a48 48 0 0 1 48-48h592a48 48 0 0 1 48 48v64z" fill="#FDBA74"/><path d="M168 520h688v196a48 48 0 0 1-48 48H216a48 48 0 0 1-48-48z" fill="#1C1917"/><circle cx="780" cy="620" r="26" fill="#22C55E"/><rect x="318" y="552" width="388" height="388" rx="32" fill="#fff"/><rect x="318" y="600" width="388" height="8" fill="#E7E5E4"/><path d="M408 764l84 84 160-176" fill="none" stroke="#16A34A" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
 
 def icon_path():
