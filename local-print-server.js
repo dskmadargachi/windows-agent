@@ -1010,7 +1010,7 @@ function startWhatsApp() {
   let BaileysClient, qrt;
   try { ({ BaileysClient } = require('./wa-baileys')); qrt = require('qrcode-terminal'); } catch (e) { log('⚠️  WhatsApp module could not be loaded (' + e.message + ') – run npm install. Continuing with website jobs only.'); return; }
   const AUTH_DIR = path.join(SESSION_ROOT, 'baileys-auth');       // the linked-device login (replaces the old Chrome profile)
-  let booting = false;
+  let booting = false, qrCycles = 0, reconnectDelay = 10000;
   const boot = () => {
     if (booting) return; booting = true;
     const client = new BaileysClient({ authDir: AUTH_DIR, log }); waClient = client;
@@ -1021,8 +1021,15 @@ function startWhatsApp() {
     client.on('qr', (qr) => { log('📱 Scan this QR with the shop phone:  WhatsApp > Linked devices > Link a device\n'); qrt.generate(qr, { small: true }); postStatus('qr', qr); });
     client.on('authenticated', () => { log('🔐 WhatsApp authenticated'); postStatus('authenticated'); });
     client.on('auth_failure', (m) => { if (client !== waClient) return; booting = false; log('❌ WhatsApp auth failed:', m, '- retrying in 30 s'); postStatus('error'); setTimeout(boot, 30000); });
-    client.on('ready', () => { if (client !== waClient) return; booting = false; waNumber = (client.info && waClient.info.wid && waClient.info.wid.user) || ''; log('✅ WhatsApp connected  +' + waNumber); postStatus('ready'); });
-    client.on('disconnected', (why) => { if (client !== waClient) return; booting = false; log('⚠️  WhatsApp disconnected:', why, '– reconnecting in 10 s'); postStatus('disconnected'); try { client.destroy(); } catch {} setTimeout(boot, 10000); });
+    client.on('ready', () => { if (client !== waClient) return; booting = false; qrCycles = 0; reconnectDelay = 10000; waNumber = (client.info && waClient.info.wid && waClient.info.wid.user) || ''; log('✅ WhatsApp connected  +' + waNumber); postStatus('ready'); });
+    client.on('disconnected', (why, meta) => { if (client !== waClient) return; booting = false; try { client.destroy(); } catch {}
+      if (!(meta && meta.registered)) { qrCycles++; const waitMin = [2, 5, 10, 15][Math.min(qrCycles - 1, 3)];
+        log('📱 Link WhatsApp: not linked yet (QR cycle ' + qrCycles + ') - next QR in ' + waitMin + ' min to avoid a restriction; restart the bot to try now');
+        postStatus('link'); setTimeout(boot, waitMin * 60000); return; }
+      const is428 = meta && meta.code === 428;
+      log('⚠️  WhatsApp disconnected:', why, '– reconnecting in ' + Math.round((is428 ? Math.max(30000, reconnectDelay) : reconnectDelay) / 1000) + ' s');
+      postStatus('disconnected'); setTimeout(boot, is428 ? Math.max(30000, reconnectDelay) : reconnectDelay);
+      reconnectDelay = Math.min(is428 ? 300000 : 60000, Math.max(reconnectDelay * 2, is428 ? 60000 : 0)); });
     client.on('message', (msg) => {
       prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain
       const key = msg.from || 'unknown';

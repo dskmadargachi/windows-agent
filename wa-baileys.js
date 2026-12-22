@@ -7,6 +7,7 @@
  *  Chat ids keep the old shape: "<digits>@c.us" for phone chats ("@lid" stays "@lid"), so ids already queued in the website's outbox still work.
  */
 const fs = require('fs');
+try { require('dns').setDefaultResultOrder('ipv4first'); } catch {}
 const path = require('path');
 const { EventEmitter } = require('events');
 
@@ -44,7 +45,7 @@ class BaileysClient extends EventEmitter {
     super();
     this.authDir = opt.authDir;
     this.log = opt.log || (() => {});
-    this.sock = null; this.info = null; this._dead = false; this._seen = new Set(); this._starting = null; this._pendingKeys = new Map(); this._presenceTimer = null;
+    this.sock = null; this.info = null; this._registered = false; this._consec428 = 0; this._forceFreshVersion = false; this._dead = false; this._seen = new Set(); this._starting = null; this._pendingKeys = new Map(); this._presenceTimer = null;
   }
 
   async initialize() { if (!this._starting) this._starting = this._start().finally(() => { this._starting = null; }); await this._starting; }
@@ -54,10 +55,21 @@ class BaileysClient extends EventEmitter {
     const B = await loadBaileys();
     fs.mkdirSync(this.authDir, { recursive: true });
     const { state, saveCreds } = await B.useMultiFileAuthState(this.authDir);
-    let version; try { version = (await B.fetchLatestBaileysVersion()).version; } catch {}            // needs internet; falls back to the library's built-in version
+    this._registered = !!(state && state.creds && state.creds.registered);
+    const versionCachePath = require('path').join(require('path').dirname(this.authDir), 'wa-version-cache.json');
+    let cachedVersion = null, cachedAt = 0;
+    try { const c = JSON.parse(fs.readFileSync(versionCachePath, 'utf8')); if (Array.isArray(c.version)) { cachedVersion = c.version; cachedAt = c.at || 0; } } catch {}
+    let version;
+    for (const fn of [B.fetchLatestWaWebVersion, B.fetchLatestBaileysVersion]) {
+      if (typeof fn !== 'function') continue;
+      try { const r = await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timed out after 8s')), 8000))]);
+        if (r && r.version && r.isLatest) { version = r.version; this._forceFreshVersion = false; try { fs.writeFileSync(versionCachePath, JSON.stringify({ version, at: Date.now() })); } catch {} break; }
+      } catch {}
+    }
+    if (!version && cachedVersion && !(this._forceFreshVersion && Date.now() - cachedAt > 6 * 3600 * 1000)) version = cachedVersion;
     const sock = B.make({
       auth: state, ...(version ? { version } : {}), logger: silent, browser: ['RajeshPrintAgent', 'Chrome', '1.0.0'],
-      printQRInTerminal: false, markOnlineOnConnect: true, syncFullHistory: false, generateHighQualityLinkPreview: false,
+      printQRInTerminal: false, connectTimeoutMs: 30000, markOnlineOnConnect: true, syncFullHistory: false, generateHighQualityLinkPreview: false,
     });
     this.sock = sock;
     sock.ev.on('creds.update', saveCreds);
@@ -72,15 +84,16 @@ class BaileysClient extends EventEmitter {
         if (this._presenceTimer) clearInterval(this._presenceTimer);
         this._presenceTimer = setInterval(() => this.sendPresenceAvailable(), 45000);
         if (this._presenceTimer.unref) this._presenceTimer.unref();
-        this.emit('authenticated'); this.emit('ready');
+        this._registered = true; this._consec428 = 0; this.emit('authenticated'); this.emit('ready');
       }
       if (connection === 'close') {
         this.info = null;
         if (this._presenceTimer) { clearInterval(this._presenceTimer); this._presenceTimer = null; }
         const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
-        if (code === B.DisconnectReason.loggedOut) { this._wipeAuth(); this.emit('disconnected', 'LOGOUT'); return; }   // phone removed the device -> a fresh QR next time
-        if (code === B.DisconnectReason.restartRequired) { this.initialize().catch((e) => this.emit('disconnected', e.message)); return; }   // normal right after scanning the QR
-        this.emit('disconnected', 'code ' + code);
+        if (code === 428) { this._consec428++; if (this._consec428 >= 2) this._forceFreshVersion = true; } else if (code !== 408) this._consec428 = 0;
+        if (code === B.DisconnectReason.loggedOut) { this._registered = false; this._wipeAuth(); this.emit('disconnected', 'LOGOUT', { code, registered: false }); return; }
+        if (code === B.DisconnectReason.restartRequired) { this.initialize().catch((e) => this.emit('disconnected', e.message, { code, registered: this._registered })); return; }
+        this.emit('disconnected', 'code ' + code, { code, registered: this._registered });
       }
     });
     sock.ev.on('messages.upsert', ({ messages, type }) => {
