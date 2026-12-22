@@ -664,7 +664,7 @@ async function onMessage(msg) {
       return;
     }
     const mime = (m.mimetype || '').split(';')[0];
-    const fname = m.filename || `whatsapp-${Date.now()}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf' }[mime] || 'bin'}`;
+    const fname = m.filename || `whatsapp-${Date.now()}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/tiff': 'tiff' }[mime] || sniff(buf) || 'bin'}`;
     const part = { buf, name: fname, mime };
     const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask the customer, do not send it on yet
     if (g.status !== 'ok') { try { await waClient.sendMessage(msg.from, g.text); } catch (e) { log('⚠️  password question failed: ' + e.message); } log(`🔒 ${number} sent a password-protected PDF`); return; }
@@ -843,7 +843,7 @@ async function tgOnUpdate(u) {
     let buf;
     try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); await tgSendText(chat, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); return; }
     const mime = (m.document ? m.document.mime_type : 'image/jpeg') || 'application/octet-stream';
-    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp' }[mime] || 'bin';
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/tiff': 'tiff' }[mime] || 'bin';
     const part = { buf, name: (m.document && m.document.file_name) || `telegram-${Date.now()}.${ext}`, mime };
     const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask for the password first
     if (g.status !== 'ok') { try { await tgSendText(chat, g.text); } catch {} log(`🔒 ✈️ ${label} sent a password-protected PDF`); return; }

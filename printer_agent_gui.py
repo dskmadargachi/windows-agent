@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.38  -  rajeshshop.in
+Windows Agent (GUI) v2.39  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.38"
+APP_VERSION = "2.39"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -44,7 +44,7 @@ IS_WIN = platform.system() == "Windows"
 CNW = 0x08000000 if IS_WIN else 0                      # CREATE_NO_WINDOW: no black console flashes
 DRY_RUN = os.environ.get("DRY_RUN") == "1"             # test mode: show commands, print nothing
 DEFAULT_HINT = "G3010"                                 # default printer = Canon G3010 series
-IMG = {"jpg", "jpeg", "png", "webp"}
+IMG = {"jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "avif"}
 OFFICE = {"doc", "docx", "xls", "xlsx", "ppt", "pptx"}
 
 ROLES = [  # key, title shown in the app — one saved profile per job type, applied automatically
@@ -827,6 +827,79 @@ def sig_stamped_copy(path, log):
         return None
 
 
+def sniff_image(path):
+    """True when the file bytes are an image, whatever the name says (WhatsApp
+    documents can arrive as .bin). Magic bytes only - no decode yet."""
+    try:
+        with open(path, "rb") as fh:
+            h = fh.read(16)
+    except Exception:
+        return False
+    if h[:2] == b"\xff\xd8" or h[:8] == b"\x89PNG\r\n\x1a\n" or h[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    if h[:4] == b"RIFF" and h[8:12] == b"WEBP":
+        return True
+    if h[:2] == b"BM" or h[:4] in (b"II*\x00", b"MM\x00*"):
+        return True
+    if h[4:8] == b"ftyp" and h[8:12] in (b"heic", b"heix", b"hevc", b"mif1", b"msf1", b"avif", b"avis"):
+        return True
+    return False
+
+
+def load_print_image(path):
+    """Decode any customer photo into a clean upright RGB image on white.
+    v2.39: raw WhatsApp JPG/PNG/WebP used to go straight to SumatraPDF / the
+    printer, which could silently emit a BLANK page (progressive/CMYK JPEG,
+    alpha PNG, WebP, EXIF rotation, .bin name). Decoding here means a bad
+    file fails loudly with a clear error instead of blank paper."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(path) as im0:
+            im0.seek(0)                                   # first frame of GIF/multi-page TIFF
+            im = ImageOps.exif_transpose(im0)
+            im.load()
+            if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")                    # CMYK / palette / grey -> plain RGB
+            return im.copy()
+    except Exception as e:
+        raise RuntimeError(f"Photo could not be read ({e}) - ask the customer to resend it as JPG/PNG")
+
+
+def image_to_print_pdf(path, paper="A4"):
+    """Photo -> clean one-page PDF (whole photo visible, small margin,
+    landscape photo on a landscape page). SumatraPDF then prints a normal
+    PDF page, exactly like a document - no raw-image blank pages."""
+    from PIL import Image
+    im = load_print_image(path)
+    dpi = 200
+    pw, ph = (1654, 2339) if paper != "A3" else (2339, 3307)     # A4 / A3 at 200 dpi
+    if im.width > im.height:
+        pw, ph = ph, pw
+    margin = 100
+    box = (pw - 2 * margin, ph - 2 * margin)
+    im.thumbnail(box, Image.LANCZOS)
+    page = Image.new("RGB", (pw, ph), (255, 255, 255))
+    page.paste(im, ((pw - im.width) // 2, (ph - im.height) // 2))
+    fd, out = tempfile.mkstemp(prefix="photo_", suffix=".pdf")
+    os.close(fd)
+    page.save(out, "PDF", resolution=float(dpi))
+    return out
+
+
+def image_to_clean_jpg(path):
+    """Photo -> clean baseline JPEG for the 4x6 GDI photo path."""
+    im = load_print_image(path)
+    fd, out = tempfile.mkstemp(prefix="photo_", suffix=".jpg")
+    os.close(fd)
+    im.save(out, "JPEG", quality=92)
+    return out
+
+
 def print_one(order, path, name, orient, role, printer, log):
     copies = max(1, int(order.get("copies") or 1))
     x = ext(name)
@@ -844,8 +917,24 @@ def print_one(order, path, name, orient, role, printer, log):
                     os.unlink(stamped)
                 except OSError:
                     pass
-    if IS_WIN and role in ("photo", "passport", "id") and (order.get("paper") or "") == "4x6" and x in ("jpg", "jpeg", "png"):
-        return print_photo_gdi(path, copies, printer, log)
+    if x in IMG or sniff_image(path):
+        # v2.39 blank-photo fix: NEVER hand the raw customer image to
+        # SumatraPDF/the printer. 4x6 keeps the GDI photo path but on a
+        # clean re-encoded JPEG; every other size prints a clean PDF page.
+        if IS_WIN and role in ("photo", "passport", "id") and (order.get("paper") or "") == "4x6":
+            clean = image_to_clean_jpg(path)
+            try:
+                return print_photo_gdi(clean, copies, printer, log)
+            finally:
+                try: os.unlink(clean)
+                except OSError: pass
+        paper = "A3" if role == "a3" or (order.get("paper") or "") == "A3" else "A4"
+        pdf = image_to_print_pdf(path, paper)
+        try:
+            return print_one(order, pdf, "photo-print.pdf", None, role, printer, log)
+        finally:
+            try: os.unlink(pdf)
+            except OSError: pass
     if x in OFFICE:
         soffice = shutil.which("soffice") or next((p for p in (r"C:\Program Files\LibreOffice\program\soffice.exe",
                                                                r"C:\Program Files (x86)\LibreOffice\program\soffice.exe") if os.path.exists(p)), None)
