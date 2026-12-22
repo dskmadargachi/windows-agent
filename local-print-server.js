@@ -501,6 +501,15 @@ async function sigProcessPart(part, originalBuf, password) {
 }
 // the files go to the website exactly like a normal WhatsApp / Telegram order
 async function siteIncoming(meta, parts) {
+  // Burst fix: a transient website/network failure must not lose a downloaded file.
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { return await siteIncomingOnce(JSON.parse(JSON.stringify(meta)), parts); }
+    catch (e) { lastErr = e; if (attempt < 3) { log('⚠️  website incoming attempt ' + attempt + ' failed (' + e.message + ') - retrying'); await sleep(2000 * attempt); } }
+  }
+  throw lastErr;
+}
+async function siteIncomingOnce(meta, parts) {
   const form = new FormData();
   const counts = await Promise.all(parts.map(async (x) => {
     if (sniff(x.buf) !== 'pdf') return 1;
@@ -601,6 +610,37 @@ async function aiVoiceHelp(chatKey, buf, mime, seconds) {
   return aiRun(chatKey, 'The customer sent this voice note (Bengali, Hindi or English). Listen to it and answer their question about the shop following your rules. If they are giving a print order, tell them to send the file/photo here and choose 1 black & white / 2 colour / 3 passport. If the audio is unclear or not about the shop, politely ask them to write the question.', { buf, mime: m });
 }
 
+// Burst fix: a WhatsApp media download can fail once (expired URL / re-upload race
+// when several PDFs arrive together). Retry with a FRESH downloadMedia() call each
+// time (Baileys re-requests the media) instead of losing the file on first failure.
+async function downloadWithRetry(msg, label) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const m = await withTimeout(msg.downloadMedia(), 60000, 'download timed out');
+      if (m && (m.buf || m.data)) { if (attempt > 1) log('✅ whatsapp download ok on retry ' + attempt + ' (' + (label || 'file') + ')'); return m; }
+      lastErr = new Error('empty download');
+    } catch (e) { lastErr = e; }
+    if (attempt < 4) { log('⚠️  whatsapp download attempt ' + attempt + ' failed (' + (lastErr && lastErr.message) + ') - retrying'); await sleep(1500 * attempt); }
+  }
+  throw lastErr || new Error('download failed');
+}
+// Start the download the moment the message arrives, in parallel with other files
+// in the same burst; the per-chat chain still processes orders in arrival order.
+function prefetchMedia(msg) {
+  try {
+    if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from || '')) return;
+    if (!(msg.hasMedia && ['image', 'document'].includes(msg.type))) return;
+    if (msg._dlPromise || (typeof WS !== 'undefined' && WS.closed)) return;
+    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
+      waAcked.set(msg.from, Date.now());
+      waClient.sendMessage(msg.from, '📥 ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._')
+        .catch((e) => log('⚠️  instant ack failed: ' + e.message));
+    }
+    msg._dlPromise = downloadWithRetry(msg, msg.type);
+    msg._dlPromise.catch(() => {});   // handled in onMessage; avoid unhandled rejection while queued
+  } catch {}
+}
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
@@ -616,7 +656,7 @@ async function onMessage(msg) {
       waClient.sendMessage(msg.from, '📥 ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._')
         .catch((e) => log('⚠️  instant ack failed: ' + e.message));   // fire-and-forget: never blocks the download
     }
-    dlPromise = withTimeout(msg.downloadMedia(), 90000, 'download timed out');
+    dlPromise = msg._dlPromise || downloadWithRetry(msg, msg.type);
     dlPromise.catch(() => {});   // handled below; avoid unhandled rejection while lookup runs
   }
   let contact = null; try { contact = await withTimeout(msg.getContact(), 5000, 'contact lookup timed out'); } catch {}
@@ -654,7 +694,7 @@ async function onMessage(msg) {
   let parts = [], text = msg.body || '';
   if (isMedia) {
     let m = null;
-    try { m = await (dlPromise || withTimeout(msg.downloadMedia(), 90000, 'download timed out')); }
+    try { m = await (dlPromise || downloadWithRetry(msg, msg.type)); }
     catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
@@ -984,6 +1024,7 @@ function startWhatsApp() {
     client.on('ready', () => { if (client !== waClient) return; booting = false; waNumber = (client.info && waClient.info.wid && waClient.info.wid.user) || ''; log('✅ WhatsApp connected  +' + waNumber); postStatus('ready'); });
     client.on('disconnected', (why) => { if (client !== waClient) return; booting = false; log('⚠️  WhatsApp disconnected:', why, '– reconnecting in 10 s'); postStatus('disconnected'); try { client.destroy(); } catch {} setTimeout(boot, 10000); });
     client.on('message', (msg) => {
+      prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain
       const key = msg.from || 'unknown';
       const prev = chains.get(key) || Promise.resolve();
       const next = prev.then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
