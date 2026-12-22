@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.42  -  rajeshshop.in
+Windows Agent (GUI) v2.43  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.42"
+APP_VERSION = "2.43"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -4780,24 +4780,84 @@ def _cy_write_xlsx(path, rows):
         z.writestr("xl/worksheets/sheet1.xml", sheet)
 
 
+_CY_FONT_CANDS = [r"C:\Windows\Fonts\Nirmala.ttf", r"C:\Windows\Fonts\nirmala.ttf",
+                  r"C:\Windows\Fonts\Nirmala.ttc", r"C:\Windows\Fonts\NirmalaUI.ttf",
+                  r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\segoeui.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                  "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+                  "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"]
+
+
+def _cy_font_covers(path, chars):
+    """True only if the font really has glyphs for every char (no tofu boxes).
+    A Bengali-only font must never be picked for English text, and vice versa."""
+    try:
+        f = _cy_fitz().Font(fontfile=path)
+        return all(f.has_glyph(ord(c)) for c in chars)
+    except Exception:
+        return False
+
+
 def _cy_font():
-    """A Unicode TTF on this PC (Bengali/Hindi in resume/bill), else None ->
-    built-in Helvetica. Cached; searched once per process."""
+    """Best Unicode TTF on this PC: Latin + Bengali + rupee first (Nirmala on
+    Windows), else any font covering Latin, else None -> built-in Helvetica.
+    Glyph-checked, cached; searched once per process. (v2.43)"""
     if getattr(_cy_font, "_v", "x") != "x":
         return _cy_font._v
-    cands = [r"C:\Windows\Fonts\Nirmala.ttc", r"C:\Windows\Fonts\NirmalaUI.ttf",
-             r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\segoeui.ttf",
-             "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-    _cy_font._v = next((c for c in cands if os.path.exists(c)), None)
-    return _cy_font._v
+    found = [c for c in _CY_FONT_CANDS if os.path.exists(c)]
+    pick = next((c for c in found if _cy_font_covers(c, "Aa09\u0985\u20b9")), None)
+    if pick is None:
+        pick = next((c for c in found if _cy_font_covers(c, "Aa09")), None)
+    _cy_font._v = pick
+    return pick
+
+
+def _cy_font_for(text):
+    """Font file covering every character of text, else the main font/None."""
+    main = _cy_font()
+    chars = {c for c in str(text) if not c.isspace()}
+    if not chars:
+        return main
+    if main and _cy_font_covers(main, chars):
+        return main
+    for c in _CY_FONT_CANDS:
+        if os.path.exists(c) and _cy_font_covers(c, chars):
+            return c
+    return main
+
+
+def _cy_insert_text(page, x, y, text, size, color, bold=False):
+    """Insert one line, switching fonts per script run so mixed English /
+    Bengali / Hindi / rupee text never renders as boxes. (v2.43)"""
+    fitz = _cy_fitz()
+    runs, cur, cur_key = [], "", None
+    for ch in str(text):
+        key = "indic" if "\u0900" <= ch <= "\u09ff" else "main"
+        if cur and key != cur_key:
+            runs.append((cur_key, cur)); cur = ""
+        cur_key, cur = key, cur + ch
+    if cur:
+        runs.append((cur_key, cur))
+    cx = x
+    for _key, run in runs:
+        fontfile = _cy_font_for(run)
+        # unique alias per font file: reusing one alias makes PyMuPDF render
+        # later runs with the first embedded font (tofu for the other script)
+        alias = "cy" + hashlib.md5((fontfile or "").encode()).hexdigest()[:8]
+        kw = {"fontfile": fontfile, "fontname": alias} if fontfile else \
+             {"fontname": "hebo" if bold else "helv"}
+        page.insert_text((cx, y), run, fontsize=size, color=color, **kw)
+        try:
+            cx += fitz.Font(fontfile=fontfile).text_length(run, size) if fontfile else \
+                fitz.get_text_length(run, fontname="hebo" if bold else "helv", fontsize=size)
+        except Exception:
+            cx += fitz.get_text_length(run, fontname="helv", fontsize=size)
 
 
 def _cy_text_pdf(blocks, title=""):
     """blocks (text, style) -> fitz doc, A4, wrapped, paginated."""
     fitz = _cy_fitz()
     doc = fitz.open()
-    fontfile = _cy_font()
     styles = {"title": (20, (0.09, 0.08, 0.07)), "head": (13, (0.76, 0.25, 0.05)),
               "normal": (11, (0.12, 0.11, 0.10)), "small": (9.5, (0.35, 0.32, 0.29))}
     page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
@@ -4825,8 +4885,7 @@ def _cy_text_pdf(blocks, title=""):
                 if y > A4_PT[1] - 56:
                     page = doc.new_page(width=A4_PT[0], height=A4_PT[1])
                     y = 56
-                kw = {"fontfile": fontfile, "fontname": "cyfont"} if fontfile else {"fontname": "hebo" if style in ("title", "head") else "helv"}
-                page.insert_text((56, y), ln, fontsize=size, color=color, **kw)
+                _cy_insert_text(page, 56, y, ln, size, color, style in ("title", "head"))
                 y += size * 1.45
         y += 4 if style != "head" else 2
     if title:
@@ -5187,8 +5246,6 @@ CYBER_ACCENTS = [(0.92, 0.36, 0.05), (0.05, 0.45, 0.55), (0.10, 0.42, 0.25),
 def _cy_draw_text(page, x, y, text, size=11, color=(0.12, 0.11, 0.10), bold=False, max_w=None):
     """Draw (possibly multi-line, wrapped) text; returns new y."""
     fitz = _cy_fitz()
-    fontfile = _cy_font()
-    kw = {"fontfile": fontfile, "fontname": "cyfont"} if fontfile else {"fontname": "hebo" if bold else "helv"}
     for para in str(text or "").split("\n"):
         if not para.strip():
             y += size * 0.8
@@ -5204,7 +5261,7 @@ def _cy_draw_text(page, x, y, text, size=11, color=(0.12, 0.11, 0.10), bold=Fals
         if line:
             lines.append(line)
         for ln in lines:
-            page.insert_text((x, y), ln, fontsize=size, color=color, **kw)
+            _cy_insert_text(page, x, y, ln, size, color, bold)
             y += size * 1.42
     return y
 
@@ -5700,7 +5757,14 @@ class CyberTools:
             return {"msg": "This PDF is signed but encrypted, or already carries our verified badge.",
                     "detail": "The original file was not changed."}
         if r.returncode != 0 or not os.path.exists(out):
-            raise RuntimeError("Verification failed: " + (r.stderr or "")[:200])
+            err = (r.stderr or "")
+            self._log("Cyber Tools: esign verify error: " + err[:300])
+            if "Cannot find module" in err or "node" in err.lower()[:60]:
+                raise RuntimeError("Signature found, but the verification part (Node/pdf-lib) "
+                                   "is not installed on this PC. Install the WhatsApp bot setup "
+                                   "once, then this tool will verify fully. Original file unchanged.")
+            raise RuntimeError("Verification failed — the file may be damaged. "
+                               "Original file unchanged. See Agent Log for details.")
         verdict = {}
         try:
             verdict = json.loads((r.stdout or "").strip().splitlines()[-1])
@@ -5908,7 +5972,6 @@ class CyberTools:
             raise RuntimeError("Click a word in the preview, type the correction, then press Apply.")
         fitz = _cy_fitz()
         doc = _cy_open_pdf(path, opts.get("password") or "")
-        fontfile = _cy_font()
         for e in edits:
             page = doc[int(e["page"])]
             rect = fitz.Rect(float(e["x"]), float(e["y"]), float(e["x1"]), float(e["y1"]))
@@ -5916,7 +5979,8 @@ class CyberTools:
             page.add_redact_annot(rect, fill=(1, 1, 1))
             page.apply_redactions()
             text0 = str(e["text"])
-            kw = {"fontfile": fontfile, "fontname": "cyfont"} if (fontfile and not text0.isascii()) else {"fontname": "helv"}
+            ff = _cy_font_for(text0) if not text0.isascii() else None
+            kw = {"fontfile": ff, "fontname": "cy" + hashlib.md5(ff.encode()).hexdigest()[:8]} if ff else {"fontname": "helv"}
             # shrink to fit the original word's width, same place, same size
             text = str(e["text"])
             while size > 5 and fitz.get_text_length(text, fontname="helv", fontsize=size) > rect.width * 1.02:
@@ -5963,18 +6027,33 @@ class CyberTools:
             text = str(b.get("text") or "")
             if not text:
                 continue
+            # per-script runs, each with a glyph-checked font (no tofu boxes)
+            runs, cur, cur_key = [], "", None
+            for ch in text:
+                key = "indic" if "\u0900" <= ch <= "\u09ff" else "main"
+                if cur and key != cur_key:
+                    runs.append(cur); cur = ""
+                cur_key, cur = key, cur + ch
+            if cur:
+                runs.append(cur)
+            def run_font(run, sz):
+                ff = _cy_font_for(run) or fontfile
+                try:
+                    return ImageFont.truetype(ff, sz) if ff else ImageFont.load_default()
+                except Exception:
+                    return ImageFont.load_default()
             size = max(9, int(h * 0.82))
             while size > 8:
-                try:
-                    font = ImageFont.truetype(fontfile, size) if fontfile else ImageFont.load_default()
-                except Exception:
-                    font = ImageFont.load_default()
-                if draw.textlength(text, font=font) <= w * 0.98:
+                if sum(draw.textlength(r, font=run_font(r, size)) for r in runs) <= w * 0.98:
                     break
                 size -= 2
             dark = sum(bg) / 3 > 140
-            draw.text((x + 2, y + (h - size) / 2 - 1), text,
-                      fill=(15, 15, 15) if dark else (245, 245, 245), font=font)
+            cx = x + 2
+            for r in runs:
+                fnt = run_font(r, size)
+                draw.text((cx, y + (h - size) / 2 - 1), r,
+                          fill=(15, 15, 15) if dark else (245, 245, 245), font=fnt)
+                cx += draw.textlength(r, font=fnt)
         out = _cy_unique(_cy_outdir(), os.path.splitext(os.path.basename(path))[0] + "-edited.jpg")
         img.save(out, "JPEG", quality=94)
         self._out(job, out, preview_img=img)
@@ -6057,14 +6136,12 @@ class CyberTools:
     def _bg_colour(self, img, bg):
         white, ok = _cy_white_bg(img, self._log, self._cfg)
         if bg == "blue" and ok:
-            from PIL import Image
-            # recolour near-white background to the website's light blue
-            px = white.load()
-            for yy in range(white.height):
-                for xx in range(white.width):
-                    r, g, b = px[xx, yy]
-                    if r > 242 and g > 242 and b > 242:
-                        px[xx, yy] = (214, 232, 250)
+            from PIL import Image, ImageChops
+            # recolour near-white background to the website's light blue (fast mask)
+            r, g, b = white.split()
+            near = ImageChops.darker(ImageChops.darker(r, g), b).point(
+                lambda v: 255 if v > 242 else 0)
+            white = Image.composite(Image.new("RGB", white.size, (214, 232, 250)), white, near)
         return white, ok
 
     # ---------- 11 Photo & Sign ----------
