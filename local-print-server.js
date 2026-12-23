@@ -828,14 +828,24 @@ function sanitizeCustomer(c) {
   const out = {};
   const keep = ['name','father','mother','dob','gender','mobile','address','village',
     'post_office','pin','district','block','gram_panchayat','sansad','certificate',
-    'annual_income','income_source','aadhaar_last4'];
+    'annual_income','income_source','aadhaar_last4','salutation','relation','guardian','police_station'];
   for (const k of keep) out[k] = String((c && c[k]) || '').replace(/\s+/g, ' ').trim().slice(0, 160);
   // never keep a full Aadhaar number anywhere
   const m = /(\d{4})\s*$/.exec(String((c && (c.aadhaar_last4 || c.aadhaar)) || '').replace(/\D/g, ''));
   out.aadhaar_last4 = m ? m[1] : '';
   for (const k of Object.keys(out)) out[k] = out[k].replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, 'XXXX-XXXX-' + (out.aadhaar_last4 || 'XXXX'));
-  if (!out.district) out.district = 'Uttar Dinajpur';
-  if (!out.block) out.block = 'Karandighi';
+  out.district='Uttar Dinajpur'; out.block='Karandighi';
+  if(!out.gram_panchayat) out.gram_panchayat='Domohana';
+  if(!out.village) out.village='Madargachi';
+  out.address=out.village; // owner: address = only village/town
+  if(!out.post_office) out.post_office='Madargachi';
+  out.police_station='Karandighi'; if(!out.pin) out.pin='733215';
+  out.sansad=out.sansad||'1';
+  // salutation + relation
+  let age=null; const dm=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(out.dob||''); if(dm) age=(Date.now()-new Date(+dm[3],+dm[2]-1,+dm[1]))/31557600000;
+  out.salutation = age!==null&&age<18 ? 'Miss' : (/female/i.test(out.gender)?'Mrs':'Mr');
+  out.relation = out.father ? 'Father' : (out.mother ? 'Mother' : 'Father');
+  out.guardian = out.father || out.mother || '';
   return out;
 }
 function parseNotes(text) {
@@ -867,14 +877,17 @@ function findTracking(pageText) {
 // them green, shows a banner, stops at captcha/OTP/password/submit.
 function fillScript(customer) {
   return `(function(){try{
-var C=${JSON.stringify(customer)};
+var C=${JSON.stringify(customer)}; C._doc='Aadhaar Card';
 var F=[[/applicant.*name|full name|^name|নাম/i,"name"],[/father|guardian|পিতা|অভিভাবক/i,"father"],
 [/mother|মাতা/i,"mother"],[/date of birth|dob|জন্ম/i,"dob"],[/gender|sex|লিঙ্গ/i,"gender"],
 [/mobile|phone|মোবাইল/i,"mobile"],[/address|ঠিকানা/i,"address"],[/village|গ্রাম/i,"village"],
 [/post office|ডাকঘর/i,"post_office"],[/pin|postal/i,"pin"],[/district|জেলা/i,"district"],
 [/block|municipality|ব্লক/i,"block"],[/gram panchayat|panchayat|পঞ্চায়েত/i,"gram_panchayat"],
 [/sansad|সংসদ/i,"sansad"],[/certificate|সার্টিফিকেট/i,"certificate"],
-[/annual income|income|আয়/i,"annual_income"],[/source.*income|occupation|পেশা/i,"income_source"]];
+[/annual income|income|আয়/i,"annual_income"],[/source.*income|occupation|পেশা/i,"income_source"],
+[/salutation|title/i,"salutation"],[/relation.*guardian|guardian.*relation|relation/i,"relation"],
+[/guardian/i,"guardian"],[/police station|p\.s\.|thana/i,"police_station"],
+[/aadhaar|aadhar|uid/i,"_aadhaar"],[/supporting|document type|id proof/i,"_doc"]];
 var filled=0;
 function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' ');
  if(el.id){var l=document.querySelector('label[for="'+el.id+'"]');if(l)t+=' '+l.textContent;}
@@ -955,7 +968,7 @@ async function combineAadhaarPdf(images) {
 // ---------- OCR via Gemini vision (optional; no key -> notes/mobile only) ----------
 async function ocrAadhaar(geminiKey, model, images, log) {
   if (!geminiKey || !images.length) return {};
-  const parts = [{ text: 'These are Aadhaar card photos (front/back) and maybe a passport photo sent by a customer for a West Bengal Gram Panchayat certificate. Read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar_last4":""}. aadhaar_last4 = ONLY the last 4 digits, never the full number. Use English spellings as printed. Empty string when not readable. Never guess.' }];
+  const parts = [{ text: 'These are Aadhaar card photos (front/back) and maybe a passport photo sent by a customer for a West Bengal Gram Panchayat certificate. Read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Use English spellings as printed. Empty string when not readable. Never guess.' }];
   for (const im of images.slice(0, 4)) parts.push({ inlineData: { mimeType: im.mime, data: im.buf.toString('base64') } });
   const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
   for (const mdl of models) {
@@ -997,6 +1010,20 @@ function cdpEval(wsUrl, expression) {
     ws.onerror = () => { clearTimeout(timer); finish(null); };
   });
 }
+
+function cdpCall(wsUrl,customer){return new Promise(res=>{let done=false;const fin=v=>{if(!done){done=true;res(v);}};let ws;try{const WS=(typeof WebSocket!=='undefined')?WebSocket:require('ws');ws=new WS(wsUrl);}catch{return fin(null);}
+ const tm=setTimeout(()=>{try{ws.close();}catch{}fin(null);},8000);let id=0;const pending={};
+ const send=(m,pr)=>new Promise(r=>{pending[++id]=r;ws.send(JSON.stringify({id,method:m,params:pr}));});
+ ws.onopen=async()=>{try{const doc=await send('DOM.getDocument',{depth:-1});const rootId=doc&&doc.result&&doc.result.root&&doc.result.root.nodeId;
+  const q=await send('DOM.querySelectorAll',{nodeId:rootId,selector:'input[type=file]'});
+  const nodes=(q&&q.result&&q.result.nodeIds)||[];let doneUp=0;
+  for(const nid of nodes){const desc=await send('DOM.describeNode',{nodeId:nid});const attrs=((desc&&desc.result&&desc.result.node&&desc.result.node.attributes)||[]).join(' ');
+   const file=/photo|image|picture/i.test(attrs)?customer._photo:customer._pdf; if(!file)continue;
+   await send('DOM.setFileInputFiles',{nodeId:nid,files:[file]});doneUp++;}
+  clearTimeout(tm);try{ws.close();}catch{}fin(doneUp);}catch{fin(null);}};
+ ws.onmessage=ev=>{try{const j=JSON.parse(String(ev.data));if(pending[j.id]){pending[j.id](j);delete pending[j.id];}}catch{}};
+ ws.onerror=()=>fin(null);});}
+async function cdpUpload(wsUrl,customer){ if(customer._uploaded)return; const n=await cdpCall(wsUrl,customer); if(n)customer._uploaded=true; }
 // Opens the portal and keeps autofilling for up to 30 minutes (login/service/form
 // pages included). Calls onTracking(tracking) once if a success number appears.
 async function openPortalAndFill({ browser, profileDir, customer, log, onTracking }) {
@@ -1016,7 +1043,8 @@ async function openPortalAndFill({ browser, profileDir, customer, log, onTrackin
     try { targets = await cdpTargets(); } catch { continue; }
     for (const t of targets) {
       if (t.type !== 'page' || !/wbpms\.in/i.test(t.url || '') || !t.webSocketDebuggerUrl) continue;
-      const filled = await cdpEval(t.webSocketDebuggerUrl, script); if(filled===null&&!announced){announced=true;log('⚠️ Portal CDP eval failed (WebSocket?) — Node '+process.version);} 
+      const filled = await cdpEval(t.webSocketDebuggerUrl, script);
+      if(customer._pdf||customer._photo){ try{ await cdpUpload(t.webSocketDebuggerUrl, customer); }catch{} } if(filled===null&&!announced){announced=true;log('⚠️ Portal CDP eval failed (WebSocket?) — Node '+process.version);} 
       if (filled && !announced) { announced = true; log('📜 Portal form auto-filled: ' + filled + ' field(s), green marks — please check, then captcha/OTP/Submit yourself'); }
       if (!trackingSent && onTracking) {
         const txt = await cdpEval(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""');
@@ -1048,7 +1076,8 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
   const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
   if(!ocr.name) log('⚠️ Aadhaar OCR: name not read (Gemini key set? '+!!CFG.geminiKey+') — portal will open but name fields stay empty');
   const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: String(d.number || '').replace(/\D/g, '').slice(-10) });
-  fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
+  customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12); customer._pdf=pdfPath; customer._photo=(images[2]&&path.join(dir,images[2].name))||'';
+  fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer:{...customer,_aadhaar:undefined,_pdf:undefined,_photo:undefined}, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
   if (TG.running && TG.owner) await tgSendText(TG.owner,
     `🤖 *Automatic শুরু হয়েছে* (${d.id})\nনাম: ${customer.name || '(OCR হয়নি — নিজে দেখুন)'}${customer.aadhaar_last4 ? ' (Aadhaar ****' + customer.aadhaar_last4 + ')' : ''}\n` +
     `Aadhaar front+back এক PDF তৈরি। এই PC-তে portal খুলছে, form নিজে ভরবে।\nশুধু login/captcha/OTP আর শেষ Submit আপনি করবেন।`).catch(() => {});
