@@ -643,6 +643,8 @@ function prefetchMedia(msg) {
     msg._dlPromise.catch(() => {});   // handled in onMessage; avoid unhandled rejection while queued
   } catch {}
 }
+const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives reconnect/new client, 1h)
+const seenWaHash = new Map();  // V2.51 dedupe: sender+sha256(file) -> ts (same photo twice within 60s = once)
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
@@ -698,6 +700,10 @@ async function onMessage(msg) {
     let m = null;
     try { m = await (dlPromise || downloadWithRetry(msg, msg.type)); }
     catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
+    { const _b = m && (m.buf || (m.data ? Buffer.from(m.data, 'base64') : null));
+      if (_b && _b.length) { const _h = msg.from + ':' + require('crypto').createHash('sha256').update(_b).digest('hex');
+        if (Date.now() - (seenWaHash.get(_h) || 0) < 60000) { log('♻️ duplicate file ignored (same photo within 60s) ' + number); return; }
+        seenWaHash.set(_h, Date.now()); if (seenWaHash.size > 500) for (const [k, v] of seenWaHash) if (Date.now() - v > 3600000) seenWaHash.delete(k); } }
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
@@ -1320,6 +1326,9 @@ function startWhatsApp() {
       postStatus('disconnected'); setTimeout(boot, is428 ? Math.max(30000, reconnectDelay) : reconnectDelay);
       reconnectDelay = Math.min(is428 ? 300000 : 60000, Math.max(reconnectDelay * 2, is428 ? 60000 : 0)); });
     client.on('message', (msg) => {
+      { const _id = msg && msg._key && msg._key.id ? String(msg._key.remoteJid || msg.from || '') + ':' + msg._key.id : '';
+        if (_id) { if (seenWaMsg.has(_id)) { log('♻️ duplicate WhatsApp message ignored: ' + _id); return; }
+          seenWaMsg.set(_id, Date.now()); if (seenWaMsg.size > 1000) for (const [k, v] of seenWaMsg) if (Date.now() - v > 3600000) seenWaMsg.delete(k); } }
       prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain
       const key = msg.from || 'unknown';
       const prev = chains.get(key) || Promise.resolve();
