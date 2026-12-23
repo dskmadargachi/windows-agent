@@ -766,6 +766,39 @@ async function tgSendPhoto(chat, png, caption, kb) {
   if (kb && kb.length) form.set('reply_markup', JSON.stringify({ inline_keyboard: kb }));
   return tgCall('sendPhoto', null, { form, timeout: 30000 });
 }
+async function tgSendDocument(chat, buf, filename, caption) {
+  const form = new FormData(); form.set('chat_id', String(chat));
+  form.set('document', new Blob([buf]), filename || 'document');
+  if (caption) { form.set('caption', tgHtml(fixDomain(caption)).slice(0, 1000)); form.set('parse_mode', 'HTML'); }
+  return tgCall('sendDocument', null, { form, timeout: 120000 });
+}
+// V2.47: certificate/scholarship bundles (WhatsApp option 5/4) queued by the website.
+// The owner is paired here by PIN, so this Agent sends the actual files to the owner's
+// Telegram. Bundles ride along with the outbox poll (no extra Cloudflare requests);
+// a 'tg:owner' outbox row is only the instant wake-up for a fresh bundle.
+let ownerDocsBusy = false;
+async function deliverOwnerDocs(docs) {
+  if (ownerDocsBusy || !Array.isArray(docs) || !docs.length) return;
+  if (!TG.running || !TG.owner) return;   // stays queued on the website until Telegram + owner are ready
+  ownerDocsBusy = true;
+  try {
+    const acked = [];
+    for (const d of docs) {
+      try {
+        await tgSendText(TG.owner, d.text || 'New documents received');
+        for (const key of (d.files || [])) {
+          const r = await api('GET', 'agent/owner-docs/file?key=' + encodeURIComponent(key), { timeout: 60000 });
+          if (!r.ok) throw new Error('download HTTP ' + r.status + ' for ' + key);
+          await tgSendDocument(TG.owner, Buffer.from(await r.arrayBuffer()), String(key).split('/').pop(), '');
+          await sleep(400);
+        }
+        acked.push(d.id);
+        log(`📜 ${(d.files || []).length} document file(s) sent to owner Telegram (${d.kind || ''} ${d.number || ''})`);
+      } catch (e) { log('⚠️ owner documents not sent yet, will retry: ' + e.message); }
+    }
+    if (acked.length) await api('POST', 'agent/owner-docs/ack', { json: { ids: acked }, timeout: 15000 }).catch(() => {});
+  } finally { ownerDocsBusy = false; }
+}
 async function tgSendReply(chat, r) {                              // a string, or { text, card, kb } (UPI payment card + inline keyboard)
   if (typeof r === 'string') return tgSendText(chat, r);
   const payUrl = r.card && (r.card.payUrl || (/^https:\/\//.test(r.card.url || '') ? r.card.url : ''));
@@ -993,7 +1026,9 @@ async function pumpOutboxInner() {
     await handleRestartCommand(data);
     const msgs = data.messages || [];
     const done = [];
+    deliverOwnerDocs(data.owner_docs).catch(() => {});   // V2.47 certificate/scholarship files -> owner Telegram
     for (const m of msgs) {
+      if (m.to_id === 'tg:owner') { done.push(m.id); continue; }   // V2.47 wake-up only; the files go via owner_docs above
       const isTg = /^tg:/.test(m.to_id || '');
       if (isTg ? !TG.running : waState !== 'ready') continue;          // that channel is offline right now: leave the message in the queue
       let text = m.text;
