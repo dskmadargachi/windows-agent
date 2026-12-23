@@ -856,7 +856,7 @@ async function portalAutoForBundle(d, files) {
   // so require('./portal-auto') failed on Rajesh PC. Keep in sync with portal-auto.js.
   const pa = (() => {
 'use strict';
-/* Rajesh Shop Portal Auto (V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.59 live-flow: classify front/back/photo, mobile verification, income random, village fallback) (V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -895,6 +895,8 @@ function sanitizeCustomer(c) {
   let age=null; const dm=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(out.dob||''); if(dm) age=(Date.now()-new Date(+dm[3],+dm[2]-1,+dm[1]))/31557600000;
   out.salutation = age!==null&&age<18 ? 'Miss' : (/female/i.test(out.gender)?'Mrs':'Mr');
   out.relation = out.father ? 'Father' : (out.mother ? 'Mother' : 'Father');
+  if(!out.annual_income) out.annual_income=String(80000+Math.floor(Math.random()*41)*500); // Rajesh: random 80,000-1,00,000 everyone
+  if(!out.income_source) out.income_source='Agriculture';
   out.guardian = out.father || out.mother || '';
   return out;
 }
@@ -906,6 +908,7 @@ function parseNotes(text) {
   else if (/resident|বাসিন্দা|permanent/i.test(t)) out.certificate = 'Permanent Resident';
   const inc = /(?:income|আয়)[^\d]{0,25}([\d,]{4,})/i.exec(t) || /([\d,]{5,})\s*(?:টাকা|rs|rupee)/i.exec(t);
   if (inc) out.annual_income = inc[1].replace(/,/g, '');
+  const mob=/(?:\+?91[\s-]?)?([6-9]\d{9})\b/.exec(t.replace(/[\u09E6-\u09EF]/g,d=>String(d.charCodeAt(0)-0x09E6))); if(mob) out.mobile=mob[1];
   if (/চাষ|agriculture|farming/i.test(t)) out.income_source = 'Agriculture';
   else if (/ব্যবসা|business/i.test(t)) out.income_source = 'Business';
   else if (/চাকরি|service|job/i.test(t)) out.income_source = 'Service';
@@ -928,15 +931,16 @@ function findTracking(pageText) {
 function fillScript(customer) {
   return `(function(){try{
 var C=${JSON.stringify(customer)}; C._doc='Aadhaar Card';
-var F=[[/applicant.*name|full name|^name|নাম/i,"name"],[/father|guardian|পিতা|অভিভাবক/i,"father"],
+var F=[[/relation.*guardian|guardian.*relation|^relation|সম্পর্ক/i,"relation"],
+[/source.*income|occupation|পেশা/i,"income_source"],[/annual.*income|family income|আয়/i,"annual_income"],
+[/whatsapp/i,"mobile"],[/registered mobile|mobile|phone|মোবাইল/i,"mobile"],
+[/applicant.*name|full name|^name|নাম/i,"name"],[/guardian.*name|father|পিতা/i,"guardian"],
 [/mother|মাতা/i,"mother"],[/date of birth|dob|জন্ম/i,"dob"],[/gender|sex|লিঙ্গ/i,"gender"],
-[/mobile|phone|মোবাইল/i,"mobile"],[/address|ঠিকানা/i,"address"],[/village|গ্রাম/i,"village"],
-[/post office|ডাকঘর/i,"post_office"],[/pin|postal/i,"pin"],[/district|জেলা/i,"district"],
-[/block|municipality|ব্লক/i,"block"],[/gram panchayat|panchayat|পঞ্চায়েত/i,"gram_panchayat"],
-[/sansad|সংসদ/i,"sansad"],[/certificate|সার্টিফিকেট/i,"certificate"],
-[/annual income|income|আয়/i,"annual_income"],[/source.*income|occupation|পেশা/i,"income_source"],
-[/salutation|title/i,"salutation"],[/relation.*guardian|guardian.*relation|relation/i,"relation"],
-[/guardian/i,"guardian"],[/police station|p\.s\.|thana/i,"police_station"]];
+[/gram panchayat|panchayat|পঞ্চায়েত/i,"gram_panchayat"],[/sansad|সংসদ/i,"sansad"],
+[/village|গ্রাম/i,"village"],[/address|ঠিকানা/i,"address"],
+[/post office|ডাকঘর/i,"post_office"],[/police station|p\.s\.|thana/i,"police_station"],[/pin|postal/i,"pin"],[/district|জেলা/i,"district"],
+[/block|municipality|ব্লক/i,"block"],[/certificate|সার্টিফিকেট/i,"certificate"],
+[/salutation|title/i,"salutation"]];
 var filled=0;
 function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' ');
  if(el.id){var l=document.querySelector('label[for="'+el.id+'"]');if(l)t+=' '+l.textContent;}
@@ -948,7 +952,7 @@ function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttr
   // so neither supporting doc nor document number was ever set. Strip options.
   w.querySelectorAll('option').forEach(function(o){wt=wt.split(o.textContent).join(' ');});
   t+=' '+wt.slice(0,200);}
- var pv=el.previousElementSibling; if(pv)t+=' '+pv.textContent.slice(0,80); return t;}
+ var pv=el.previousElementSibling; if(pv&&/INPUT|SELECT|TEXTAREA/.test(pv.tagName))pv=pv.previousElementSibling; if(pv)t+=' '+pv.textContent.slice(0,80); var lb=el.closest&&el.closest('label'); if(lb)t+=' '+lb.textContent.slice(0,120); return t;}
 function setVal(el,val){try{var proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype);
  var setter=Object.getOwnPropertyDescriptor(proto,'value').set; setter.call(el,val);}catch(e){el.value=val;}
  el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
@@ -978,14 +982,30 @@ document.querySelectorAll('input,select,textarea,[role=combobox]').forEach(funct
  // (2) Document Number 1 AND 2 -> same Aadhaar number (portal field only)
  if(el.tagName==='INPUT'&&/document.*(no|number)|doc.*(no|number)|aadhaar.*(no|number)|id.*(no|number)/i.test(L)){
   if(C._aadhaar&&C._aadhaar.length===12&&isPlaceholder(el)){setVal(el,C._aadhaar);filled++;} return;}
- if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+L; if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
+ if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+L;
+  if(type==='checkbox'&&/income certificate/i.test(rv)&&!el.checked&&!el.disabled){el.click();filled++;return;}
+  if(type==='checkbox'&&/documents? (are )?ready|i confirm|ready to apply|সব কাগজ/i.test(rv)&&!el.checked){el.click();filled++;return;}
+  if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
  if(!isPlaceholder(el))return;               // never overwrite owner/customer typing
  for(var i=0;i<F.length;i++){if(F[i][0].test(L)&&C[F[i][1]]){
-  if(el.tagName==='SELECT'){var v=String(C[F[i][1]]).toLowerCase(),done=false;
-   for(var j2=0;j2<el.options.length;j2++){if(el.options[j2].textContent.trim().toLowerCase().indexOf(v)>=0){setVal(el,el.options[j2].value);done=true;break;}}
+  if(el.tagName==='SELECT'){var v=String(C[F[i][1]]).toLowerCase().replace(/[^a-z0-9]/g,''),done=false,best=-1,bestScore=0;
+   for(var j2=0;j2<el.options.length;j2++){var ot=el.options[j2].textContent.trim().toLowerCase().replace(/[^a-z0-9]/g,'');if(!ot||/^(select|choose)/.test(ot))continue;
+    var score=ot===v?100:(ot.indexOf(v)>=0||v.indexOf(ot)>=0?80:0);
+    if(!score){var cp=0;while(cp<Math.min(ot.length,v.length)&&ot[cp]===v[cp])cp++;if(cp>=5)score=cp;}
+    if(score>bestScore){bestScore=score;best=j2;}}
+   if(best>=0&&bestScore>=5){setVal(el,el.options[best].value);done=true;}
+   if(!done&&F[i][1]==='village'){for(var j3=0;j3<el.options.length;j3++){if(/madargach/i.test(el.options[j3].textContent)){setVal(el,el.options[j3].value);done=true;break;}}} // village not in list -> Post Office village
+   if(!done&&F[i][1]==='sansad'){for(var j4=0;j4<el.options.length;j4++){var st=el.options[j4].textContent.trim();if(st&&!/^(select|choose)/i.test(st)){setVal(el,el.options[j4].value);done=true;break;}}}
    if(!done)break;}
-  else {var val=C[F[i][1]]; if(type==='date'){var m=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(val); if(m)val=m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);} setVal(el,val);}
+  else {var val=C[F[i][1]]; if(type==='date'){var m=/(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})/.exec(val); if(m)val=m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);} setVal(el,val);}
   filled++;break;}}});
+// Mobile verification exactly as live demo: documents-ready -> Proceed -> mobile -> Send OTP, then STOP (OTP manual)
+try{if(C.mobile&&!window.__rajeshOtpSent){var btns=[].slice.call(document.querySelectorAll('button,input[type=button],a'));
+ var otpBox=document.querySelector('input[placeholder*="OTP" i],input[name*="otp" i]');
+ if(!otpBox){var sendBtn=btns.filter(function(b){return /send otp|get otp/i.test(b.textContent||b.value||'');})[0];
+  var procBtn=btns.filter(function(b){return /proceed to mobile verification|proceed/i.test(b.textContent||b.value||'');})[0];
+  if(sendBtn&&!window.__rajeshSendClicked){window.__rajeshSendClicked=true;window.__rajeshOtpSent=true;sendBtn.click();filled++;}
+  else if(procBtn&&!sendBtn&&!window.__rajeshProcClicked){window.__rajeshProcClicked=true;procBtn.click();filled++;}}}}catch(e){}
 if(!document.getElementById('rajesh-autofill-banner')){
  var b=document.createElement('div');b.id='rajesh-autofill-banner';
  b.textContent=filled?('Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। Supporting Document 1+2 = Aadhaar Card, দুটোতেই একই নম্বর। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
@@ -1103,7 +1123,7 @@ async function combineAadhaarPdf(images) {
 // ---------- OCR via Gemini vision (optional; no key -> notes/mobile only) ----------
 async function ocrAadhaar(geminiKey, model, images, log) {
   if (!geminiKey || !images.length) return {};
-  const parts = [{ text: 'These are Aadhaar card photos (front/back) and maybe a passport photo sent by a customer for a West Bengal Gram Panchayat certificate. Read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Use English spellings as printed. Empty string when not readable. Never guess.' }];
+  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front" (Aadhaar front: photo+name+DOB+number), "back" (Aadhaar back: address), "photo" (passport/person photo, no card), or "other". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images. Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
   for (const im of images.slice(0, 4)) parts.push({ inlineData: { mimeType: im.mime, data: im.buf.toString('base64') } });
   const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
   for (const mdl of models) {
@@ -1117,7 +1137,7 @@ async function ocrAadhaar(geminiKey, model, images, log) {
       const j = await r.json();
       const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
       const data = parseOcrJson(ans);
-      if (data.name) { log('📜 Aadhaar OCR done: ' + data.name + ' (****' + (data.aadhaar_last4 || '????') + ')'); return data; }
+      if (data.name || (data.roles&&data.roles.length)) { log('📜 Aadhaar OCR done: ' + (data.name||'') + ' roles=' + JSON.stringify(data.roles||[]) + ' ' + ' (****' + (data.aadhaar_last4 || '????') + ')'); return data; }
     } catch (e) { log('⚠️ Aadhaar OCR failed [' + mdl + ']: ' + e.message); }
   }
   return {};
@@ -1205,9 +1225,17 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
   fs.mkdirSync(dir, { recursive: true });
   const images = files.filter((f) => /^image\//.test(f.mime));
   for (const f of files) fs.writeFileSync(path.join(dir, f.name), f.buf);
+  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
+  // Unsorted customer images: order by Gemini classification front/back/photo; fallback = sent order
+  let ordered = images;
+  if (Array.isArray(ocr.roles) && ocr.roles.length === images.length) {
+    const pick = (r) => images.filter((_, i) => ocr.roles[i] === r);
+    const cand = [...pick('front').slice(0,1), ...pick('back').slice(0,1), ...pick('photo').slice(0,1)];
+    if (cand.length >= 2) { ordered = cand; log('📜 Images classified: ' + ocr.roles.join(',') + ' -> front/back/photo order fixed'); }
+  }
   let pdfPath = '';
   try {
-    const pdf = await pa.combineAadhaarPdf(images);
+    const pdf = await pa.combineAadhaarPdf(ordered.slice(0,2));
     if (pdf) {
       pdfPath = path.join(dir, 'aadhaar-front-back.pdf');
       fs.writeFileSync(pdfPath, pdf);
@@ -1215,18 +1243,17 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
       if (TG.running && TG.owner) await tgSendDocument(TG.owner, pdf, 'aadhaar-front-back.pdf', '📜 Aadhaar front+back — একটাই PDF, portal upload-এর জন্য তৈরি').catch(() => {});
     }
   } catch (e) { log('⚠️ Aadhaar PDF combine failed: ' + e.message); }
-  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
   if(!ocr.name) log('⚠️ Aadhaar OCR: name not read (Gemini key set? '+!!CFG.geminiKey+') — portal will open but name fields stay empty');
-  const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: String(d.number || '').replace(/\D/g, '').slice(-10) });
+  const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: (pa.parseNotes(d.text).mobile || String(d.number || '').replace(/\D/g, '').slice(-10)) });
   customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12);
   if(customer._aadhaar.length!==12){customer._aadhaar='';log('⚠️ Aadhaar number OCR-এ পুরো পড়া যায়নি — Supporting Document 1+2 Aadhaar Card সিলেক্ট হবে, কিন্তু document number দুটো নিজে বসাতে হবে (****'+(customer.aadhaar_last4||'????')+')');}
   customer._pdf=pdfPath; customer._photo='';
-  if(images[2]){try{const bg=await pa.removeBgWhite(images[2].buf).catch(()=>null);
+  if(ordered[2]){try{const bg=await pa.removeBgWhite(ordered[2].buf).catch(()=>null);
     if(!bg)log('⚠️ Photo background-remove হয়নি (rembg/python পাওয়া যায়নি) — original photo-ই <100KB করে upload হবে');
-    const srcPhoto=bg||images[2];
+    const srcPhoto=bg||ordered[2];
     const cp=await pa.compressPhotoUnder100KB(srcPhoto.buf,srcPhoto.mime);
     customer._photo=path.join(dir,'photo-under-100kb.jpg');fs.writeFileSync(customer._photo,cp.buf);
-    log('📜 Portal photo compressed: '+Math.round(images[2].buf.length/1024)+' KB -> '+Math.round(cp.buf.length/1024)+' KB (limit 100 KB)');
+    log('📜 Portal photo compressed: '+Math.round(ordered[2].buf.length/1024)+' KB -> '+Math.round(cp.buf.length/1024)+' KB (limit 100 KB)');
     if(cp.buf.length>=100*1024)log('⚠️ Photo still >=100KB after compression');}catch(e){log('⚠️ photo compress failed: '+e.message);}}
   fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer:{...customer,_aadhaar:undefined,_pdf:undefined,_photo:undefined}, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
   if (TG.running && TG.owner) await tgSendText(TG.owner,
