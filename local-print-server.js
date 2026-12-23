@@ -936,44 +936,83 @@ var F=[[/applicant.*name|full name|^name|নাম/i,"name"],[/father|guardian|�
 [/sansad|সংসদ/i,"sansad"],[/certificate|সার্টিফিকেট/i,"certificate"],
 [/annual income|income|আয়/i,"annual_income"],[/source.*income|occupation|পেশা/i,"income_source"],
 [/salutation|title/i,"salutation"],[/relation.*guardian|guardian.*relation|relation/i,"relation"],
-[/guardian/i,"guardian"],[/police station|p\.s\.|thana/i,"police_station"],
-[/aadhaar|aadhar|uid/i,"_aadhaar"],[/supporting|document type|id proof/i,"_doc"]];
+[/guardian/i,"guardian"],[/police station|p\.s\.|thana/i,"police_station"]];
 var filled=0;
 function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' ');
  if(el.id){var l=document.querySelector('label[for="'+el.id+'"]');if(l)t+=' '+l.textContent;}
- var w=el.closest&&el.closest('div,td,tr,li');if(w&&w.querySelectorAll('input,select,textarea').length<=2)t+=' '+w.textContent.slice(0,140); var pv=el.previousElementSibling; if(pv)t+=' '+pv.textContent.slice(0,80); return t;}
-document.querySelectorAll('input,select,textarea').forEach(function(el){
- var type=(el.type||'').toLowerCase();
- if(['submit','button','file','password','hidden'].indexOf(type)>=0)return;
- if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+lab(el); if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
- if(el.value&&String(el.value).trim())return;               // never overwrite owner/customer typing
- var L=lab(el);
- if(/captcha|otp|password|security code/i.test(L))return;  // manual only
+ var w=el.closest&&el.closest('div,td,tr,li');
+ if(w&&w.querySelectorAll('input,select,textarea').length<=3){var wt=w.textContent||'';
+  // V2.57 root-cause fix: option texts (e.g. "Aadhaar Card") inside the wrapper
+  // made the old /aadhaar/ pattern match the Supporting Document SELECT first,
+  // it then searched options for the 12-digit number, found none and broke -
+  // so neither supporting doc nor document number was ever set. Strip options.
+  w.querySelectorAll('option').forEach(function(o){wt=wt.split(o.textContent).join(' ');});
+  t+=' '+wt.slice(0,200);}
+ var pv=el.previousElementSibling; if(pv)t+=' '+pv.textContent.slice(0,80); return t;}
+function setVal(el,val){try{var proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype);
+ var setter=Object.getOwnPropertyDescriptor(proto,'value').set; setter.call(el,val);}catch(e){el.value=val;}
+ el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
+ el.style.outline='3px solid #16a34a';el.style.background='#f0fdf4';}
+function isPlaceholder(el){var v=String(el.value||'').trim().toLowerCase();
+ if(['','0','-1','null','select','choose','--'].indexOf(v)>=0)return true;
+ if(el.tagName==='SELECT'&&el.selectedIndex>=0){var tx=el.options[el.selectedIndex].textContent.trim().toLowerCase();
+  if(/^(select|choose|--|please)/.test(tx))return true;} return false;}
+// custom (non-native) dropdown already opened by us: pick Aadhaar Card option
+if(window.__rajeshDocPending){var opts=document.querySelectorAll('[role=option],li[role=option]');
+ for(var oi=0;oi<opts.length;oi++){if(/aadhaar/i.test(opts[oi].textContent)){opts[oi].click();window.__rajeshDocPending=false;filled++;break;}}}
+document.querySelectorAll('input,select,textarea,[role=combobox]').forEach(function(el){
+ var type=(el.type||'').toLowerCase(); var L=lab(el);
+ if(/captcha|otp|password|security code/i.test(L))return;
+ // tag file inputs for CDP upload: photo (<100KB) vs supporting PDF (<2MB)
+ if(type==='file'){var acc=(el.getAttribute('accept')||'').toLowerCase();
+  el.setAttribute('data-rajesh-kind',(/pdf/.test(acc)||/supporting|document|aadhaar|doc/i.test(L))?'pdf':'photo');return;}
+ if(['submit','button','password','hidden'].indexOf(type)>=0)return;
+ // (1) Supporting Document 1 AND 2 -> Aadhaar Card (owner rule 2026-12-23)
+ var isDocSelect=(el.tagName==='SELECT'&&(/supporting|document type|id proof|document/i.test(L)));
+ if(isDocSelect){if(el.dataset.rajeshDoc)return;
+  for(var j=0;j<el.options.length;j++){if(/aadhaar/i.test(el.options[j].textContent)){
+   if(el.value!==el.options[j].value){setVal(el,el.options[j].value);filled++;}
+   el.dataset.rajeshDoc='1';break;}} return;}
+ if(el.getAttribute&&el.getAttribute('role')==='combobox'&&/supporting|document/i.test(L)){
+  if(!el.dataset.rajeshDoc&&!/aadhaar/i.test(el.textContent)){el.dataset.rajeshDoc='1';window.__rajeshDocPending=true;el.click();} return;}
+ // (2) Document Number 1 AND 2 -> same Aadhaar number (portal field only)
+ if(el.tagName==='INPUT'&&/document.*(no|number)|doc.*(no|number)|aadhaar.*(no|number)|id.*(no|number)/i.test(L)){
+  if(C._aadhaar&&C._aadhaar.length===12&&isPlaceholder(el)){setVal(el,C._aadhaar);filled++;} return;}
+ if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+L; if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
+ if(!isPlaceholder(el))return;               // never overwrite owner/customer typing
  for(var i=0;i<F.length;i++){if(F[i][0].test(L)&&C[F[i][1]]){
   if(el.tagName==='SELECT'){var v=String(C[F[i][1]]).toLowerCase(),done=false;
-   for(var j=0;j<el.options.length;j++){if(el.options[j].textContent.trim().toLowerCase().indexOf(v)>=0){el.value=el.options[j].value;done=true;break;}}
+   for(var j2=0;j2<el.options.length;j2++){if(el.options[j2].textContent.trim().toLowerCase().indexOf(v)>=0){setVal(el,el.options[j2].value);done=true;break;}}
    if(!done)break;}
-  else {var val=C[F[i][1]]; if((el.type||'').toLowerCase()==='date'){var m=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(val); if(m)val=m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);} try{var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype; var setter=Object.getOwnPropertyDescriptor(proto,'value').set; setter.call(el,val);}catch(e){el.value=val;}}
-  el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
-  el.style.outline='3px solid #16a34a';el.style.background='#f0fdf4';filled++;break;}}});
+  else {var val=C[F[i][1]]; if(type==='date'){var m=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(val); if(m)val=m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);} setVal(el,val);}
+  filled++;break;}}});
 if(!document.getElementById('rajesh-autofill-banner')){
  var b=document.createElement('div');b.id='rajesh-autofill-banner';
- b.textContent=filled?('Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
+ b.textContent=filled?('Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। Supporting Document 1+2 = Aadhaar Card, দুটোতেই একই নম্বর। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
  b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:#14532d;color:#fff;padding:10px 14px;font:600 15px sans-serif;text-align:center';
  document.body.appendChild(b);}
 return filled;}catch(e){return 0;}})()`;
 }
 
 // ---------- Aadhaar front+back -> ONE upload PDF (front top, back bottom, A4) ----------
-async function shrinkImage(buf, mime) {
+async function shrinkImage(buf, mime, maxDim, quality) {
   try {
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
     const img = await loadImage(buf);
-    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const k = Math.min(1, (maxDim || 1600) / Math.max(img.width, img.height));
     const c = createCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k)));
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return { buf: c.toBuffer('image/jpeg', 82), mime: 'image/jpeg' };
+    return { buf: c.toBuffer('image/jpeg', quality || 82), mime: 'image/jpeg' };
   } catch { return { buf, mime }; }
+}
+// Owner rule 2026-12-23: portal photo must be UNDER 100 KB.
+async function compressPhotoUnder100KB(buf, mime) {
+  if (buf && buf.length < 100 * 1024 && /jpe?g/i.test(mime || '')) return { buf, mime: 'image/jpeg' };
+  for (const [dim, q] of [[900,86],[760,82],[640,78],[540,74],[460,70],[400,64],[340,58],[300,52],[260,46]]) {
+    const r = await shrinkImage(buf, mime, dim, q);
+    if (r.buf.length < 98 * 1024) return r;
+  }
+  return shrinkImage(buf, mime, 220, 42);
 }
 
 async function cropCard(buf,mime){ // V2.54 Gemini vision bbox first (key from Settings/config only), local crop fallback
@@ -999,20 +1038,27 @@ async function cropCard(buf,mime){ // V2.54 Gemini vision bbox first (key from S
 async function combineAadhaarPdf(images) {
   const imgs = (images || []).filter((i) => i && i.buf && i.buf.length).slice(0, 2);   // front, back
   if (!imgs.length) return null;
+  const cropped = [];
+  for (const im of imgs) cropped.push(await cropCard(im.buf, im.mime));
   const { PDFDocument } = require('pdf-lib');
-  const pdf = await PDFDocument.create();
-  const [pw, ph] = [595.28, 841.89];                       // A4
-  const page = pdf.addPage([pw, ph]);
-  const slots = imgs.length === 1 ? [[36, 36, pw - 72, ph - 72]]
-    : [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];   // front top, back bottom
-  for (let i = 0; i < imgs.length; i++) {
-    const cr = await cropCard(imgs[i].buf, imgs[i].mime); const s = await shrinkImage(cr.buf, cr.mime);
-    const img = /png/i.test(s.mime) ? await pdf.embedPng(s.buf) : await pdf.embedJpg(s.buf);
-    const [x, y, w, h] = slots[i];
-    const k = Math.min(w / img.width, h / img.height);
-    page.drawImage(img, { x: x + (w - img.width * k) / 2, y: y + (h - img.height * k) / 2, width: img.width * k, height: img.height * k });
+  // Owner rule 2026-12-23: supporting document PDF must be UNDER 2 MB.
+  for (const [dim, q] of [[1600,82],[1400,78],[1200,72],[1000,66],[850,60],[700,54],[600,48]]) {
+    const pdf = await PDFDocument.create();
+    const [pw, ph] = [595.28, 841.89];                       // A4
+    const page = pdf.addPage([pw, ph]);
+    const slots = cropped.length === 1 ? [[36, 36, pw - 72, ph - 72]]
+      : [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];   // front top, back bottom
+    for (let i = 0; i < cropped.length; i++) {
+      const s = await shrinkImage(cropped[i].buf, cropped[i].mime, dim, q);
+      const img = /png/i.test(s.mime) ? await pdf.embedPng(s.buf) : await pdf.embedJpg(s.buf);
+      const [x, y, w, h] = slots[i];
+      const k = Math.min(w / img.width, h / img.height);
+      page.drawImage(img, { x: x + (w - img.width * k) / 2, y: y + (h - img.height * k) / 2, width: img.width * k, height: img.height * k });
+    }
+    const out = Buffer.from(await pdf.save());
+    if (out.length < 1950 * 1024) return out;
   }
-  return Buffer.from(await pdf.save());
+  return null;
 }
 
 // ---------- OCR via Gemini vision (optional; no key -> notes/mobile only) ----------
@@ -1065,15 +1111,22 @@ function cdpCall(wsUrl,customer){return new Promise(res=>{let done=false;const f
  const tm=setTimeout(()=>{try{ws.close();}catch{}fin(null);},8000);let id=0;const pending={};
  const send=(m,pr)=>new Promise(r=>{pending[++id]=r;ws.send(JSON.stringify({id,method:m,params:pr}));});
  ws.onopen=async()=>{try{const doc=await send('DOM.getDocument',{depth:-1});const rootId=doc&&doc.result&&doc.result.root&&doc.result.root.nodeId;
-  const q=await send('DOM.querySelectorAll',{nodeId:rootId,selector:'input[type=file]'});
-  const nodes=(q&&q.result&&q.result.nodeIds)||[];let doneUp=0;
-  for(const nid of nodes){const desc=await send('DOM.describeNode',{nodeId:nid});const attrs=((desc&&desc.result&&desc.result.node&&desc.result.node.attributes)||[]).join(' ');
-   const file=/photo|image|picture/i.test(attrs)?customer._photo:customer._pdf; if(!file)continue;
-   await send('DOM.setFileInputFiles',{nodeId:nid,files:[file]});doneUp++;}
+  let doneUp=0;
+  for(const kind of ['pdf','photo']){const file=kind==='pdf'?customer._pdf:customer._photo; if(!file)continue;
+   let q=await send('DOM.querySelectorAll',{nodeId:rootId,selector:'input[type=file][data-rajesh-kind="'+kind+'"]'});
+   let nodes=(q&&q.result&&q.result.nodeIds)||[];
+   if(!nodes.length){ // fallback: untagged inputs, decide by accept attribute
+    q=await send('DOM.querySelectorAll',{nodeId:rootId,selector:'input[type=file]'});const all=(q&&q.result&&q.result.nodeIds)||[];nodes=[];
+    for(const nid of all){const desc=await send('DOM.describeNode',{nodeId:nid});const attrs=((desc&&desc.result&&desc.result.node&&desc.result.node.attributes)||[]).join(' ');
+     const isPdf=/pdf/i.test(attrs); if((kind==='pdf')===isPdf)nodes.push(nid);}}
+   const seenKey=kind==='pdf'?'_upPdf':'_upPhoto';
+   if(nodes.length>(customer[seenKey]||0)){for(const nid of nodes)await send('DOM.setFileInputFiles',{nodeId:nid,files:[file]});
+    customer[seenKey]=nodes.length;doneUp+=nodes.length;}}
   clearTimeout(tm);try{ws.close();}catch{}fin(doneUp);}catch{fin(null);}};
  ws.onmessage=ev=>{try{const j=JSON.parse(String(ev.data));if(pending[j.id]){pending[j.id](j);delete pending[j.id];}}catch{}};
  ws.onerror=()=>fin(null);});}
-async function cdpUpload(wsUrl,customer){ if(customer._uploaded)return; const n=await cdpCall(wsUrl,customer); if(n)customer._uploaded=true; }
+async function cdpUpload(wsUrl,customer){ const n=await cdpCall(wsUrl,customer);
+ if(n)log('📜 Portal upload: '+n+' file field(s) set (photo <100KB, Aadhaar PDF <2MB)'); }
 // Opens the portal and keeps autofilling for up to 30 minutes (login/service/form
 // pages included). Calls onTracking(tracking) once if a success number appears.
 async function openPortalAndFill({ browser, profileDir, customer, log, onTracking }) {
@@ -1107,7 +1160,7 @@ async function openPortalAndFill({ browser, profileDir, customer, log, onTrackin
   return true;
 }
 
-return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, ocrAadhaar, openPortalAndFill };
+return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, ocrAadhaar, openPortalAndFill };
   })();
   const dir = path.join(__dirname, 'cert-applications', String(d.id || 'DOC'));
   fs.mkdirSync(dir, { recursive: true });
@@ -1126,7 +1179,13 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
   const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
   if(!ocr.name) log('⚠️ Aadhaar OCR: name not read (Gemini key set? '+!!CFG.geminiKey+') — portal will open but name fields stay empty');
   const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: String(d.number || '').replace(/\D/g, '').slice(-10) });
-  customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12); customer._pdf=pdfPath; customer._photo=(images[2]&&path.join(dir,images[2].name))||'';
+  customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12);
+  if(customer._aadhaar.length!==12){customer._aadhaar='';log('⚠️ Aadhaar number OCR-এ পুরো পড়া যায়নি — Supporting Document 1+2 Aadhaar Card সিলেক্ট হবে, কিন্তু document number দুটো নিজে বসাতে হবে (****'+(customer.aadhaar_last4||'????')+')');}
+  customer._pdf=pdfPath; customer._photo='';
+  if(images[2]){try{const cp=await pa.compressPhotoUnder100KB(images[2].buf,images[2].mime);
+    customer._photo=path.join(dir,'photo-under-100kb.jpg');fs.writeFileSync(customer._photo,cp.buf);
+    log('📜 Portal photo compressed: '+Math.round(images[2].buf.length/1024)+' KB -> '+Math.round(cp.buf.length/1024)+' KB (limit 100 KB)');
+    if(cp.buf.length>=100*1024)log('⚠️ Photo still >=100KB after compression');}catch(e){log('⚠️ photo compress failed: '+e.message);}}
   fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer:{...customer,_aadhaar:undefined,_pdf:undefined,_photo:undefined}, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
   if (TG.running && TG.owner) await tgSendText(TG.owner,
     `🤖 *Automatic শুরু হয়েছে* (${d.id})\nনাম: ${customer.name || '(OCR হয়নি — নিজে দেখুন)'}${customer.aadhaar_last4 ? ' (Aadhaar ****' + customer.aadhaar_last4 + ')' : ''}\n` +
