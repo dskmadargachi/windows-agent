@@ -913,7 +913,12 @@ async function shrinkImage(buf, mime) {
   } catch { return { buf, mime }; }
 }
 
-async function cropCard(buf,mime){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
+async function cropCard(buf,mime){ // V2.54 Gemini vision bbox first (key from Settings/config only), local crop fallback
+ try{ if(CFG.geminiKey){ const {createCanvas,loadImage}=require('@napi-rs/canvas'); const img0=await loadImage(buf);
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(CFG.geminiModel||'gemini-flash-lite-latest')+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':CFG.geminiKey},body:JSON.stringify({contents:[{role:'user',parts:[{text:'Find the ID card rectangle in this photo. Reply ONLY JSON {"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height, tight around card edges only. If no card, {"x":0,"y":0,"w":0,"h":0}.'},{inlineData:{mimeType:mime,data:buf.toString('base64')}}]}],generationConfig:{maxOutputTokens:100}}),signal:AbortSignal.timeout(45000)});
+  if(r.ok){const j=await r.json();const ans=((((j.candidates||[])[0]||{}).content||{}).parts||[]).map(x=>x.text||'').join('');const m=/\{[\s\S]*\}/.exec(ans);const b=m?JSON.parse(m[0]):null;
+   if(b&&b.w>.25&&b.h>.15&&b.x>=0&&b.y>=0&&b.x+b.w<=1.02&&b.y+b.h<=1.02){const ow=Math.round(b.w*img0.width),oh=Math.round(b.h*img0.height);const o=createCanvas(ow,oh);o.getContext('2d').drawImage(img0,b.x*img0.width,b.y*img0.height,ow,oh,0,0,ow,oh);log('📜 Aadhaar card auto-cropped (Gemini)');return {buf:o.toBuffer('image/jpeg',88),mime:'image/jpeg'};}} } }catch(e){log('⚠️ Gemini crop failed, local crop: '+e.message);}
+ try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
  const W=Math.min(800,img.width),H=Math.max(1,Math.round(img.height*W/img.width));const c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0,W,H);
  const d=x.getImageData(0,0,W,H).data;const corner=(cx,cy)=>{const i=(cy*W+cx)*4;return[d[i],d[i+1],d[i+2]];};
  const cs=[corner(2,2),corner(W-3,2),corner(2,H-3),corner(W-3,H-3)];
