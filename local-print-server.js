@@ -870,10 +870,11 @@ var F=[[/applicant.*name|full name|^name|নাম/i,"name"],[/father|guardian|�
 var filled=0;
 function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' ');
  if(el.id){var l=document.querySelector('label[for="'+el.id+'"]');if(l)t+=' '+l.textContent;}
- var w=el.closest&&el.closest('div,td,tr,li');if(w)t+=' '+w.textContent.slice(0,140);return t;}
+ var w=el.closest&&el.closest('div,td,tr,li');if(w&&w.querySelectorAll('input,select,textarea').length<=2)t+=' '+w.textContent.slice(0,140); var pv=el.previousElementSibling; if(pv)t+=' '+pv.textContent.slice(0,80); return t;}
 document.querySelectorAll('input,select,textarea').forEach(function(el){
  var type=(el.type||'').toLowerCase();
- if(['submit','button','file','password','hidden','checkbox','radio'].indexOf(type)>=0)return;
+ if(['submit','button','file','password','hidden'].indexOf(type)>=0)return;
+ if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+lab(el); if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
  if(el.value&&String(el.value).trim())return;               // never overwrite owner/customer typing
  var L=lab(el);
  if(/captcha|otp|password|security code/i.test(L))return;  // manual only
@@ -881,12 +882,12 @@ document.querySelectorAll('input,select,textarea').forEach(function(el){
   if(el.tagName==='SELECT'){var v=String(C[F[i][1]]).toLowerCase(),done=false;
    for(var j=0;j<el.options.length;j++){if(el.options[j].textContent.trim().toLowerCase().indexOf(v)>=0){el.value=el.options[j].value;done=true;break;}}
    if(!done)break;}
-  else el.value=C[F[i][1]];
+  else {var val=C[F[i][1]]; if((el.type||'').toLowerCase()==='date'){var m=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(val); if(m)val=m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);} try{var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype; var setter=Object.getOwnPropertyDescriptor(proto,'value').set; setter.call(el,val);}catch(e){el.value=val;}}
   el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
   el.style.outline='3px solid #16a34a';el.style.background='#f0fdf4';filled++;break;}}});
-if(filled&&!document.getElementById('rajesh-autofill-banner')){
+if(!document.getElementById('rajesh-autofill-banner')){
  var b=document.createElement('div');b.id='rajesh-autofill-banner';
- b.textContent='Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।';
+ b.textContent=filled?('Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
  b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:#14532d;color:#fff;padding:10px 14px;font:600 15px sans-serif;text-align:center';
  document.body.appendChild(b);}
 return filled;}catch(e){return 0;}})()`;
@@ -955,12 +956,12 @@ function cdpEval(wsUrl, expression) {
   return new Promise((resolve) => {
     let done = false; const finish = (v) => { if (!done) { done = true; resolve(v); } };
     let ws;
-    try { ws = new WebSocket(wsUrl); } catch { return finish(null); }
+    try { const WS = (typeof WebSocket !== 'undefined') ? WebSocket : require('ws'); ws = new WS(wsUrl); } catch { return finish(null); }
     const timer = setTimeout(() => { try { ws.close(); } catch {} finish(null); }, 8000);
     ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
     ws.onmessage = (ev) => {
       try {
-        const j = JSON.parse(ev.data);
+        const j = JSON.parse(String(ev.data));
         if (j.id === 1) { clearTimeout(timer); try { ws.close(); } catch {} finish(j.result && j.result.result ? j.result.result.value : null); }
       } catch {}
     };
@@ -986,7 +987,7 @@ async function openPortalAndFill({ browser, profileDir, customer, log, onTrackin
     try { targets = await cdpTargets(); } catch { continue; }
     for (const t of targets) {
       if (t.type !== 'page' || !/wbpms\.in/i.test(t.url || '') || !t.webSocketDebuggerUrl) continue;
-      const filled = await cdpEval(t.webSocketDebuggerUrl, script);
+      const filled = await cdpEval(t.webSocketDebuggerUrl, script); if(filled===null&&!announced){announced=true;log('⚠️ Portal CDP eval failed (WebSocket?) — Node '+process.version);} 
       if (filled && !announced) { announced = true; log('📜 Portal form auto-filled: ' + filled + ' field(s), green marks — please check, then captcha/OTP/Submit yourself'); }
       if (!trackingSent && onTracking) {
         const txt = await cdpEval(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""');
@@ -1016,6 +1017,7 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
     }
   } catch (e) { log('⚠️ Aadhaar PDF combine failed: ' + e.message); }
   const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
+  if(!ocr.name) log('⚠️ Aadhaar OCR: name not read (Gemini key set? '+!!CFG.geminiKey+') — portal will open but name fields stay empty');
   const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: String(d.number || '').replace(/\D/g, '').slice(-10) });
   fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
   if (TG.running && TG.owner) await tgSendText(TG.owner,
