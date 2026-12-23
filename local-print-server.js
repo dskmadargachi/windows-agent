@@ -516,7 +516,7 @@ async function siteIncomingOnce(meta, parts) {
     try { return await pdfPageCount(x.buf); } catch { return 1; }
   }));
   parts.forEach((x, i) => {
-    meta.files.push({ name: x.name, mime: x.mime, pages: counts[i] });
+    meta.files.push({ name: x.name, mime: x.mime, pages: counts[i], phash: x.phash || '', size: x.buf.length });
     form.append('files', new Blob([x.buf], { type: x.mime }), x.name);
   });
   form.set('meta', JSON.stringify(meta));
@@ -645,17 +645,79 @@ function prefetchMedia(msg) {
 }
 
 const seenWaPhash=[]; // V2.53 perceptual dedupe (thumbnail vs full = same photo, sizes differ)
-async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);const c=createCanvas(9,8),x=c.getContext('2d');x.drawImage(img,0,0,9,8);const d=x.getImageData(0,0,9,8).data;let bits='';for(let r=0;r<8;r++)for(let col=0;col<8;col++){const i=(r*9+col)*4,j=i+4;const g1=d[i]*.3+d[i+1]*.59+d[i+2]*.11,g2=d[j]*.3+d[j+1]*.59+d[j+2]*.11;bits+=g1>g2?'1':'0';}return bits;}catch{return '';}}
+async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
+ // V2.56 aHash with exact box-average: the old 9x8 canvas downscale aliased, so
+ // thumbnail/full twins hashed 13-18 apart and dedupe never fired. Box-averaged
+ // aHash: twin=0, different photo (front vs back) ~50 in simulated pair test.
+ const W=img.width,H=img.height,c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0);
+ const d=x.getImageData(0,0,W,H).data,g=new Float64Array(64),n=new Float64Array(64);
+ for(let yy=0;yy<H;yy++){const r=Math.min(7,(yy*8/H)|0);for(let xx=0;xx<W;xx++){const col=Math.min(7,(xx*8/W)|0),i=(yy*W+xx)*4,k=r*8+col;g[k]+=d[i]*.3+d[i+1]*.59+d[i+2]*.11;n[k]++;}}
+ let mean=0;for(let k=0;k<64;k++){g[k]/=n[k];mean+=g[k];}mean/=64;
+ let bits='';for(let k=0;k<64;k++)bits+=g[k]>mean?'1':'0';return bits;}catch{return '';}}
 function ham(a,b){let n=0;for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])n++;return n;}
 const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives reconnect/new client, 1h)
 const seenWaHash = new Map();  // V2.51 dedupe: sender+sha256(file) -> ts (same photo twice within 60s = once)
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
+
+// V2.56 intake coalesce: one sent photo can arrive twice (small ~65KB + full
+// ~337KB, seconds apart) and was counted twice everywhere (print/passport/
+// cert 5/SVMCM 4). Media is held briefly per sender; perceptual twins merge
+// keeping ONLY the larger/high-res copy, then each remaining file forwards
+// once. Text (done/menu) flushes the buffer first, so order never breaks.
+const waBuffer = new Map();   // from -> { items:[], timer, firstAt }
+function coalesceItems(items) {
+  const keep = [];
+  for (const it of items) {
+    const ph = it.parts && it.parts[0] && it.parts[0].phash;
+    const dup = ph ? keep.findIndex((k) => k.parts[0].phash && ham(k.parts[0].phash, ph) <= 6) : -1;
+    if (dup >= 0) {
+      if (it.parts[0].buf.length > keep[dup].parts[0].buf.length) keep[dup] = it;   // high-res wins, position kept
+      log('♻️ duplicate photo merged at intake (thumbnail/full, kept larger)');
+    } else keep.push(it);
+  }
+  return keep;
+}
+async function flushWaBuffer(from) {
+  const b = waBuffer.get(from); if (!b) return;
+  waBuffer.delete(from); if (b.timer) clearTimeout(b.timer);
+  for (const it of coalesceItems(b.items)) {
+    const ph = it.parts[0] && it.parts[0].phash;
+    if (ph) { const now = Date.now(); for (let i = seenWaPhash.length - 1; i >= 0; i--) if (now - seenWaPhash[i].ts > 600000) seenWaPhash.splice(i, 1);
+      if (seenWaPhash.some((e) => e.from === from && ham(e.ph, ph) <= 6)) { log('♻️ late duplicate photo ignored (perceptual) ' + it.number); continue; }
+      seenWaPhash.push({ from, ph, ts: now }); }
+    await forwardWa(it.msg, it.number, it.name, it.text, it.parts);
+  }
+}
+function bufferWaMedia(msg, number, name, text, parts) {
+  let b = waBuffer.get(msg.from);
+  if (!b) { b = { items: [], timer: null, firstAt: Date.now() }; waBuffer.set(msg.from, b); }
+  b.items.push({ msg, number, name, text, parts });
+  if (b.timer) clearTimeout(b.timer);
+  const wait = Math.max(0, Math.min(6000, b.firstAt + 20000 - Date.now()));
+  b.timer = setTimeout(() => { flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, wait);
+  if (b.timer.unref) b.timer.unref();
+}
+async function forwardWa(msg, number, name, text, parts) {
+  const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [], msg_id: (msg._key && msg._key.id) || '' };
+  let j;
+  try { j = await siteIncoming(meta, parts); }
+  catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
+  log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
+  for (const l of j.logs || []) log('💳 ' + l);
+  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
+  for (let t of j.replies || []) {
+    if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    await sendReply(msg.from, t); await sleep(150);
+  }
+  try { if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
+}
 async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
   // v2.22 ticks: mark seen + presence available right away, async so reply speed is untouched
   try { if (waClient.sendPresenceAvailable) waClient.sendPresenceAvailable().catch(() => {}); if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
   const isMedia = msg.hasMedia && ['image', 'document'].includes(msg.type);
-  if (!isMedia && msg.type !== 'chat' && msg.type !== 'audio') return;   // v2.26: voice notes go to Gemini, never to print flow
+  if (!isMedia && msg.type !== 'chat' && msg.type !== 'audio') return;
+  if (!isMedia && msg.type === 'chat') await flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message));   // V2.56: held photos count before done/menu text   // v2.26: voice notes go to Gemini, never to print flow
   // v2.8 speed: ack + download start immediately, in parallel with contact/phone lookup
   let dlPromise = null;
   if (isMedia && !WS.closed) {
@@ -708,10 +770,7 @@ async function onMessage(msg) {
       if (_b && _b.length) { const _h = msg.from + ':' + require('crypto').createHash('sha256').update(_b).digest('hex');
         if (Date.now() - (seenWaHash.get(_h) || 0) < 600000) { log('♻️ duplicate file ignored (exact) ' + number); return; }
         seenWaHash.set(_h, Date.now());
-        const _ph = await phashOf(_b);
-        if (_ph) { const now=Date.now(); for(let i=seenWaPhash.length-1;i>=0;i--) if(now-seenWaPhash[i].ts>600000) seenWaPhash.splice(i,1);
-          if (seenWaPhash.some(e=>e.from===msg.from && ham(e.ph,_ph)<=6)) { log('♻️ duplicate photo ignored (perceptual, thumbnail/full) ' + number); return; }
-          seenWaPhash.push({from:msg.from,ph:_ph,ts:now}); } } }
+        msg._phash = await phashOf(_b); } }   // V2.56: twin merge happens in the intake buffer (keeps larger), not keep-first here
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
@@ -725,6 +784,7 @@ async function onMessage(msg) {
     const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask the customer, do not send it on yet
     if (g.status !== 'ok') { try { await waClient.sendMessage(msg.from, g.text); } catch (e) { log('⚠️  password question failed: ' + e.message); } log(`🔒 ${number} sent a password-protected PDF`); return; }
     parts = [await sigProcessPart(part)];
+    if (msg._phash) parts[0].phash = msg._phash;
   } else {
     const a2 = await lockAnswer(number, text);                     // the customer owes a password: this text is the password (never logged or forwarded)
     if (a2) {
@@ -734,18 +794,8 @@ async function onMessage(msg) {
       parts = a2.parts; text = '';
     }
   }
-  const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [] };
-  let j;
-  try { j = await siteIncoming(meta, parts); }
-  catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
-  log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
-  for (const l of j.logs || []) log('💳 ' + l);          // payment problems from the website show up in the Bot Log
-  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
-  for (let t of j.replies || []) {
-    if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
-    await sendReply(msg.from, t); await sleep(150);
-  }
-  try { if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}   // v2.22: seen again after reply
+  if (isMedia && parts.length) { bufferWaMedia(msg, number, name, text, parts); return; }   // V2.56 coalesce window
+  await forwardWa(msg, number, name, text, parts);
 }
 
 // ================================================================ Telegram: customers (same website flow as WhatsApp) + the owner (alerts / commands)
