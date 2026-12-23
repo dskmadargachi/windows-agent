@@ -1005,6 +1005,45 @@ async function shrinkImage(buf, mime, maxDim, quality) {
     return { buf: c.toBuffer('image/jpeg', quality || 82), mime: 'image/jpeg' };
   } catch { return { buf, mime }; }
 }
+// Owner rule 2026-12-23 17:06: certificate photo background auto-removed
+// (white bg, same rembg as passport flow) before <100KB compress + upload.
+// Fail-open: if rembg/python is unavailable the original photo is used.
+function removeBgWhite(buf) {
+  return new Promise((resolve) => {
+    const { spawn } = require('child_process');
+    const code = "from rembg import remove,new_session;import sys;sys.stdout.buffer.write(remove(sys.stdin.buffer.read(),session=new_session('u2net')))";
+    const tries = process.platform === 'win32' ? [['py', ['-3', '-c', code]], ['python', ['-c', code]]] : [['python3', ['-c', code]], ['python', ['-c', code]]];
+    let i = 0;
+    const attempt = () => {
+      if (i >= tries.length) return resolve(null);
+      const [cmd, args] = tries[i++];
+      let out = [], err = '', done = false;
+      let child;
+      try { child = spawn(cmd, args, { windowsHide: true }); } catch { return attempt(); }
+      const timer = setTimeout(() => { try { child.kill(); } catch {} if (!done) { done = true; attempt(); } }, 240000);
+      child.stdout.on('data', (d) => out.push(d));
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', () => { clearTimeout(timer); if (!done) { done = true; attempt(); } });
+      child.on('close', async (rc) => {
+        clearTimeout(timer); if (done) return; done = true;
+        const png = Buffer.concat(out);
+        if (rc !== 0 || png.length < 1000) { log('⚠️ photo background-remove failed (' + cmd + '): ' + err.slice(-160)); return attempt(); }
+        try {
+          const { createCanvas, loadImage } = require('@napi-rs/canvas');
+          const img = await loadImage(png);
+          const c = createCanvas(img.width, img.height);
+          const x = c.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height);
+          x.drawImage(img, 0, 0);
+          log('📜 Certificate photo background removed (white bg, rembg)');
+          resolve({ buf: c.toBuffer('image/jpeg', 90), mime: 'image/jpeg' });
+        } catch (e) { log('⚠️ photo white-bg composite failed: ' + e.message); resolve(null); }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(buf);
+    };
+    attempt();
+  });
+}
 // Owner rule 2026-12-23: portal photo must be UNDER 100 KB.
 async function compressPhotoUnder100KB(buf, mime) {
   if (buf && buf.length < 100 * 1024 && /jpe?g/i.test(mime || '')) return { buf, mime: 'image/jpeg' };
@@ -1160,7 +1199,7 @@ async function openPortalAndFill({ browser, profileDir, customer, log, onTrackin
   return true;
 }
 
-return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, ocrAadhaar, openPortalAndFill };
+return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, removeBgWhite, ocrAadhaar, openPortalAndFill };
   })();
   const dir = path.join(__dirname, 'cert-applications', String(d.id || 'DOC'));
   fs.mkdirSync(dir, { recursive: true });
@@ -1182,7 +1221,10 @@ return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, f
   customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12);
   if(customer._aadhaar.length!==12){customer._aadhaar='';log('⚠️ Aadhaar number OCR-এ পুরো পড়া যায়নি — Supporting Document 1+2 Aadhaar Card সিলেক্ট হবে, কিন্তু document number দুটো নিজে বসাতে হবে (****'+(customer.aadhaar_last4||'????')+')');}
   customer._pdf=pdfPath; customer._photo='';
-  if(images[2]){try{const cp=await pa.compressPhotoUnder100KB(images[2].buf,images[2].mime);
+  if(images[2]){try{const bg=await pa.removeBgWhite(images[2].buf).catch(()=>null);
+    if(!bg)log('⚠️ Photo background-remove হয়নি (rembg/python পাওয়া যায়নি) — original photo-ই <100KB করে upload হবে');
+    const srcPhoto=bg||images[2];
+    const cp=await pa.compressPhotoUnder100KB(srcPhoto.buf,srcPhoto.mime);
     customer._photo=path.join(dir,'photo-under-100kb.jpg');fs.writeFileSync(customer._photo,cp.buf);
     log('📜 Portal photo compressed: '+Math.round(images[2].buf.length/1024)+' KB -> '+Math.round(cp.buf.length/1024)+' KB (limit 100 KB)');
     if(cp.buf.length>=100*1024)log('⚠️ Photo still >=100KB after compression');}catch(e){log('⚠️ photo compress failed: '+e.message);}}
