@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.47"
+APP_VERSION = "2.48"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -64,7 +64,7 @@ DEFAULTS = {"site": "https://rajeshshop.in", "key": "", "auto": True, "poll": 5,
             "wa_report_on": False, "wa_report_time": "21:30", "wa_report_to": "", "wa_report_last": "",
             "tg_on": False, "tg_token": "", "tg_owner": "", "tg_pin": "", "tg_alerts": True}
 TG_HELP = ("*Owner commands*\n/status — current status\n/cash — cash-pending orders\n/cashok TOKEN — cash received, print it\n"
-           "/open — open the shop\n/close — close the shop\n/report — today's report\n\n"
+           "/done DOCxxxx TRACKING — certificate/scholarship submitted, inform customer\n/open — open the shop\n/close — close the shop\n/report — today's report\n\n"
            "New order, cash-pending and payment alerts will arrive automatically.")
 DEFAULT_CLOSED_MSG = "🌙 *দোকান এখন বন্ধ আছে।*\nদোকান খোলা থাকে প্রতিদিন সকাল ৭:৩০ থেকে রাত ৮টা পর্যন্ত। অনুগ্রহ করে খোলার সময় আবার মেসেজ করুন।\n_The shop is closed now. We are open daily from 7:30 AM to 8:00 PM. Please message us during opening hours._"
 DEFAULT_PRICE_MSG = "💰 *মূল্য তালিকা*\nসাদাকালো প্রিন্ট (A4): {bw} / পৃষ্ঠা\nরঙিন প্রিন্ট (A4): {color} / পৃষ্ঠা\nফটো প্রিন্ট (৪×৬): {photo}\nপাসপোর্ট ফটো (৪×৬ শিট): {passport}\n\nপ্রিন্টের জন্য অনুগ্রহ করে ছবি বা ফাইল পাঠিয়ে দিন।\n_English: B&W A4 {bw}/page · Color A4 {color}/page · 4x6 photo {photo} · Passport sheet (4x6) {passport}. Please send a photo or file to print._"
@@ -8050,11 +8050,24 @@ class Api:
             elif cmd in ("cashapprove", "cashreject"): txt = self._tg_cash_decide(arg, cmd == "cashapprove")
             elif cmd == "open": self.wa_set_closed(False); txt = "*Shop open* — the bot is taking orders normally."
             elif cmd == "close": self.wa_set_closed(True); txt = "*Shop closed* — customers will get the closed message. Send /open to reopen."
+            elif cmd == "done": txt = self._tg_doc_done(arg)
             elif cmd == "report": txt = self._build_report()
             else: return
         except Exception as e:
             txt = "Error: " + str(e)[:150]
         self._wa.send_cmd("tgsend", {"chat": chat, "text": txt})
+
+    def _tg_doc_done(self, arg):
+        # V2.48: /done DOCxxxx TRACKING -> website saves it and WhatsApps the customer "হয়ে গেছে" + tracking.
+        parts = (arg or "").split()
+        if len(parts) < 2: return "Usage: /done DOCxxxx TRACKING_NUMBER  (the DOC id is in the documents message)"
+        try:
+            d = api(self._cfg, "POST", "/api/agent/owner-docs/tracking",
+                    body={"id": parts[0].upper(), "tracking": " ".join(parts[1:])[:60]}, timeout=20)
+        except Exception as e:
+            return "Failed: " + str(e)[:150]
+        if d.get("ok"): return f"✅ Tracking saved for {d.get('id')}: {d.get('tracking')}\nCustomer informed on WhatsApp."
+        return "Failed: " + str(d.get("error") or "unknown error")
 
     def _tg_status(self):
         m = self._mirror; s = m.stats or {}; upi, cash = s.get("upi") or {}, s.get("cash") or {}
