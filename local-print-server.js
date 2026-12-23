@@ -856,7 +856,7 @@ async function portalAutoForBundle(d, files) {
   // so require('./portal-auto') failed on Rajesh PC. Keep in sync with portal-auto.js.
   const pa = (() => {
 'use strict';
-/* Rajesh Shop Portal Auto (V2.59 live-flow: classify front/back/photo, mobile verification, income random, village fallback) (V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.60 form-detect fix; V2.59 live-flow: classify front/back/photo, mobile verification, income random, village fallback) (V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -942,6 +942,8 @@ var F=[[/relation.*guardian|guardian.*relation|^relation|সম্পর্ক/i
 [/block|municipality|ব্লক/i,"block"],[/certificate|সার্টিফিকেট/i,"certificate"],
 [/salutation|title/i,"salutation"]];
 var filled=0;
+var __form=/add-certificate/i.test(location.href)||!!document.querySelector('select,input')&&/supporting document|applicant name|gram panchayat/i.test(document.body?document.body.innerText:'');
+var __otp=!!document.querySelector('input[placeholder*="OTP" i],input[name*="otp" i]');
 function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' ');
  if(el.id){var l=document.querySelector('label[for="'+el.id+'"]');if(l)t+=' '+l.textContent;}
  var w=el.closest&&el.closest('div,td,tr,li');
@@ -956,7 +958,7 @@ function lab(el){var t=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttr
 function setVal(el,val){try{var proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype);
  var setter=Object.getOwnPropertyDescriptor(proto,'value').set; setter.call(el,val);}catch(e){el.value=val;}
  el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
- el.style.outline='3px solid #16a34a';el.style.background='#f0fdf4';}
+ el.style.outline='3px solid #16a34a';el.style.background='#f0fdf4';try{el.setAttribute('data-rajesh-filled','1');}catch(e){}}
 function isPlaceholder(el){var v=String(el.value||'').trim().toLowerCase();
  if(['','0','-1','null','select','choose','--'].indexOf(v)>=0)return true;
  if(el.tagName==='SELECT'&&el.selectedIndex>=0){var tx=el.options[el.selectedIndex].textContent.trim().toLowerCase();
@@ -966,9 +968,9 @@ if(window.__rajeshDocPending){var opts=document.querySelectorAll('[role=option],
  for(var oi=0;oi<opts.length;oi++){if(/aadhaar/i.test(opts[oi].textContent)){opts[oi].click();window.__rajeshDocPending=false;filled++;break;}}}
 document.querySelectorAll('input,select,textarea,[role=combobox]').forEach(function(el){
  var type=(el.type||'').toLowerCase(); var L=lab(el);
- if(/captcha|otp|password|security code/i.test(L))return;
+ var own=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' '); if(/captcha|otp|password|security code/i.test(own))return;
  // tag file inputs for CDP upload: photo (<100KB) vs supporting PDF (<2MB)
- if(type==='file'){var acc=(el.getAttribute('accept')||'').toLowerCase();
+ if(type==='file'){if(!__form)return;var acc=(el.getAttribute('accept')||'').toLowerCase();
   el.setAttribute('data-rajesh-kind',(/pdf/.test(acc)||/supporting|document|aadhaar|doc/i.test(L))?'pdf':'photo');return;}
  if(['submit','button','password','hidden'].indexOf(type)>=0)return;
  // (1) Supporting Document 1 AND 2 -> Aadhaar Card (owner rule 2026-12-23)
@@ -984,7 +986,7 @@ document.querySelectorAll('input,select,textarea,[role=combobox]').forEach(funct
   if(C._aadhaar&&C._aadhaar.length===12&&isPlaceholder(el)){setVal(el,C._aadhaar);filled++;} return;}
  if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+L;
   if(type==='checkbox'&&/income certificate/i.test(rv)&&!el.checked&&!el.disabled){el.click();filled++;return;}
-  if(type==='checkbox'&&/documents? (are )?ready|i confirm|ready to apply|সব কাগজ/i.test(rv)&&!el.checked){el.click();filled++;return;}
+  if(type==='checkbox'&&/documents? (are )?ready|i confirm|ready to apply|সব কাগজ/i.test(rv)&&!el.checked){el.click();return;}
   if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
  if(!isPlaceholder(el))return;               // never overwrite owner/customer typing
  for(var i=0;i<F.length;i++){if(F[i][0].test(L)&&C[F[i][1]]){
@@ -1004,14 +1006,15 @@ try{if(C.mobile&&!window.__rajeshOtpSent){var btns=[].slice.call(document.queryS
  var otpBox=document.querySelector('input[placeholder*="OTP" i],input[name*="otp" i]');
  if(!otpBox){var sendBtn=btns.filter(function(b){return /send otp|get otp/i.test(b.textContent||b.value||'');})[0];
   var procBtn=btns.filter(function(b){return /proceed to mobile verification|proceed/i.test(b.textContent||b.value||'');})[0];
-  if(sendBtn&&!window.__rajeshSendClicked){window.__rajeshSendClicked=true;window.__rajeshOtpSent=true;sendBtn.click();filled++;}
-  else if(procBtn&&!sendBtn&&!window.__rajeshProcClicked){window.__rajeshProcClicked=true;procBtn.click();filled++;}}}}catch(e){}
-if(!document.getElementById('rajesh-autofill-banner')){
- var b=document.createElement('div');b.id='rajesh-autofill-banner';
- b.textContent=filled?('Rajesh Shop AutoFill: '+filled+' field ভরা হয়েছে (সবুজ দাগ)। Supporting Document 1+2 = Aadhaar Card, দুটোতেই একই নম্বর। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
+  var mobOk=[].slice.call(document.querySelectorAll('input')).some(function(i){return /mobile|phone/i.test((i.placeholder||'')+(i.name||'')+(i.id||''))&&String(i.value||'').replace(/\D/g,'').length>=10;});
+  if(sendBtn&&mobOk&&!window.__rajeshSendClicked){window.__rajeshSendClicked=true;window.__rajeshOtpSent=true;sendBtn.click();}
+  else if(procBtn&&!sendBtn&&!window.__rajeshProcClicked){window.__rajeshProcClicked=true;procBtn.click();}}}}catch(e){}
+var __total=document.querySelectorAll('[data-rajesh-filled]').length;
+if(true){
+ var b=document.getElementById('rajesh-autofill-banner')||document.createElement('div');b.id='rajesh-autofill-banner';b.textContent=__form?('Rajesh Shop AutoFill: '+__total+' field ভরা হয়েছে (সবুজ দাগ)। Supporting Document 1+2 = Aadhaar Card, দুটোতেই একই নম্বর। মিলিয়ে দেখুন — captcha/OTP আর Submit নিজে করুন।'):('Rajesh Shop AutoFill তৈরি'+(C.name?(' — '+C.name):'')+'। Login করে certificate form খুললেই নিজে ভরে যাবে।');
  b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:#14532d;color:#fff;padding:10px 14px;font:600 15px sans-serif;text-align:center';
- document.body.appendChild(b);}
-return filled;}catch(e){return 0;}})()`;
+ if(!b.parentNode)document.body.appendChild(b);}
+return JSON.stringify({filled:filled,total:__total,form:__form,otp:__otp});}catch(e){return JSON.stringify({filled:0,total:0,form:false,otp:false,err:String(e&&e.message||e)});}})()`;
 }
 
 // ---------- Aadhaar front+back -> ONE upload PDF (front top, back bottom, A4) ----------
@@ -1032,10 +1035,10 @@ function removeBgWhite(buf) {
   return new Promise((resolve) => {
     const { spawn } = require('child_process');
     const code = "from rembg import remove,new_session;import sys;sys.stdout.buffer.write(remove(sys.stdin.buffer.read(),session=new_session('u2net')))";
-    const tries = process.platform === 'win32' ? [['py', ['-3', '-c', code]], ['python', ['-c', code]]] : [['python3', ['-c', code]], ['python', ['-c', code]]];
+    const tries = process.platform === 'win32' ? [['python', ['-c', code]], ['py', ['-3', '-c', code]]] : [['python3', ['-c', code]], ['python', ['-c', code]]];
     let i = 0;
     const attempt = () => {
-      if (i >= tries.length) return resolve(null);
+      if (i >= tries.length) { log('⚠️ photo background-remove unavailable on this PC — original photo used'); return resolve(null); }
       const [cmd, args] = tries[i++];
       let out = [], err = '', done = false;
       let child;
@@ -1047,7 +1050,7 @@ function removeBgWhite(buf) {
       child.on('close', async (rc) => {
         clearTimeout(timer); if (done) return; done = true;
         const png = Buffer.concat(out);
-        if (rc !== 0 || png.length < 1000) { log('⚠️ photo background-remove failed (' + cmd + '): ' + err.slice(-160)); return attempt(); }
+        if (rc !== 0 || png.length < 1000) return attempt(); // silent: next interpreter (e.g. py launcher missing)
         try {
           const { createCanvas, loadImage } = require('@napi-rs/canvas');
           const img = await loadImage(png);
@@ -1198,16 +1201,22 @@ async function openPortalAndFill({ browser, profileDir, customer, log, onTrackin
   log('📜 Portal opened on this PC (wbpms.in/citizen) — form will fill itself; captcha/OTP/Submit are yours');
   const script = fillScript(customer);
   const deadline = Date.now() + 30 * 60000;
-  let announced = false, trackingSent = false;
+  let announced = false, trackingSent = false, otpAnnounced = false, formAnnounced = false, lastTotal = 0;
   while (Date.now() < deadline) {
     await sleep(2500);
     let targets = [];
     try { targets = await cdpTargets(); } catch { continue; }
     for (const t of targets) {
       if (t.type !== 'page' || !/wbpms\.in/i.test(t.url || '') || !t.webSocketDebuggerUrl) continue;
-      const filled = await cdpEval(t.webSocketDebuggerUrl, script);
-      if(customer._pdf||customer._photo){ try{ await cdpUpload(t.webSocketDebuggerUrl, customer); }catch{} } if(filled===null&&!announced){announced=true;log('⚠️ Portal CDP eval failed (WebSocket?) — Node '+process.version);} 
-      if (filled && !announced) { announced = true; log('📜 Portal form auto-filled: ' + filled + ' field(s), green marks — please check, then captcha/OTP/Submit yourself'); }
+      const raw = await cdpEval(t.webSocketDebuggerUrl, script);
+      let st = null; try { st = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch {}
+      if (raw === null && !announced) { announced = true; log('⚠️ Portal CDP eval failed (WebSocket?) — Node ' + process.version); }
+      if (st && st.otp && !otpAnnounced) { otpAnnounced = true; log('📜 Portal OTP screen reached — Rajesh, OTP নিজে বসান; form খুললেই বাকিটা নিজে ভরবে'); }
+      if (st && st.form) {
+        if (!formAnnounced) { formAnnounced = true; log('📜 Portal certificate form detected — auto-filling all fields'); }
+        if ((customer._pdf || customer._photo)) { try { await cdpUpload(t.webSocketDebuggerUrl, customer); } catch {} }
+        if (st.total > lastTotal) { lastTotal = st.total; log('📜 Portal form auto-filled: ' + st.total + ' field(s) so far, green marks — please check, then captcha/OTP/Submit yourself'); }
+      }
       if (!trackingSent && onTracking) {
         const txt = await cdpEval(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""');
         const track = findTracking(txt);
