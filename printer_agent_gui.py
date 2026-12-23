@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.48"
+APP_VERSION = "2.49"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -7537,7 +7537,7 @@ class Api:
                     except OSError: pass
             applied = []
             for base in ("local-print-server.js", "wa-baileys.js", "pay-card.js", "sig-verify.js",
-                         "pdf-verify-core.js", "pdf-trust-store.js", "package.json"):
+                         "pdf-verify-core.js", "pdf-trust-store.js", "portal-auto.js", "package.json"):
                 n = find(base)
                 if n:
                     with open(os.path.join(dest, base), "wb") as f:

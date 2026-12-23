@@ -777,24 +777,69 @@ async function tgSendDocument(chat, buf, filename, caption) {
 // Telegram. Bundles ride along with the outbox poll (no extra Cloudflare requests);
 // a 'tg:owner' outbox row is only the instant wake-up for a fresh bundle.
 let ownerDocsBusy = false;
+// V2.49 TRUE automatic certificate flow: on 'done' the Agent itself downloads the
+// files, OCRs the Aadhaar, combines front+back into ONE upload PDF, opens
+// wbpms.in/citizen on this PC and auto-fills the form (captcha/OTP/Submit manual).
+// After the owner submits, the tracking number is noted automatically and the
+// website WhatsApps the customer "হয়ে গেছে" + tracking. Runs even if Telegram is
+// off; Telegram delivery is then simply skipped.
+const portalAutoDone = new Set();
+async function portalAutoForBundle(d, files) {
+  if (d.kind !== 'cert' || portalAutoDone.has(d.id)) return;
+  portalAutoDone.add(d.id);
+  const pa = require('./portal-auto');
+  const dir = path.join(__dirname, 'cert-applications', String(d.id || 'DOC'));
+  fs.mkdirSync(dir, { recursive: true });
+  const images = files.filter((f) => /^image\//.test(f.mime));
+  for (const f of files) fs.writeFileSync(path.join(dir, f.name), f.buf);
+  let pdfPath = '';
+  try {
+    const pdf = await pa.combineAadhaarPdf(images);
+    if (pdf) {
+      pdfPath = path.join(dir, 'aadhaar-front-back.pdf');
+      fs.writeFileSync(pdfPath, pdf);
+      log(`📜 Aadhaar front+back combined into one upload PDF: ${pdfPath} (${Math.round(pdf.length / 1024)} KB)`);
+      if (TG.running && TG.owner) await tgSendDocument(TG.owner, pdf, 'aadhaar-front-back.pdf', '📜 Aadhaar front+back — একটাই PDF, portal upload-এর জন্য তৈরি').catch(() => {});
+    }
+  } catch (e) { log('⚠️ Aadhaar PDF combine failed: ' + e.message); }
+  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
+  const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: String(d.number || '').replace(/\D/g, '').slice(-10) });
+  fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
+  if (TG.running && TG.owner) await tgSendText(TG.owner,
+    `🤖 *Automatic শুরু হয়েছে* (${d.id})\nনাম: ${customer.name || '(OCR হয়নি — নিজে দেখুন)'}${customer.aadhaar_last4 ? ' (Aadhaar ****' + customer.aadhaar_last4 + ')' : ''}\n` +
+    `Aadhaar front+back এক PDF তৈরি। এই PC-তে portal খুলছে, form নিজে ভরবে।\nশুধু login/captcha/OTP আর শেষ Submit আপনি করবেন।`).catch(() => {});
+  pa.openPortalAndFill({
+    browser: findBrowser(), profileDir: path.join(SESSION_ROOT, 'portal-profile'), customer, log,
+    onTracking: async (track) => {
+      fs.writeFileSync(path.join(dir, 'tracking.txt'), track + '\n');
+      const r = await api('POST', 'agent/owner-docs/tracking', { json: { id: d.id, tracking: track }, timeout: 20000 });
+      if (!r.ok) throw new Error('website HTTP ' + r.status);
+      log(`📜 Tracking saved, customer informed on WhatsApp: ${d.id} ${track}`);
+      if (TG.running && TG.owner) await tgSendText(TG.owner, `✅ *হয়ে গেছে* (${d.id})\nTracking: *${track}*\nCustomer-কে WhatsApp-এ জানিয়ে দেওয়া হয়েছে।`).catch(() => {});
+    },
+  }).catch((e) => log('⚠️ portal auto-fill failed: ' + e.message));
+}
 async function deliverOwnerDocs(docs) {
   if (ownerDocsBusy || !Array.isArray(docs) || !docs.length) return;
-  if (!TG.running || !TG.owner) return;   // stays queued on the website until Telegram + owner are ready
   ownerDocsBusy = true;
   try {
     const acked = [];
     for (const d of docs) {
       try {
-        await tgSendText(TG.owner, d.text || 'New documents received');
+        const files = [];
         for (const key of (d.files || [])) {
           const r = await api('GET', 'agent/owner-docs/file?key=' + encodeURIComponent(key), { timeout: 60000 });
           if (!r.ok) throw new Error('download HTTP ' + r.status + ' for ' + key);
-          await tgSendDocument(TG.owner, Buffer.from(await r.arrayBuffer()), String(key).split('/').pop(), '');
-          await sleep(400);
+          files.push({ key, name: String(key).split('/').pop(), mime: r.headers.get('content-type') || 'application/octet-stream', buf: Buffer.from(await r.arrayBuffer()) });
         }
+        if (TG.running && TG.owner) {
+          await tgSendText(TG.owner, d.text || 'New documents received');
+          for (const f of files) { await tgSendDocument(TG.owner, f.buf, f.name, ''); await sleep(400); }
+          log(`📜 ${files.length} document file(s) sent to owner Telegram (${d.kind || ''} ${d.number || ''})`);
+        }
+        portalAutoForBundle(d, files).catch((e) => log('⚠️ portal auto failed: ' + e.message));
         acked.push(d.id);
-        log(`📜 ${(d.files || []).length} document file(s) sent to owner Telegram (${d.kind || ''} ${d.number || ''})`);
-      } catch (e) { log('⚠️ owner documents not sent yet, will retry: ' + e.message); }
+      } catch (e) { log('⚠️ owner documents not processed yet, will retry: ' + e.message); }
     }
     if (acked.length) await api('POST', 'agent/owner-docs/ack', { json: { ids: acked }, timeout: 15000 }).catch(() => {});
   } finally { ownerDocsBusy = false; }
