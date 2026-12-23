@@ -643,6 +643,10 @@ function prefetchMedia(msg) {
     msg._dlPromise.catch(() => {});   // handled in onMessage; avoid unhandled rejection while queued
   } catch {}
 }
+
+const seenWaPhash=[]; // V2.53 perceptual dedupe (thumbnail vs full = same photo, sizes differ)
+async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);const c=createCanvas(9,8),x=c.getContext('2d');x.drawImage(img,0,0,9,8);const d=x.getImageData(0,0,9,8).data;let bits='';for(let r=0;r<8;r++)for(let col=0;col<8;col++){const i=(r*9+col)*4,j=i+4;const g1=d[i]*.3+d[i+1]*.59+d[i+2]*.11,g2=d[j]*.3+d[j+1]*.59+d[j+2]*.11;bits+=g1>g2?'1':'0';}return bits;}catch{return '';}}
+function ham(a,b){let n=0;for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])n++;return n;}
 const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives reconnect/new client, 1h)
 const seenWaHash = new Map();  // V2.51 dedupe: sender+sha256(file) -> ts (same photo twice within 60s = once)
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
@@ -702,8 +706,12 @@ async function onMessage(msg) {
     catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
     { const _b = m && (m.buf || (m.data ? Buffer.from(m.data, 'base64') : null));
       if (_b && _b.length) { const _h = msg.from + ':' + require('crypto').createHash('sha256').update(_b).digest('hex');
-        if (Date.now() - (seenWaHash.get(_h) || 0) < 60000) { log('♻️ duplicate file ignored (same photo within 60s) ' + number); return; }
-        seenWaHash.set(_h, Date.now()); if (seenWaHash.size > 500) for (const [k, v] of seenWaHash) if (Date.now() - v > 3600000) seenWaHash.delete(k); } }
+        if (Date.now() - (seenWaHash.get(_h) || 0) < 600000) { log('♻️ duplicate file ignored (exact) ' + number); return; }
+        seenWaHash.set(_h, Date.now());
+        const _ph = await phashOf(_b);
+        if (_ph) { const now=Date.now(); for(let i=seenWaPhash.length-1;i>=0;i--) if(now-seenWaPhash[i].ts>600000) seenWaPhash.splice(i,1);
+          if (seenWaPhash.some(e=>e.from===msg.from && ham(e.ph,_ph)<=6)) { log('♻️ duplicate photo ignored (perceptual, thumbnail/full) ' + number); return; }
+          seenWaPhash.push({from:msg.from,ph:_ph,ts:now}); } } }
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
@@ -904,6 +912,22 @@ async function shrinkImage(buf, mime) {
     return { buf: c.toBuffer('image/jpeg', 82), mime: 'image/jpeg' };
   } catch { return { buf, mime }; }
 }
+
+async function cropCard(buf,mime){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
+ const W=Math.min(800,img.width),H=Math.max(1,Math.round(img.height*W/img.width));const c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0,W,H);
+ const d=x.getImageData(0,0,W,H).data;const corner=(cx,cy)=>{const i=(cy*W+cx)*4;return[d[i],d[i+1],d[i+2]];};
+ const cs=[corner(2,2),corner(W-3,2),corner(2,H-3),corner(W-3,H-3)];
+ let minX=W,minY=H,maxX=0,maxY=0,cnt=0;
+ for(let yy=0;yy<H;yy+=2)for(let xx=0;xx<W;xx+=2){const i=(yy*W+xx)*4;const dist=Math.min(...cs.map(k=>Math.abs(d[i]-k[0])+Math.abs(d[i+1]-k[1])+Math.abs(d[i+2]-k[2])));
+  if(dist>70){cnt++;if(xx<minX)minX=xx;if(xx>maxX)maxX=xx;if(yy<minY)minY=yy;if(yy>maxY)maxY=yy;}}
+ if(!cnt||maxX-minX<W*.3||maxY-minY<H*.2) return {buf,mime};
+ const pad=8;minX=Math.max(0,minX-pad);minY=Math.max(0,minY-pad);maxX=Math.min(W-1,maxX+pad);maxY=Math.min(H-1,maxY+pad);
+ // enforce card aspect 85.6/53.98 by expanding shorter side
+ let bw=maxX-minX,bh=maxY-minY;const R=85.6/53.98;
+ if(bw/bh<R){const nw=bh*R;minX=Math.max(0,minX-(nw-bw)/2);bw=Math.min(W-minX,nw);}else{const nh=bw/R;minY=Math.max(0,minY-(nh-bh)/2);bh=Math.min(H-minY,nh);}
+ const sx=img.width/W,sy=img.height/H;const ow=Math.round(bw*sx),oh=Math.round(bh*sy);
+ const o=createCanvas(ow,oh);o.getContext('2d').drawImage(img,minX*sx,minY*sy,bw*sx,bh*sy,0,0,ow,oh);
+ return {buf:o.toBuffer('image/jpeg',88),mime:'image/jpeg'};}catch{return {buf,mime};}}
 async function combineAadhaarPdf(images) {
   const imgs = (images || []).filter((i) => i && i.buf && i.buf.length).slice(0, 2);   // front, back
   if (!imgs.length) return null;
@@ -914,7 +938,7 @@ async function combineAadhaarPdf(images) {
   const slots = imgs.length === 1 ? [[36, 36, pw - 72, ph - 72]]
     : [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];   // front top, back bottom
   for (let i = 0; i < imgs.length; i++) {
-    const s = await shrinkImage(imgs[i].buf, imgs[i].mime);
+    const cr = await cropCard(imgs[i].buf, imgs[i].mime); const s = await shrinkImage(cr.buf, cr.mime);
     const img = /png/i.test(s.mime) ? await pdf.embedPng(s.buf) : await pdf.embedJpg(s.buf);
     const [x, y, w, h] = slots[i];
     const k = Math.min(w / img.width, h / img.height);
@@ -1047,6 +1071,9 @@ async function deliverOwnerDocs(docs) {
           if (!r.ok) throw new Error('download HTTP ' + r.status + ' for ' + key);
           files.push({ key, name: String(key).split('/').pop(), mime: r.headers.get('content-type') || 'application/octet-stream', buf: Buffer.from(await r.arrayBuffer()) });
         }
+        { const keep=[]; for(const f of files){ let dup=-1; if(/^image\//.test(f.mime)){ const ph=await phashOf(f.buf); f._ph=ph; dup=keep.findIndex(k=>k._ph&&ph&&ham(k._ph,ph)<=6); }
+            if(dup>=0){ if(f.buf.length>keep[dup].buf.length) keep[dup]=f; log('♻️ bundle duplicate photo dropped (perceptual, kept larger)'); } else keep.push(f); }
+          files.length=0; files.push(...keep); }
         if (TG.running && TG.owner) {
           await tgSendText(TG.owner, d.text || 'New documents received');
           for (const f of files) { await tgSendDocument(TG.owner, f.buf, f.name, ''); await sleep(400); }
