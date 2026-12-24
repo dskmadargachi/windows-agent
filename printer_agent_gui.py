@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.67"
+APP_VERSION = "2.68"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -387,9 +387,13 @@ def make_thumb_bytes(path, name):
         if x in IMG or x in ("bmp", "tif", "tiff", "gif"):
             from PIL import Image, ImageOps
             import io
-            im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-            im.thumbnail((240, 240))
-            buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); return buf.getvalue()
+            with Image.open(path) as _src:
+                im = ImageOps.exif_transpose(_src).convert("RGB")
+            try:
+                im.thumbnail((240, 240))
+                buf = io.BytesIO(); im.save(buf, "JPEG", quality=72); return buf.getvalue()
+            finally:
+                im.close()
     except Exception:
         return None
     return None
@@ -429,18 +433,21 @@ def render_viewer_page(path, name, page=0, width=1500):
     elif x in IMG or x in ("bmp", "tif", "tiff", "gif"):
         from PIL import Image, ImageOps
         import io
-        im0 = Image.open(path)
-        frames = getattr(im0, "n_frames", 1) or 1
-        i = max(0, min(int(page or 0), frames - 1))
-        if frames > 1: im0.seek(i)
-        im = ImageOps.exif_transpose(im0).convert("RGB")
-        im.thumbnail((int(width), int(width * 1.6)))
-        buf = io.BytesIO(); im.save(buf, "JPEG", quality=74 if width <= 900 else 85)
-        out = ("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i)
+        with Image.open(path) as im0:
+            frames = getattr(im0, "n_frames", 1) or 1
+            i = max(0, min(int(page or 0), frames - 1))
+            if frames > 1: im0.seek(i)
+            im = ImageOps.exif_transpose(im0).convert("RGB")
+        try:
+            im.thumbnail((int(width), int(width * 1.6)))
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=74 if width <= 900 else 85)
+            out = ("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i)
+        finally:
+            im.close()
     else:
         raise ValueError("Preview is available for PDF and image files only.")
     with _VIEWER_PAGE_LOCK:
-        if len(_VIEWER_PAGE_CACHE) > 48: _VIEWER_PAGE_CACHE.clear()
+        while len(_VIEWER_PAGE_CACHE) >= 48: _VIEWER_PAGE_CACHE.pop(next(iter(_VIEWER_PAGE_CACHE)), None)
         _VIEWER_PAGE_CACHE[ckey] = out
     return out
 
@@ -2390,7 +2397,7 @@ class WaBridge:
         self.want = False
         self.state = "stopped"          # stopped starting qr authenticated ready disconnected error | missing problems: no_script no_node no_modules no_key
         self.qr = ""; self.qr_img = ""; self.number = ""
-        self.lines = deque(maxlen=400)
+        self.lines = deque(maxlen=300)
         self.tg_fn = None; self.on_tgcmd = None; self.on_tgowner = None
         self.tg_state = "off"; self.tg_user = ""; self.tg_err = ""       # Telegram runs inside the same bot process
         self.payload_fn = None          # set by Api: returns the shop switch + custom messages for the bot
@@ -10342,7 +10349,7 @@ let active=true,tick=null,busy=false;
 /* ---------- Wi-Fi Share (v2.35) ---------- */
 let wifiSel="",wifiSig="",wifiMsgSeq=0,wifiBusy=false,custSig="",custReqSig="";
 function fmtSize(n){n=+n||0;if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB"}
-async function wifiPoll(){if(!A()||!A().wifi_state)return;try{renderWifi(await A().wifi_state())}catch(e){}}
+let _wifiTick=0;async function wifiPoll(){if(document.hidden)return;if(typeof tab!=="undefined"&&tab!=="cyber"&&(++_wifiTick%10))return;if(!A()||!A().wifi_state)return;try{renderWifi(await A().wifi_state())}catch(e){}}
 function wifiQueueHtml(q,kind){
   return (q||[]).map(it=>{
     const done=it.status==="complete",pct=done?100:(it.percent||0);
@@ -11087,7 +11094,7 @@ const _render=window.render;
 if(typeof _render==="function"){window.render=function(){_render();syncHeader()}}
 const _showTab=window.showTab;
 if(typeof _showTab==="function"){window.showTab=function(t){_showTab(t);syncHeader()}}
-setInterval(syncHeader,1500);syncHeader();
+setInterval(()=>{if(!document.hidden)syncHeader()},1500);syncHeader();
 /* counter sub-tabs */
 function ncSub(k){
   document.querySelectorAll("#ncSubtabs button").forEach(b=>b.classList.toggle("on",b.dataset.ncsub===k));
@@ -11110,7 +11117,7 @@ function applyStFilter(){
 }
 if($("ncStFilters"))$("ncStFilters").onclick=e=>{const b=e.target.closest("[data-stf]");if(!b)return;stFilter=b.dataset.stf;
   document.querySelectorAll("#ncStFilters button").forEach(x=>x.classList.toggle("on",x===b));applyStFilter()};
-setInterval(applyStFilter,2000);
+setInterval(()=>{if(!document.hidden&&typeof tab!=="undefined"&&tab==="counter")applyStFilter()},2000);
 /* manual print dropzone + stepper */
 const drop=$("ncDrop"),files=$("ncFiles");
 function dropList(){const l=$("ncDropList");if(l)l.textContent=files.files.length?[...files.files].map(f=>f.name).join(", "):""}
@@ -11156,7 +11163,7 @@ function runSearch(){
   res.classList.remove("hidden");
   res.querySelectorAll("[data-sr]").forEach(b=>b.onclick=()=>{res.classList.add("hidden");inp.value="";items[+b.dataset.sr].go()});
 }
-if(inp){inp.addEventListener("input",runSearch);
+if(inp){let _srT=null;inp.addEventListener("input",()=>{clearTimeout(_srT);_srT=setTimeout(runSearch,150)});
   inp.addEventListener("keydown",e=>{if(e.key==="Enter"){const f=res.querySelector("[data-sr]");if(f)f.click()}
     if(e.key==="Escape"){res.classList.add("hidden");inp.blur()}});
   document.addEventListener("click",e=>{if(!e.target.closest(".tb-search"))res.classList.add("hidden")});
@@ -11237,7 +11244,7 @@ function icon(e){var v=M[e],name=typeof v==="string"?v:v[0],s=document.createEle
   if(typeof v!=="string")s.style.color=v[1];u.setAttribute("href","#i-"+name);u.setAttributeNS(XL,"xlink:href","#i-"+name);s.appendChild(u);return s}
 function fix(t){var s=t.nodeValue;re.lastIndex=0;if(!re.test(s)||skipped(t))return;re.lastIndex=0;
   var f=document.createDocumentFragment(),last=0,m;while((m=re.exec(s))){if(m.index>last)f.appendChild(document.createTextNode(s.slice(last,m.index)));f.appendChild(icon(m[1]));last=m.index+m[0].length}
-  if(last<s.length)f.appendChild(document.createTextNode(s.slice(last)));t.parentNode.replaceChild(f,t)}
+  if(last<s.length)f.appendChild(document.createTextNode(s.slice(last)));if(t.parentNode)t.parentNode.replaceChild(f,t)}
 function scan(root){if(!root)return;if(root.nodeType===3){fix(root);return}if(root.nodeType!==1&&root.nodeType!==11)return;
   var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null),list=[],n;while((n=w.nextNode()))list.push(n);for(var i=0;i<list.length;i++)fix(list[i])}
 var q=[],pend=false,mo=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];

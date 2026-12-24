@@ -433,6 +433,15 @@ async function pdfUnlock(buf, password) {                              // -> unl
 const LOCK_TTL = 15 * 60 * 1000, LOCK_TRIES = 5, LOCK_MAX_FILES = 3;
 const lockPending = new Map();                                         // customer -> { items: [{ buf, name, mime }], tries, ts }
 setInterval(() => { const t = Date.now(); for (const [k, v] of lockPending) if (t - v.ts > LOCK_TTL) lockPending.delete(k); }, 60000).unref();
+/* v2.68 RAM: prune per-customer caches hourly so 24/7 running never grows them without bound */
+setInterval(() => { const now = Date.now(), H = 3600000;
+  for (const [k, v] of closedSeen) if (now - v > 24 * H) closedSeen.delete(k);
+  for (const [k, v] of waAcked) if (now - v > H) waAcked.delete(k);
+  for (const [k, v] of aiHits) { const a = (v || []).filter(t => now - t < H); if (a.length) aiHits.set(k, a); else aiHits.delete(k); }
+  for (const [k, v] of aiOrderAt) if (now - v > 24 * H) aiOrderAt.delete(k);
+  if (phoneCache.size > 500) phoneCache.clear();
+  if (portalAutoDone.size > 500) portalAutoDone.clear();
+}, 3600000).unref();
 // Document-type password hint (V2.14, mirrors website pdf-password-hints.js):
 // only e-Aadhaar/e-PAN patterns are stated as fact; ITR/bank are "usually";
 // WB certificates etc. normally have no password, so say that instead.
