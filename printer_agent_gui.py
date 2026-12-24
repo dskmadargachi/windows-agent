@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.66"
+APP_VERSION = "2.67"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -9501,6 +9501,38 @@ footer{padding:8px 22px;font-size:11.5px;background:var(--card)}
 @media(max-width:1080px){.tb-search{display:none}.nc-daily{grid-template-columns:1fr}.rgrid,.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-height:780px){.side{padding-top:11px}.brand{padding-bottom:9px;margin-bottom:7px}.tab{padding-top:8px;padding-bottom:8px}.poster.compact{padding:9px 11px;margin-top:8px}.sidecard{padding:10px}.side .pause{padding:10px;margin-top:8px}.syncnow,.toolsbtn{padding:8px}.ib{height:34px}.sidefoot{display:none}}
 
+/* ===== v2.67 refine: de-duplicate, premium icons, subtabs, log drawer ===== */
+.side{width:228px;padding:14px 11px 10px}
+.brand h1{font-size:15px;white-space:nowrap}.brand .ver{font-size:10px;padding:1px 5px}.tab{gap:8px;padding:9px 10px;font-size:13.5px}.tab .vi{width:17px;height:17px;stroke-width:1.75}
+.navpill{flex-shrink:0;margin-left:auto;min-width:22px;text-align:center;padding:2px 7px;border-radius:999px;background:rgba(249,115,22,.18);color:#fdba74;font-size:11px;font-weight:800}
+#chip,.sidefoot{display:none!important}
+.poster.compact{padding:9px 11px}.sidecard{padding:10px}
+.syncnow{display:flex;align-items:center;gap:7px}.synclast{display:inline}
+.topbar{height:52px;min-height:52px;padding:6px 14px}
+footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
+.page{padding:14px}.card{padding:16px 18px}.wa-grid,.rgrid,.grid{gap:14px}
+.vi{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ch .ci{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#fff7ed,#ffedd5);color:#c2410c;display:grid;place-items:center;flex:none}
+[data-theme=dark] .ch .ci{background:linear-gradient(135deg,#431407,#7c2d12);color:#fdba74}
+.cy-strip{font-size:12.5px;color:var(--mute);background:var(--card);border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;margin-bottom:10px}
+[data-theme=dark] .cy-strip{border-color:var(--line)}
+.cy-tile{padding:14px;border:1px solid #e2e8f0;border-radius:13px;min-height:104px}
+.cy-tile:hover{transform:translateY(-1px);box-shadow:0 8px 20px -12px rgba(0,0,0,.25)}
+.cy-tile b{padding-right:28px;font-size:14.5px}
+.cy-tile .ci{width:40px;height:40px;border-radius:12px;color:var(--g2,#c2410c);background:color-mix(in srgb,var(--g1,#f97316) 14%,#fff);box-shadow:none}
+.cy-tile .ci .vi{width:21px;height:21px}
+.cy-fav{top:6px;right:6px;width:24px;height:24px;padding:2px}
+.subtabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px;width:fit-content;max-width:100%;overflow-x:auto;margin:0 0 12px}
+.subtabs button{border:0;background:none;padding:7px 15px;border-radius:999px;font:inherit;font-size:12.5px;font-weight:750;color:var(--mute);white-space:nowrap;cursor:pointer}
+.subtabs button.on{background:#f97316;color:#fff}
+.subpanel.hidden{display:none!important}
+.ld-body{height:205px;max-height:220px;overflow:auto}
+#log{font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.55;white-space:pre-wrap}
+.ld-filters button{white-space:nowrap}
+#ldCopy{color:#c2410c;font-weight:800}
+.hidden-card{display:none!important}
+
+
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol><symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M3 12h18"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8" cy="11" r="2.2"/><path d="M5.5 17c.6-1.6 1.5-2.4 2.5-2.4s1.9.8 2.5 2.4M14.5 9.5h4M14.5 13h4"/></symbol><symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></symbol><symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 4v4a4 4 0 0 1-4 4H8.5M18 20v-4a4 4 0 0 0-4-4"/></symbol><symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
@@ -9673,7 +9705,7 @@ footer{padding:8px 22px;font-size:11.5px;background:var(--card)}
   <div class="card glass fade">
     <div class="ch"><span class="ci">🖨</span><div><h2>Printer Profiles</h2><p>Set once — every job auto-uses its profile. Colour, photo, passport and ID each have their own setup.</p></div></div>
     <div class="grid" id="grid"></div>
-    <div class="btnbar"><button class="btn pri" id="bSave">💾 Save Settings</button><button class="btn go" id="bSync">🔄 Sync Now</button><button class="btn" id="bAuto">✨ Auto-detect Printers</button><button class="btn" id="bRef">📋 Refresh Printer List</button><button class="btn" id="bPoster">⬇ Open QR Poster</button></div>
+    <div class="btnbar"><button class="btn pri" id="bSave">💾 Save Settings</button><button class="btn" id="bAuto">✨ Auto-detect Printers</button><button class="btn" id="bRef">📋 Refresh Printer List</button></div>
   </div>
   <div class="card glass fade" style="margin-top:14px">
     <div class="ch"><span class="ci">⚡</span><div><h2>Smart Auto-Print Rules</h2><p>Decide what the agent does by itself and what waits for you</p></div></div>
@@ -9746,9 +9778,9 @@ footer{padding:8px 22px;font-size:11.5px;background:var(--card)}
 
 
   <div class="page hidden" id="pCyber">
-   <div class="cy-hero"><div><h2>Cyber Tools <span class="cy-hero-sub">100% Offline Tools</span></h2><p><b>27 counter tools</b> — print, scan, cards, photo, PDF, Wi-Fi Share. Files stay on this PC · Results: <b>Downloads\RajeshCyberTools</b></p></div><div class="cy-hero-badge">27<small>tools</small></div></div>
+   <div class="cy-strip">100% Offline &nbsp;•&nbsp; Customer files stay on this PC &nbsp;•&nbsp; Output: <b>Downloads\RajeshCyberTools</b> &nbsp;•&nbsp; Search tools from the top search bar</div>
    <div id="cyHome">
-    <div class="cy-search"><svg class="vi"><use href="#i-compass"/></svg><input id="cySearch" type="search" placeholder="Search a tool — try: scan, PVC, split, watermark, Wi-Fi…" autocomplete="off"><button class="btn sm hidden" id="cySearchClear">Clear</button></div>
+    <div class="hidden"><input id="cySearch" type="search" autocomplete="off"><button class="hidden" id="cySearchClear">Clear</button></div>
     <div class="cy-cats" id="cyCats"></div>
     <div id="cyGrid" class="cy-grid"></div>
     <p class="hint hidden" id="cyNoResult">No tool found. Try “PDF”, “photo”, “card” or “print”.</p>
@@ -9829,7 +9861,7 @@ footer{padding:8px 22px;font-size:11.5px;background:var(--card)}
 <section class="logdrawer" id="logDrawer">
  <div class="ld-head">
   <button class="ld-toggle" id="ldToggle" aria-expanded="false"><svg class="vi"><use href="#i-receipt"/></svg> Activity Log <span class="ld-count" id="ldCount"></span><span class="ld-chev" id="ldChev">Expand ^</span></button>
-  <div class="ld-filters" id="ldFilters"><button data-logf="all" class="on">All Events</button><button data-logf="print">Print Jobs</button><button data-logf="bot">Bot Logs</button><button data-logf="error">Errors</button></div>
+  <div class="ld-filters" id="ldFilters"><button data-logf="all" class="on">All</button><button data-logf="print">Print Jobs</button><button data-logf="bot">Bot Logs</button><button data-logf="msg">Messages</button><button data-logf="error">Errors</button><button id="ldCopy" type="button">Copy Log</button><button id="ldClear" type="button">Clear</button></div>
  </div>
  <div class="ld-body hidden" id="ldBody"><div id="log"></div></div>
 </section>
@@ -10232,10 +10264,10 @@ $("swP2p").onclick=()=>call("set_pref","p2p_receiver",S.prefs.p2p_receiver===fal
 $("segBot").onclick=e=>{const b=e.target.closest("[data-v]");if(b)call("set_flag","wabot",b.dataset.v)};
 $("bSave").onclick=async()=>{await call("save_all");toast("✔ Settings saved")};
 let wasSyncing=false;async function doSync(){const b=$("bSyncSide");if(b.disabled)return;b.disabled=true;b.classList.add("spin");b.lastChild.textContent=" Syncing…";const r=await call("sync_now");if(r&&r.syncing===false){b.disabled=false;b.classList.remove("spin");b.lastChild.textContent=" Sync Now"}}
-$("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
+if($("bSync"))$("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
 $("bRef").onclick=async()=>{await call("refresh_printers");toast("Printer list refreshed")};
 $("bAuto").onclick=async()=>{toast("Reading printer capabilities from Windows…");const r=await call("auto_detect");toast(r&&r.msg||"Auto-detect finished")};
-$("bPoster").onclick=()=>call("open_poster");
+if($("bPoster"))$("bPoster").onclick=()=>call("open_poster");
 $("sidePoster").onclick=()=>{const d=document.createElement("div");d.className="ov";d.innerHTML='<div class="modal posterbig"><h3>Scan to Print</h3><p>Upload from your phone \u00b7 Pay UPI or cash \u00b7 Collect your print at the counter</p><img alt="QR code for rajeshshop.in" src="'+$("sidePoster").querySelector("img").src+'"><b style="font-size:19px">rajeshshop.in</b><p style="margin-top:2px">Digital Seva Kendra</p><div class="btnbar" style="justify-content:center"><button class="btn pri" id="posterOpen">Open / Print poster</button><button class="btn" id="posterClose">Close</button></div></div>';document.body.appendChild(d);d.onclick=e=>{if(e.target===d)d.remove()};d.querySelector("#posterClose").onclick=()=>d.remove();d.querySelector("#posterOpen").onclick=()=>call("open_poster")};
 $("bPause").onclick=()=>call("toggle_pause");
 const STATE_UI={Online:["● Printer Ready","ok"],Printing:["● Printing…","info"],Offline:["● Printer Offline","bad"],Error:["● Printer Error","warn"]};
@@ -11001,8 +11033,10 @@ if(window.pywebview&&window.pywebview.api)boot();else window.addEventListener("p
 const TITLES={queue:"Live Queue",counter:"Counter & Dashboard",wa:"WhatsApp & Telegram",rules:"Printers & Rules",cyber:"Cyber Tools"};
 let logFilter="all";
 window.filterLogLines=function(lines){
+  const bot=(typeof S!=="undefined"&&S&&S.wa&&S.wa.log)?S.wa.log.map(x=>"[bot] "+(Array.isArray(x)?x[0]:x)):[];
+  lines=(window.__ldCleared?lines.slice(window.__ldCleared):lines).concat(bot);
   const f=logFilter;if(f==="all")return lines.join("\n");
-  const rx={error:/⚠|❌|error|fail|problem|offline|rejected/i,bot:/whatsapp|telegram|\bbot\b|wa[: ]/i,print:/print|job|order|cash|queue|page|printer/i}[f];
+  const rx={error:/⚠|❌|error|fail|problem|offline|rejected/i,bot:/^\[bot\]|whatsapp|telegram|\bbot\b|wa[: ]/i,msg:/message|msg|sent|reply|customer/i,print:/print|job|order|cash|queue|page|printer/i}[f];
   const out=lines.filter(l=>rx.test(l));
   return out.length?out.join("\n"):"No "+f+" events in the recent log.";
 };
@@ -11038,7 +11072,7 @@ function syncHeader(){
   const pr=S.printers||[],role=(S.roles&&(S.roles.bw||S.roles.color))||"";
   const on=pr.filter(x=>x.state==="Online"||x.state==="Printing");
   $("hdrPrinterV").textContent=role||(on[0]&&on[0].name)||(pr[0]&&pr[0].name)||"No printer";
-  $("navPrinters").textContent=pr.length?(on.length+" Connected"):"0 Connected";
+  $("navPrinters").textContent=pr.length?String(on.length):"0";$("navPrinters").title=on.length+" printer(s) connected";
   /* counter visitor KPI mirrors the Visitors card */
   if($("ncKVToday")){$("ncKVToday").textContent=$("ncVToday").textContent;
     $("ncKVSub").textContent="Today · 7 days "+$("ncVWeek").textContent+" · Total "+$("ncVTotal").textContent}
@@ -11130,6 +11164,64 @@ if(inp){inp.addEventListener("input",runSearch);
     if((e.ctrlKey||e.metaKey)&&(e.key.toLowerCase()==="f"||e.key.toLowerCase()==="k")){e.preventDefault();inp.focus();inp.select()}
   });
 }
+})();
+</script>
+
+<script>
+/* v2.67 refine wiring — UI only, existing handlers/state untouched */
+(function(){
+function cardBy(h){return [...document.querySelectorAll("#pWa .card,#pRules .card")].find(c=>{const x=c.querySelector("h2");return x&&x.textContent.trim()===h})}
+function subtabs(pageId,defs){
+  const page=document.getElementById(pageId);if(!page||page.querySelector(".subtabs"))return;
+  const bar=document.createElement("div");bar.className="subtabs";
+  bar.innerHTML=defs.map((d,i)=>'<button data-sub="'+d[0]+'" class="'+(i?"":"on")+'">'+d[1]+'</button>').join("");
+  const head=page.querySelector(".pagehead");head.after(bar);
+  const panels={};
+  defs.forEach((d,i)=>{const p=document.createElement("div");p.className="subpanel"+(i?" hidden":"");p.dataset.subpanel=d[0];bar.after(p);panels[d[0]]=p;
+    d[2].forEach(el=>{if(el)panels[d[0]].appendChild(el)})});
+  // move panels in order after bar
+  defs.forEach(d=>bar.parentNode.insertBefore(panels[d[0]],bar.nextSibling.nextSibling||null));
+  bar.onclick=e=>{const b=e.target.closest("[data-sub]");if(!b)return;
+    bar.querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));
+    defs.forEach(d=>panels[d[0]].classList.toggle("hidden",d[0]!==b.dataset.sub))};
+}
+/* hide duplicates (DOM kept so existing switches/handlers keep working) */
+const shop=cardBy("Shop Open / Closed");if(shop)shop.classList.add("hidden-card");
+const botlog=cardBy("Bot log");if(botlog)botlog.classList.add("hidden-card");
+/* WhatsApp & Telegram subtabs: regroup existing cards/sections */
+(function(){
+  const page=document.getElementById("pWa");if(!page)return;
+  const sects=[...page.querySelectorAll(".bot-sect")],grids=[...page.querySelectorAll(".wa-grid")];
+  const waCards=grids[0]?[...grids[0].children]:[],tgCards=grids[1]?[...grids[1].children]:[];
+  const pick=(arr,h)=>arr.find(c=>{const x=c.querySelector("h2");return x&&x.textContent.trim()===h});
+  const conn=document.createElement("div");conn.className="wa-grid";
+  [pick(waCards,"WhatsApp Bot & Connection"),pick(tgCards,"Telegram Bot & Connection"),pick(tgCards,"Owner (You)"),pick(waCards,"Today's WhatsApp Orders")].forEach(c=>{if(c)conn.appendChild(c)});
+  const auto=document.createElement("div");auto.className="wa-grid";
+  [pick(waCards,"Messages Sent to Customers"),pick(waCards,"End-of-Day Report")].forEach(c=>{if(c)auto.appendChild(c)});
+  const setup=document.createElement("div");setup.className="wa-grid";
+  [pick(waCards,"How a customer order flows"),pick(tgCards,"Set up in 2 minutes"),pick(tgCards,"Owner commands")].forEach(c=>{if(c)setup.appendChild(c)});
+  subtabs("pWa",[["conn","Connections & Stats",[conn]],["auto","Auto-Replies & Report",[auto]],["setup","Setup Guide & Commands",[setup]]]);
+  sects.forEach(x=>x.remove());grids.forEach(x=>x.remove());
+})();
+/* Printers & Rules subtabs */
+(function(){
+  const prof=cardBy("Printer Profiles"),rules=cardBy("Smart Auto-Print Rules");
+  subtabs("pRules",[["profiles","Printer Profiles",[prof]],["rules","Smart Auto-Print Rules",[rules]]]);
+})();
+/* global search filters Cyber Tools when on that tab */
+const hdr=document.getElementById("hdrSearch");
+if(hdr)hdr.addEventListener("input",()=>{
+  if(typeof tab!=="undefined"&&tab==="cyber"){const cy=document.getElementById("cySearch");
+    if(cy){cy.value=hdr.value;cy.dispatchEvent(new Event("input",{bubbles:true}))}}
+});
+/* log drawer copy/clear */
+const cp=document.getElementById("ldCopy"),cl=document.getElementById("ldClear");
+if(cp)cp.onclick=async()=>{const t=document.getElementById("log").textContent;
+  try{await navigator.clipboard.writeText(t)}catch(e){const ta=document.createElement("textarea");ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove()}
+  cp.textContent="Copied! ✓";setTimeout(()=>cp.textContent="Copy Log",1400)};
+if(cl)cl.onclick=()=>{window.__ldCleared=(typeof S!=="undefined"&&S&&S.log)?S.log.length:0;
+  if(typeof call==="function")call("wa_log_clear");
+  const lg=document.getElementById("log");if(lg)lg.textContent="Log cleared."};
 })();
 </script>
 
