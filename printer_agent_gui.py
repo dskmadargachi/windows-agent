@@ -8880,6 +8880,7 @@ html.paused .fade,html.paused .pulse{animation:none}
 .cy-tpl{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .cy-tpl button{width:44px;height:56px;border-radius:9px;border:2px solid var(--line);cursor:pointer;color:#fff;font-weight:800;font-size:13px}
 .cy-tpl button.on{border-color:var(--ink);box-shadow:0 0 0 3px var(--orange-soft)}
+.cy-indet{animation:cyIndet 1.1s ease-in-out infinite alternate}@keyframes cyIndet{from{margin-left:0}to{margin-left:65%}}
 .cy-live{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff;color:#171410;margin-top:12px}
 .cy-live .hd{padding:16px 20px;color:#fff}
 .cy-live .bd{padding:14px 20px;font-size:13.5px;line-height:1.6;white-space:pre-wrap}
@@ -9798,6 +9799,9 @@ const CY_TOOLS=[
 let cyBuilt=false,cyTool=null,cyFiles={},cyJob=null,cyPoll=null,cyOutputs=[],cyEdits=[],cyBoxes=[],cyWords=null,cyScanPages=[],cyTpl=1,cyShop=null,cyRates={};
 const cyIcon=n=>'<svg class="vi"><use href="#i-'+n+'"/></svg>';
 function cySay(m){$("cyMsg").textContent=m||""}
+function cyProgress(on,pct){const w=$("cyProgWrap"),b=$("cyProg");if(!w||!b)return;
+  if(on){w.classList.remove("hidden");b.style.width=(pct||35)+"%";b.classList.toggle("cy-indet",!pct)}
+  else{w.classList.add("hidden");b.classList.remove("cy-indet");b.style.width="0%"}}
 function cyBuild(){
   if(cyBuilt)return;cyBuilt=true;
   $("cyGrid").innerHTML=CY_TOOLS.map(t=>
@@ -9818,7 +9822,7 @@ function cyRenderFiles(key){
 }
 async function cyPick(key,multi){
   if(!A()||!A().cyber_pick)return;
-  const r=await A().cyber_pick(!!multi);
+  cyProgress(true);const r=await A().cyber_pick(!!multi);cyProgress(false);
   if(r&&r.files&&r.files.length){cyFiles[key]=(multi?(cyFiles[key]||[]):[]).concat(r.files);cyRenderFiles(key);cyAfterPick(key)}
 }
 function cyF(id,label,inner,hint){return '<label class="cy-f">'+esc(label)+(hint?'<small>'+esc(hint)+'</small>':"")+inner+'</label>'}
@@ -9866,7 +9870,7 @@ async function cyPollJob(){
   if(!cyJob||!A())return;
   let j;try{j=await A().cyber_job(cyJob)}catch(e){return}
   if(!j)return;
-  $("cyProg").style.width=Math.max(4,j.pct||0)+"%";
+  $("cyProg").classList.remove("cy-indet");$("cyProg").style.width=Math.max(4,j.pct||0)+"%";
   if(j.state==="running"){cySay(j.msg||"Working…");return}
   clearInterval(cyPoll);cyPoll=null;
   $("cyProgWrap").classList.add("hidden");
@@ -9888,19 +9892,19 @@ function cyRenderOutputs(){
 $("cyPrintBtn").onclick=async()=>{
   const o=cyOutputs.find(x=>/\.pdf$/i.test(x.name))||cyOutputs[0];
   if(!o||!A())return;
-  cySay("Printing "+o.name+"…");
+  cySay("Printing "+o.name+"…");cyProgress(true);
   const r=await A().cyber_print(o.path,$("cyPrinter").value,$("cyColour").value==="1",$("cyDuplex").value==="1",+$("cyCopies").value||1);
-  cySay((r&&r.msg)||"Sent to printer.");
+  cyProgress(false);cySay((r&&r.msg)||"Sent to printer.");
 };
 $("cyOpenBtn").onclick=async()=>{if(cyOutputs[0]&&A())await A().cyber_open_folder(cyOutputs[0].path)};
 
 async function cyFindScanners(){
   if(!$("cyScanner")||!A()||!A().cyber_scanners)return;
-  cySay("Searching for scanners…");
-  try{const r=await A().cyber_scanners();
+  cySay("Searching for scanners…");cyProgress(true);
+  try{const r=await A().cyber_scanners();cyProgress(false);
     if(r&&r.ok&&r.scanners&&r.scanners.length){$("cyScanner").innerHTML=r.scanners.map(s=>'<option value="'+s.index+'">'+esc(s.name)+'</option>').join("");cySay(r.scanners.length+" scanner(s) found — put the paper in and press Scan page.")}
     else cySay((r&&r.msg)||"No scanner found. Turn the printer/scanner ON, check its USB/Wi-Fi, then press Find scanners again.")}
-  catch(e){cySay("Scanner search failed: "+e.message)}
+  catch(e){cyProgress(false);cySay("Scanner search failed: "+e.message)}
 }
 function cyForm(tool){
   const F=$("cyForm");let h="";
@@ -9926,9 +9930,9 @@ function cyForm(tool){
     F.innerHTML=h;cyScanPages=[];setTimeout(()=>cyFindScanners(),50); /* V2.61 auto-find, no manual press needed */
     cyActions([
       {label:"Find scanners",fn:()=>cyFindScanners()},
-      {label:"Scan page",cls:"pri",fn:async()=>{cySay("Scanning… keep the lid closed.");
+      {label:"Scan page",cls:"pri",fn:async()=>{cySay("Scanning… keep the lid closed.");cyProgress(true);
         const r=await A().cyber_scan_page({index:+cyVal("cyScanner")||0,dpi:+cyVal("cyDpi")||300,intent:+cyVal("cyIntent")||1,source:cyVal("cySource")});
-        if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, or make the PDF.")}
+        cyProgress(false);if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, or make the PDF.")}
         else cySay((r&&r.msg)||"Scan failed — check paper and scanner.")}},
       {label:"Make PDF of scanned pages",cls:"go",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName")})}]);
   }
