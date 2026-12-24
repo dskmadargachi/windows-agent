@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.62"
+APP_VERSION = "2.63"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -4485,7 +4485,7 @@ class WifiShare:
 
 
 # ------------------------------------------------------------------ Cyber Tools (v2.42)
-# The 20 offline counter tools inside the Windows Agent (owner order
+# The offline counter tools (20 + v2.63 additions) inside the Windows Agent (owner order
 # 2026-12-22, modelled on a competitor's offline toolkit; rajeshshop.in
 # branding and code, nothing of theirs copied). Everything lives in this one
 # file on purpose: the in-app updater replaces WindowsAgent.exe + the known
@@ -4519,6 +4519,12 @@ CYBER_TOOLS = [
     ("resume", "Resume Maker", "Templates, PDF + Word"),
     ("bill", "Bill Maker", "Invoices with UPI QR"),
     ("record", "Screen Recording", "Hide private areas"),
+    ("pdfsplit", "Split PDF", "Extract pages / one PDF per page"),
+    ("pdfrotate", "Rotate PDF", "Fix sideways pages"),
+    ("pdflock", "Lock / Unlock PDF", "Password protect or remove"),
+    ("watermark", "Watermark", "Name / COPY text on PDF"),
+    ("joiner", "Photo + Sign Joiner", "Photo and signature in one image"),
+    ("visiting", "Visiting Card", "10 cards on one A4 sheet"),
 ]
 CYBER_TOOL_IDS = {t[0] for t in CYBER_TOOLS}
 CARD_W_MM, CARD_H_MM = 85.6, 53.98          # CR80 card, same as the website cards tool
@@ -5071,6 +5077,74 @@ def _cy_sign_clean(img):
 
 
 # ---- card / document auto-crop (pure Pillow; no OpenCV in the EXE) ----
+# Same card types + front/back regions as the website PVC tool (cards.js T):
+# F/B = [x, y, w, h] fractions of the page. PVC size 85.60 x 53.98 mm.
+CY_CARD_TYPES = {
+    "ration":   {"F": (.04, .50, .45, .46), "B": (.51, .50, .45, .46), "inset": .004},
+    "aadhaar":  {"F": (.03, .55, .46, .40), "B": (.51, .55, .46, .40), "inset": .003, "tight": 1},
+    "pan":      {"F": (0, 0, 1, .5), "B": (0, .5, 1, .5), "inset": 0, "blue": 1},
+    "ayushman": {"F": (0, 0, 1, 1), "B": (0, 0, 1, 1), "inset": 0, "pages": 2},
+    "voter":    {"F": (.03, .03, .47, .30), "B": (.50, .03, .47, .30), "inset": .004},
+    "abc":      {"F": (.04, .03, .92, .40), "inset": .002, "one": 1},
+    "abha":     {"F": (.03, .03, .94, .45), "B": (.03, .50, .94, .45), "inset": .004},
+    "eshram":   {"F": (.03, .03, .94, .45), "B": (.03, .50, .94, .45), "inset": .004},
+}
+CY_CARD_RATIO = 85.6 / 53.98
+
+
+def _cy_fit_card(img, region, spec):
+    """Website fit(): ink-detect inside the region, then fit exact PVC ratio
+    (tight types shrink inside the ink box, others expand around it)."""
+    W, H = img.size
+    x, y, w, h = region
+    rx, ry, rw, rh = x * W, y * H, w * W, h * H
+    crop = img.crop((int(rx), int(ry), int(rx + rw), int(ry + rh)))
+    small = crop.copy()
+    small.thumbnail((600, 600))
+    px = small.load(); sw, sh = small.size
+    rows = [0] * sh; cols = [0] * sw
+    for yy in range(sh):
+        for xx in range(sw):
+            r, g, b = px[xx, yy][:3]
+            ink = (b > 90 and b > r + 25 and b > g + 10) if spec.get("blue") else (r + g + b < 690)
+            if ink:
+                rows[yy] += 1; cols[xx] += 1
+    ys = [i for i, v in enumerate(rows) if v > sw * .04]
+    xs = [i for i, v in enumerate(cols) if v > sh * .04]
+    if xs and ys and (max(xs) - min(xs)) * (max(ys) - min(ys)) > sw * sh * .08:
+        bx = rx + rw * min(xs) / sw; by = ry + rh * min(ys) / sh
+        bw = rw * (max(xs) - min(xs) + 1) / sw; bh = rh * (max(ys) - min(ys) + 1) / sh
+    else:
+        bx, by, bw, bh = rx, ry, rw, rh
+    cx, cy = bx + bw / 2, by + bh / 2
+    inset = spec.get("inset", 0) * W
+    bw -= 2 * inset; bh -= 2 * inset
+    if spec.get("tight"):
+        if bw / bh > CY_CARD_RATIO: bw = bh * CY_CARD_RATIO
+        else: bh = bw / CY_CARD_RATIO
+    else:
+        if bw / bh > CY_CARD_RATIO: bh = bw / CY_CARD_RATIO
+        else: bw = bh * CY_CARD_RATIO
+    bw = min(bw, W); bh = bw / CY_CARD_RATIO
+    if bh > H: bh = H; bw = bh * CY_CARD_RATIO
+    x0 = max(0, min(W - bw, cx - bw / 2)); y0 = max(0, min(H - bh, cy - bh / 2))
+    return img.crop((int(x0), int(y0), int(x0 + bw), int(y0 + bh)))
+
+
+def _cy_website_cards(img, card_type, page_index=0):
+    """Front/back exactly like the website: type regions + ink fit."""
+    spec = CY_CARD_TYPES.get(card_type)
+    if not spec:
+        return []
+    img = img.convert("RGB")
+    if spec.get("pages"):
+        side = "F" if page_index == 0 else "B"
+        return [_cy_fit_card(img, spec[side], spec)] if page_index < 2 else []
+    out = [_cy_fit_card(img, spec["F"], spec)]
+    if not spec.get("one") and spec.get("B"):
+        out.append(_cy_fit_card(img, spec["B"], spec))
+    return out
+
 def _cy_doc_mask(img):
     """Downscaled binary mask of 'document' vs background. Background colour is
     sampled from the corners; anything clearly different counts as document."""
@@ -5088,12 +5162,12 @@ def _cy_doc_mask(img):
     for yy in range(h):
         for xx in range(w):
             r, g, b = px[xx, yy]
-            if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 70:
+            if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 70 or (bg[0] + bg[1] + bg[2] > 660 and r + g + b < 660):
                 mp[xx, yy] = 255
     return mask, scale
 
 
-def _cy_bbox(mask, frac=0.012):
+def _cy_bbox(mask, frac=0.004):
     """Bounding box ignoring stray specks: rows/cols need frac of the width."""
     w, h = mask.size
     px = mask.load()
@@ -5117,13 +5191,13 @@ def _cy_split_bands(mask, axis):
     else:
         prof = [sum(1 for y in range(h) if px[x, y]) for x in range(w)]
         total, span = h, w
-    on = [v > total * 0.02 for v in prof]
+    on = [v > total * 0.008 for v in prof]
     bands, start = [], None
     for i, v in enumerate(on + [False]):
         if v and start is None:
             start = i
         if not v and start is not None:
-            if i - start > span * 0.12:
+            if i - start > span * 0.08:
                 bands.append((start, i))
             start = None
     return bands if len(bands) == 2 else None
@@ -5151,7 +5225,7 @@ def _cy_deskew(img, mask):
             score += run * run
         if score > best_score:
             best_score, best_angle = score, ang
-    if abs(best_angle) < 0.4:
+    if abs(best_angle) < 0.75:
         return img, 0.0
     bg = img.getpixel((2, 2)) if img.mode == "RGB" else (255, 255, 255)
     return img.rotate(best_angle, resample=Image.BICUBIC, expand=True, fillcolor=bg), best_angle
@@ -5202,39 +5276,61 @@ def _cy_crop_cards(img, log, want=2):
 
 
 def _cy_card_pdf(cards, mode):
-    """mode 'pvc': one CR80 page per side. mode 'a4': front+back large on A4
-    with cutting marks (+ small copies when mode='a4small')."""
+    """Website-identical sheets. 'pvc': one exact CR80 page per side.
+    'a4': front left + back right (x 10mm, gap 4mm, top 8mm, row gap 3.5mm,
+    up to 5 pairs per sheet) — same as cards.js makeA4. '46': 4x6 inch,
+    front above back centred — same as make46. 'a4small' adds 70% copies."""
     fitz = _cy_fitz()
     doc = fitz.open()
-    cw, ch = CARD_W_MM * 72 / 25.4, CARD_H_MM * 72 / 25.4
+    mm = 72 / 25.4
+    cw, ch = CARD_W_MM * mm, CARD_H_MM * mm
     import io as _io
 
-    def place(page, card, rect):
+    def place(page, card, rect, border=True):
         buf = _io.BytesIO()
-        card.convert("RGB").save(buf, "JPEG", quality=92)
+        card.convert("RGB").save(buf, "JPEG", quality=94)
         page.insert_image(rect, stream=buf.getvalue())
-        page.draw_rect(rect, color=(0.75, 0.75, 0.75), width=0.5)
+        if border:
+            page.draw_rect(rect, color=(0.8, 0.8, 0.8), width=0.4)
 
     if mode == "pvc":
         for card in cards:
             page = doc.new_page(width=cw, height=ch)
-            place(page, card, page.rect)
+            place(page, card, page.rect, border=False)
+        return doc
+    pairs = [(cards[i], cards[i + 1] if i + 1 < len(cards) else None)
+             for i in range(0, len(cards), 2)]
+    if mode == "46":
+        pw, ph = 4 * 72, 6 * 72
+        for front, back in pairs:
+            page = doc.new_page(width=pw, height=ph)
+            x = (pw - cw) / 2
+            if back is not None:
+                y = (ph - 2 * ch - 8 * mm) / 2
+                place(page, front, fitz.Rect(x, y, x + cw, y + ch))
+                place(page, back, fitz.Rect(x, y + ch + 8 * mm, x + cw, y + 2 * ch + 8 * mm))
+            else:
+                y = (ph - ch) / 2
+                place(page, front, fitz.Rect(x, y, x + cw, y + ch))
         return doc
     pw, ph = A4_PT
-    page = doc.new_page(width=pw, height=ph)
-    x = (pw - cw) / 2
-    y = 64
-    for card in cards[:2]:
-        place(page, card, fitz.Rect(x, y, x + cw, y + ch))
-        y += ch + 36
-    if mode == "a4small" and cards:
-        sw, sh = cw * 0.72, ch * 0.72
-        sx = (pw - 2 * sw - 24) / 2
-        for i, card in enumerate((cards * 2)[:4]):
-            cx = sx + (i % 2) * (sw + 24)
-            cy = y + 10 + (i // 2) * (sh + 24)
-            if cy + sh < ph - 40:
-                place(page, card, fitz.Rect(cx, cy, cx + sw, cy + sh))
+    for start in range(0, len(pairs), 5):
+        page = doc.new_page(width=pw, height=ph)
+        y = 8 * mm
+        for front, back in pairs[start:start + 5]:
+            place(page, front, fitz.Rect(10 * mm, y, 10 * mm + cw, y + ch))
+            if back is not None:
+                bx = 10 * mm + cw + 4 * mm
+                place(page, back, fitz.Rect(bx, y, bx + cw, y + ch))
+            y += ch + 3.5 * mm
+        if mode == "a4small" and cards:
+            sw, sh = cw * 0.7, ch * 0.7
+            sx = (pw - 2 * sw - 6 * mm) / 2
+            for i, card in enumerate((cards * 2)[:4]):
+                cx = sx + (i % 2) * (sw + 6 * mm)
+                cy = y + 4 * mm + (i // 2) * (sh + 6 * mm)
+                if cy + sh < ph - 8 * mm:
+                    place(page, card, fitz.Rect(cx, cy, cx + sw, cy + sh))
     return doc
 
 
@@ -5708,18 +5804,22 @@ class CyberTools:
     # ---------- 3 PVC / 4 Auto ID / 6 Auto Crop ----------
     def _cards_from(self, job, opts):
         files = self._files(opts)
+        card_type = str(opts.get("cardtype") or "auto").lower()
         cards = []
         for path in files:
             if _cy_is_pdf(path):
                 doc = _cy_open_pdf(path, opts.get("password") or "")
                 from PIL import Image
-                for page in doc:
+                for pi, page in enumerate(doc):
                     pix = page.get_pixmap(matrix=_cy_fitz().Matrix(300 / 72, 300 / 72), alpha=False)
                     img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                    cards.extend(_cy_crop_cards(img, self._log))
+                    got = _cy_website_cards(img, card_type, pi)
+                    cards.extend(got if got else _cy_crop_cards(img, self._log))
                 doc.close()
             else:
-                cards.extend(_cy_crop_cards(load_print_image(path), self._log))
+                img = load_print_image(path)
+                got = _cy_website_cards(img, card_type, 0)
+                cards.extend(got if got else _cy_crop_cards(img, self._log))
         if not cards:
             raise RuntimeError("No card found in the file(s).")
         return cards
@@ -5742,13 +5842,13 @@ class CyberTools:
 
     def _tool_autoid(self, job, opts):
         cards = self._cards_from(job, opts)
-        mode = "a4small" if opts.get("small") else "a4"
+        mode = "46" if str(opts.get("sheet") or "") == "46" else ("a4small" if opts.get("small") else "a4")
         doc = _cy_card_pdf(cards, mode)
         out = _cy_unique(_cy_outdir(), "id-card-a4.pdf")
         _cy_save_doc(doc, out)
         self._out(job, out, preview_doc=doc)
         doc.close()
-        return {"msg": f"ID card front/back placed on A4 at real size ({len(cards)} side(s))"
+        return {"msg": f"ID card front/back placed at real PVC size 85.6×53.98 mm ({len(cards)} side(s))"
                        + (" with small copies below." if opts.get("small") else ".")}
 
     def _tool_autocrop(self, job, opts):
@@ -5994,6 +6094,101 @@ class CyberTools:
             self._out(job, out)
             return {"msg": "Text extracted to .txt."}
         raise RuntimeError("Choose what to convert to.")
+
+
+    # ---------- v2.63 missing counter tools ----------
+    @staticmethod
+    def _cy_pages(spec, total):
+        spec=str(spec or "").strip().lower()
+        if not spec or spec=="all": return list(range(total))
+        out=[]
+        for part in spec.replace(" ","").split(","):
+            if not part: continue
+            if "-" in part:
+                a,b=part.split("-",1); a=int(a); b=int(b)
+                step=1 if b>=a else -1
+                out += list(range(a-1,b,step)) if step>0 else list(range(a-1,b-2,-1))
+            else: out.append(int(part)-1)
+        out=[i for i in out if 0<=i<total]
+        if not out: raise RuntimeError("Page number is outside this PDF. Example: 1,3,5-7")
+        return out
+    def _tool_pdfsplit(self, job, opts):
+        path=self._files(opts)[0]
+        if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
+        doc=_cy_open_pdf(path, opts.get("password") or ""); fitz=_cy_fitz(); stem=os.path.splitext(os.path.basename(path))[0]
+        pages=self._cy_pages(opts.get("pages"),len(doc)); prog=self._prog(job)
+        if opts.get("each"):
+            for n,i in enumerate(pages):
+                nd=fitz.open(); nd.insert_pdf(doc,from_page=i,to_page=i)
+                out=_cy_unique(_cy_outdir(),f"{stem}-page{i+1}.pdf"); _cy_save_doc(nd,out)
+                self._out(job,out,preview_doc=nd if n==0 else None); nd.close(); prog(n+1,len(pages),"Splitting pages…")
+            msg=f"{len(pages)} separate PDF page(s) ready."
+        else:
+            nd=fitz.open()
+            for n,i in enumerate(pages): nd.insert_pdf(doc,from_page=i,to_page=i); prog(n+1,len(pages),"Extracting pages…")
+            out=_cy_unique(_cy_outdir(),stem+"-selected-pages.pdf"); _cy_save_doc(nd,out); self._out(job,out,preview_doc=nd); nd.close()
+            msg=f"{len(pages)} selected page(s) saved in one PDF."
+        doc.close(); return {"msg":msg}
+    def _tool_pdfrotate(self, job, opts):
+        path=self._files(opts)[0]
+        if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
+        doc=_cy_open_pdf(path, opts.get("password") or ""); pages=self._cy_pages(opts.get("pages"),len(doc))
+        angle=int(opts.get("angle") or 90)%360; prog=self._prog(job)
+        for n,i in enumerate(pages): doc[i].set_rotation((doc[i].rotation+angle)%360); prog(n+1,len(pages),"Rotating pages…")
+        out=_cy_unique(_cy_outdir(),os.path.splitext(os.path.basename(path))[0]+"-rotated.pdf"); _cy_save_doc(doc,out); self._out(job,out,preview_doc=doc); doc.close()
+        return {"msg":f"{len(pages)} page(s) rotated {angle}°."}
+    def _tool_pdflock(self, job, opts):
+        path=self._files(opts)[0]
+        if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
+        mode=str(opts.get("mode") or "unlock"); pw=str(opts.get("password") or ""); newpw=str(opts.get("new_password") or "")
+        doc=_cy_open_pdf(path,pw); fitz=_cy_fitz(); stem=os.path.splitext(os.path.basename(path))[0]
+        if mode=="lock":
+            if len(newpw)<4: doc.close(); raise RuntimeError("New password must be at least 4 characters.")
+            out=_cy_unique(_cy_outdir(),stem+"-locked.pdf")
+            doc.save(out,encryption=fitz.PDF_ENCRYPT_AES_256,user_pw=newpw,owner_pw=newpw,garbage=3,deflate=True)
+            msg="PDF locked with your new password. Keep the password safe — it cannot be recovered here."
+        else:
+            out=_cy_unique(_cy_outdir(),stem+"-unlocked.pdf"); _cy_save_doc(doc,out)
+            msg="Unlocked PDF ready (password removed from this copy)."
+        self._out(job,out); doc.close(); return {"msg":msg}
+    def _tool_watermark(self, job, opts):
+        path=self._files(opts)[0]
+        if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
+        text=str(opts.get("text") or "COPY").strip()[:60] or "COPY"
+        doc=_cy_open_pdf(path, opts.get("password") or ""); prog=self._prog(job)
+        for i,page in enumerate(doc):
+            r=page.rect; size=max(28,min(72,r.width/9))
+            tw=_cy_fitz().get_text_length(text,fontname="hebo",fontsize=size)
+            page.insert_text((r.width/2-tw/2,r.height/2),text,fontsize=size,fontname="hebo",color=(0.85,0.35,0.05),fill_opacity=0.16,morph=(_cy_fitz().Point(r.width/2,r.height/2),_cy_fitz().Matrix(35)))
+            prog(i+1,len(doc),"Adding watermark…")
+        out=_cy_unique(_cy_outdir(),os.path.splitext(os.path.basename(path))[0]+"-watermark.pdf"); _cy_save_doc(doc,out); self._out(job,out,preview_doc=doc); doc.close()
+        return {"msg":f"Watermark “{text}” added to every page."}
+    def _tool_joiner(self, job, opts):
+        photo=self._files(opts,"photo")[0]; sign=self._files(opts,"sign")[0]
+        from PIL import Image
+        a=load_print_image(photo).convert("RGB"); b=load_print_image(sign).convert("RGB")
+        W=800; ah=int(a.height*W/a.width); bh=int(b.height*W/b.width)
+        a=a.resize((W,ah)); b=b.resize((W,bh))
+        canvas=Image.new("RGB",(W,ah+bh+16),"white"); canvas.paste(a,(0,0)); canvas.paste(b,(0,ah+16))
+        out=_cy_unique(_cy_outdir(),"photo-and-signature.jpg"); canvas.save(out,"JPEG",quality=92); self._out(job,out,preview_img=canvas)
+        return {"msg":"Photo + signature joined in one JPG."}
+    def _tool_visiting(self, job, opts):
+        name=str(opts.get("name") or "").strip(); shop=str(opts.get("shop") or "Digital Seva Kendra").strip()
+        phone=str(opts.get("phone") or "").strip(); addr=str(opts.get("address") or "").strip()
+        if not name: raise RuntimeError("Write the name for the visiting card.")
+        fitz=_cy_fitz(); doc=fitz.open(); page=doc.new_page(width=A4_PT[0],height=A4_PT[1])
+        cw,ch=252,144; x0,y0=28,28; gap=12
+        for r in range(5):
+            for c in range(2):
+                x=x0+c*(cw+gap); y=y0+r*(ch+gap); rect=fitz.Rect(x,y,x+cw,y+ch)
+                page.draw_rect(rect,color=(0.92,0.36,0.05),width=1.2)
+                page.draw_rect(fitz.Rect(x,y,x+cw,y+10),color=(0.92,0.36,0.05),fill=(0.92,0.36,0.05))
+                page.insert_text((x+16,y+42),name,fontsize=17,fontname="hebo",color=(0.1,0.08,0.06))
+                page.insert_text((x+16,y+64),shop,fontsize=11,fontname="hebo",color=(0.92,0.36,0.05))
+                if phone: page.insert_text((x+16,y+88),"Mobile: "+phone,fontsize=10.5)
+                if addr: page.insert_textbox(fitz.Rect(x+16,y+98,x+cw-14,y+ch-8),addr,fontsize=9.5)
+        out=_cy_unique(_cy_outdir(),"visiting-cards-10-on-a4.pdf"); _cy_save_doc(doc,out); self._out(job,out,preview_doc=doc); doc.close()
+        return {"msg":"10 visiting cards ready on one A4 sheet — print and cut."}
 
     # ---------- 8 PDF Editor ----------
     def pdf_words(self, path, page_no, password=""):
@@ -7765,13 +7960,13 @@ class Api:
                 if not node_exe():
                     self._tools_msg("", "Node.js is missing - install Node.js first (button above), then try again.")
                 elif not self._wa.install():
-                    self._tools_msg("", "Could not start npm install - is Node.js installed? See the WhatsApp tab log.")
+                    self._tools_msg("", "Could not start npm install - is Node.js installed? See the WhatsApp log above.")
                 else:
                     self._tools_msg("Installing WhatsApp parts (npm install) - a few minutes…")
                     deadline = time.time() + 900
                     while self._wa.installing and time.time() < deadline: time.sleep(1)
                     ok = os.path.isdir(os.path.join(app_dir(), "node_modules", "@whiskeysockets", "baileys"))
-                    self._tools_msg("WhatsApp parts installed." if ok else "", "" if ok else "Install did not finish - see the WhatsApp tab log, check internet, try again.")
+                    self._tools_msg("WhatsApp parts installed." if ok else "", "" if ok else "Install did not finish - see the WhatsApp log above, check internet, try again.")
             elif action == "pip":
                 pkgs = {"app_parts": ["pywebview>=5,<6", "pystray>=0.19,<1", "pillow>=10,<12"],
                         "rembg": ["rembg", "onnxruntime", "pillow"],
@@ -8062,7 +8257,7 @@ class Api:
         if not c.get("tg_pin"): c["tg_pin"] = self._new_pin()
         save_cfg(c); self._wa.push_cfg()
         msg = "Telegram bot is connecting…" if on else "Telegram bot turned off"
-        if on and not (self._wa.proc and self._wa.proc.poll() is None): msg += " (start the bot process from the WhatsApp tab first)"
+        if on and not (self._wa.proc and self._wa.proc.poll() is None): msg += " (start the bot process from WhatsApp above first)"
         return {"ok": True, "msg": msg}
 
     def tg_set_alerts(self, v):
@@ -8873,9 +9068,9 @@ html.paused .fade,html.paused .pulse{animation:none}
 .cy-files{border:1.5px dashed var(--line);border-radius:14px;padding:13px 15px;margin-bottom:12px;background:var(--card2)}
 .cy-files .fn{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;padding:4px 0;word-break:break-all}
 .cy-files .fn small{color:var(--mute);white-space:nowrap}
-#cyStageWrap{margin-top:14px}
+#cyStageWrap{margin-top:16px;background:linear-gradient(145deg,#fff7ed,#ffedd5);border:1px solid #fed7aa;border-radius:18px;padding:18px;box-shadow:0 18px 40px rgba(234,88,12,.16)}#cyStageCap{font-weight:800;margin:0 0 12px;color:#9a3412}#cyNextBar{display:flex;justify-content:flex-end;margin-top:14px}#cyNextBtn{font-size:16px;padding:12px 28px;border-radius:12px}
 #cyStage{position:relative;display:inline-block;max-width:100%;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
-#cyPreview{display:block;max-width:100%;max-height:560px}
+#cyPreview{display:block;width:100%;max-height:74vh;object-fit:contain;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(15,23,42,.22)}
 #cyOverlay{position:absolute;inset:0}
 .cy-word{position:absolute;border:1.5px solid rgba(234,88,12,.0);border-radius:3px;cursor:pointer;padding:0;background:transparent}
 .cy-word:hover{border-color:rgba(234,88,12,.9);background:rgba(234,88,12,.14)}
@@ -8898,6 +9093,22 @@ html.paused .fade,html.paused .pulse{animation:none}
 .cy-live .bd{padding:14px 20px;font-size:13.5px;line-height:1.6;white-space:pre-wrap}
 .cy-live h4{margin:12px 0 4px;font-size:12px;letter-spacing:.08em}
 input[type=range]{accent-color:var(--orange);width:100%}
+.bot-sect{display:flex;align-items:baseline;gap:12px;margin:20px 2px 12px}.bot-sect:first-of-type{margin-top:4px}.bot-sect h3{font-size:19px;margin:0}.bot-sect p{color:var(--mute);font-size:13px;margin:0}
+.cy-wifi-head{display:flex;align-items:flex-start;gap:12px}.cy-wifi-head .pagehead{flex:1;margin-bottom:14px}
+.cy-hero{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:20px 22px;border-radius:20px;margin-bottom:14px;color:#fff;background:linear-gradient(120deg,#7c2d12,#ea580c 48%,#f59e0b);box-shadow:0 14px 34px rgba(234,88,12,.28);position:relative;overflow:hidden}
+.cy-hero:after{content:"";position:absolute;inset:-60% -20%;background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.28) 50%,transparent 58%);transform:translateX(-35%);pointer-events:none}
+.cy-hero h2{font-size:28px;margin:0 0 5px;letter-spacing:-.02em}.cy-hero p{margin:0;max-width:760px;line-height:1.55;color:#fff7ed;font-size:14px}
+.cy-hero-badge{flex:none;text-align:center;font-size:28px;font-weight:900;line-height:1;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);border-radius:16px;padding:13px 16px;backdrop-filter:blur(4px);z-index:1}.cy-hero-badge small{display:block;font-size:11px;font-weight:700;margin-top:5px;text-transform:uppercase;letter-spacing:.08em}
+.cy-search{display:flex;align-items:center;gap:10px;background:var(--card);border:1.5px solid var(--line);border-radius:999px;padding:7px 8px 7px 16px;box-shadow:0 5px 18px rgba(0,0,0,.06);margin-bottom:12px}.cy-search .vi{width:20px;height:20px;color:var(--orange-d);flex:none}.cy-search input{flex:1;border:0!important;outline:0;background:transparent!important;font-size:15px;padding:8px 0!important}
+.cy-cats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}.cy-cat{border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:8px 14px;font:inherit;font-weight:750;font-size:13px;cursor:pointer}.cy-cat:hover{border-color:var(--orange)}.cy-cat.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.cy-grid{grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:13px}
+.cy-tile{position:relative;overflow:hidden;padding:17px;border-radius:18px;box-shadow:0 4px 16px rgba(0,0,0,.05);transition:transform .16s,border-color .16s,box-shadow .16s}
+.cy-tile:before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 35%,rgba(255,255,255,.35) 50%,transparent 65%);transform:translateX(-120%);transition:transform .45s;pointer-events:none}
+.cy-tile:hover{transform:translateY(-3px);box-shadow:0 13px 28px rgba(0,0,0,.12)}.cy-tile:hover:before{transform:translateX(120%)}
+.cy-tile .ci{width:50px;height:50px;border-radius:15px;color:#fff;background:linear-gradient(135deg,var(--g1,#ea580c),var(--g2,#f59e0b));box-shadow:0 8px 18px rgba(0,0,0,.18)}.cy-tile .ci .vi{width:26px;height:26px}
+.cy-tile b{font-size:15.5px}.cy-tile .cy-catlab{display:inline-block;margin-top:8px;font-size:10.5px;font-weight:850;letter-spacing:.06em;text-transform:uppercase;color:var(--orange-d);background:var(--orange-soft);padding:3px 7px;border-radius:999px}
+.cy-fav{position:absolute;top:9px;right:9px;border:0;background:transparent;color:#c7bcae;font-size:19px;cursor:pointer;line-height:1;padding:4px}.cy-fav.on{color:#f59e0b}
+@media(max-width:760px){.cy-hero{align-items:flex-start}.cy-hero-badge{display:none}}
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol><symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M3 12h18"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8" cy="11" r="2.2"/><path d="M5.5 17c.6-1.6 1.5-2.4 2.5-2.4s1.9.8 2.5 2.4M14.5 9.5h4M14.5 13h4"/></symbol><symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></symbol><symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 4v4a4 4 0 0 1-4 4H8.5M18 20v-4a4 4 0 0 0-4-4"/></symbol><symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
@@ -8905,12 +9116,10 @@ input[type=range]{accent-color:var(--orange);width:100%}
   <div class="navlabel">Menu</div>
   <nav class="tabs">
     <button class="tab on" data-t="queue"><svg class="vi"><use href="#i-clip"/></svg> Live Queue <span class="bd hidden" id="bdCash">0</span></button>
-    <button class="tab" data-t="wa"><svg class="vi"><use href="#i-chat"/></svg> WhatsApp <span class="dot" id="waDot"></span></button>
-    <button class="tab" data-t="tg"><svg class="vi"><use href="#i-send"/></svg> Telegram <span class="dot hidden" id="tgDot"></span></button>
+    <button class="tab" data-t="wa" title="WhatsApp and Telegram in one place"><svg class="vi"><use href="#i-chat"/></svg> WhatsApp &amp; Telegram <span class="dot" id="waDot" title="WhatsApp"></span><span class="dot hidden" id="tgDot" title="Telegram"></span></button>
     <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules</button>
     <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter</button>
-    <button class="tab" data-t="wifi"><svg class="vi"><use href="#i-wifi"/></svg> Wi-Fi Share <span class="bd hidden" id="bdWifi">!</span></button>
-    <button class="tab" data-t="cyber"><svg class="vi"><use href="#i-wrench"/></svg> Cyber Tools <small>20 offline</small></button>
+    <button class="tab" data-t="cyber"><svg class="vi"><use href="#i-wrench"/></svg> Cyber Tools <small>27 tools</small><span class="bd hidden" id="bdWifi">!</span></button>
   </nav>
   <button class="poster" id="sidePoster" title="Click for a bigger poster">
     <h4>Scan to Print</h4>
@@ -8949,9 +9158,10 @@ input[type=range]{accent-color:var(--orange);width:100%}
   <div class="filters" id="filters"></div>
   <div id="jobs"></div>
  </div>
- <!-- ============ TAB 2: WHATSAPP ============ -->
+ <!-- ============ TAB 2: WHATSAPP + TELEGRAM (v2.63 one place) ============ -->
  <div class="page hidden" id="pWa">
- <div class="pagehead"><h2>WhatsApp</h2><p>Shop phone link, bot messages and the daily report — all in one place.</p></div>
+ <div class="pagehead"><h2>WhatsApp &amp; Telegram</h2><p>WhatsApp shop phone, Telegram bot, messages, alerts and the daily report — all in one place.</p></div>
+ <div class="bot-sect"><h3>WhatsApp</h3></div>
  <div class="wa-grid">
 
   <div class="card glass fade s7">
@@ -9016,9 +9226,7 @@ input[type=range]{accent-color:var(--orange);width:100%}
   </div>
 
  </div>
- </div>
- <div class="page hidden" id="pTg">
- <div class="pagehead"><h2>Telegram</h2><p>Customers can order on Telegram too; you get alerts and commands.</p></div>
+ <div class="bot-sect"><h3>Telegram</h3><p>Customers can order on Telegram too; you get alerts and commands.</p></div>
  <div class="wa-grid">
 
   <div class="card glass fade s7">
@@ -9058,7 +9266,7 @@ input[type=range]{accent-color:var(--orange);width:100%}
     <div><code>/report</code><br>Today's report right now</div>
     <div><code>/help</code><br>This list</div>
    </div>
-   <div class="hint" style="margin-top:12px">💡 Customers should send files as <b>File / Document</b> (not as a compressed photo) for the best print quality. The shop messages, price reply and closed message you set on the WhatsApp tab work on Telegram too. The bot token is saved only on this PC.</div>
+   <div class="hint" style="margin-top:12px">💡 Customers should send files as <b>File / Document</b> (not as a compressed photo) for the best print quality. The shop messages, price reply and closed message you set above in WhatsApp work on Telegram too. The bot token is saved only on this PC.</div>
   </div>
 
  </div>
@@ -9151,9 +9359,37 @@ input[type=range]{accent-color:var(--orange);width:100%}
  </div>
 
 
-  <!-- ============ WI-FI SHARE (v2.35) ============ -->
-  <div class="page hidden" id="pWifi">
-   <div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div>
+  <div class="page hidden" id="pCyber">
+   <div class="cy-hero"><div><h2>Cyber Tools</h2><p><b>27 counter tools</b> in one place — print, scan, cards, photo, PDF, Wi-Fi Share and more. Customer files stay on this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div><div class="cy-hero-badge">100%<small>offline tools</small></div></div>
+   <div id="cyHome">
+    <div class="cy-search"><svg class="vi"><use href="#i-compass"/></svg><input id="cySearch" type="search" placeholder="Search a tool — try: scan, PVC, split, watermark, Wi-Fi…" autocomplete="off"><button class="btn sm hidden" id="cySearchClear">Clear</button></div>
+    <div class="cy-cats" id="cyCats"></div>
+    <div id="cyGrid" class="cy-grid"></div>
+    <p class="hint hidden" id="cyNoResult">No tool found. Try “PDF”, “photo”, “card” or “print”.</p>
+   </div>
+   <div class="card glass fade hidden" id="cyWork" style="margin-top:0">
+     <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
+       <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
+     <div id="cyForm"></div>
+     <div class="btnbar" id="cyActions"></div>
+     <div id="cyProgWrap" class="hidden"><div class="wifi-barwrap"><div class="wifi-bar" id="cyProg"></div></div></div>
+     <p class="wifi-note" id="cyMsg"></p>
+     <div id="cyStageWrap" class="hidden"><p id="cyStageCap">Preview — check it big before printing</p><div id="cyStage"><img id="cyPreview" alt=""><div id="cyOverlay"></div></div><div id="cyNextBar"><button class="btn pri" id="cyNextBtn" type="button">Next → Print</button></div></div>
+     <div id="cyOutputs"></div>
+     <div id="cyPrintRow" class="hidden">
+       <div class="cy-row">
+         <label class="cy-f">Printer<select id="cyPrinter"></select></label>
+         <label class="cy-f">Colour<select id="cyColour"><option value="1">Colour</option><option value="0">B&amp;W</option></select></label>
+         <label class="cy-f">Sides<select id="cyDuplex"><option value="0">One side</option><option value="1">Both sides</option></select></label>
+         <label class="cy-f">Copies<input type="number" id="cyCopies" value="1" min="1" max="99"></label>
+         <button class="btn pri" id="cyPrintBtn">Print result</button>
+         <button class="btn" id="cyOpenBtn">Open folder</button>
+       </div>
+     </div>
+   </div>
+  <!-- Wi-Fi Share inside Cyber Tools (v2.63) -->
+  <div class="hidden" id="cyWifi">
+   <div class="cy-wifi-head"><div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div><button class="btn sm" id="cyWifiBack">← All tools</button></div>
    <div class="card glass fade">
      <div class="ch"><span class="ci">📲</span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
      <div id="custReqs"></div>
@@ -9201,29 +9437,6 @@ input[type=range]{accent-color:var(--orange);width:100%}
    </div>
   </div>
 
-  <div class="page hidden" id="pCyber">
-   <div class="pagehead"><h2>Cyber Tools</h2><p>20 counter tools inside this Agent — <b>100% offline</b>, customer files never leave this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div>
-   <div id="cyGrid" class="cy-grid"></div>
-   <div class="card glass fade hidden" id="cyWork" style="margin-top:0">
-     <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
-       <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
-     <div id="cyForm"></div>
-     <div class="btnbar" id="cyActions"></div>
-     <div id="cyProgWrap" class="hidden"><div class="wifi-barwrap"><div class="wifi-bar" id="cyProg"></div></div></div>
-     <p class="wifi-note" id="cyMsg"></p>
-     <div id="cyStageWrap" class="hidden"><div id="cyStage"><img id="cyPreview" alt=""><div id="cyOverlay"></div></div></div>
-     <div id="cyOutputs"></div>
-     <div id="cyPrintRow" class="hidden">
-       <div class="cy-row">
-         <label class="cy-f">Printer<select id="cyPrinter"></select></label>
-         <label class="cy-f">Colour<select id="cyColour"><option value="1">Colour</option><option value="0">B&amp;W</option></select></label>
-         <label class="cy-f">Sides<select id="cyDuplex"><option value="0">One side</option><option value="1">Both sides</option></select></label>
-         <label class="cy-f">Copies<input type="number" id="cyCopies" value="1" min="1" max="99"></label>
-         <button class="btn pri" id="cyPrintBtn">Print result</button>
-         <button class="btn" id="cyOpenBtn">Open folder</button>
-       </div>
-     </div>
-   </div>
   </div>
 
 </main>
@@ -9290,7 +9503,7 @@ function popAlert(t,s){const d=document.createElement("div");d.className="alert"
 function renderTg(){
   const t=S.tg||{},on=!!t.on,st=t.state;let cls="",T,Sb;
   if(!on){T="⚪ Telegram is off";Sb="Paste the bot token, then press Save & connect"}
-  else if(!t.run){cls="warn";T="🟡 Waiting for the bot process";Sb="Open the WhatsApp tab and press Reconnect - Telegram runs inside the same bot"}
+  else if(!t.run){cls="warn";T="🟡 Waiting for the bot process";Sb="Press Reconnect in WhatsApp above - Telegram runs inside the same bot"}
   else if(st==="ready"){cls="ok";T="🟢 Online as @"+t.user;Sb="Customers can order · you receive alerts"}
   else if(st==="badtoken"){cls="bad";T="🔴 Wrong bot token";Sb="Copy the token again from @BotFather and save"}
   else if(st==="error"){cls="warn";T="🟠 Can't reach Telegram";Sb=(t.err||"Check the internet")+" · retrying every 30 s"}
@@ -9314,11 +9527,10 @@ $("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$(
   try{document.execCommand("copy");toast("🔗 Link copied")}catch(e){toast("Copy failed")}ta.remove()};
 
 /* ---------- tabs ---------- */
-function showTab(t){tab=t;["queue","wa","tg","rules","counter","wifi","cyber"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",tg:"Tg",rules:"Rules",counter:"Counter",wifi:"Wifi",cyber:"Cyber"}[k]).classList.toggle("hidden",k!==t)});
+function showTab(t){if(t==="tg")t="wa";tab=t;["queue","wa","rules","counter","cyber"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",rules:"Rules",counter:"Counter",cyber:"Cyber"}[k]).classList.toggle("hidden",k!==t)});
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
   if(t==="counter")loadNativeCounter();
-  if(t==="wifi")wifiPoll();
-  if(t==="cyber")cyBuild();
+  if(t==="cyber"){cyBuild();wifiPoll()}
   if(S)render()}
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.t));
 /* ---------- native counter (v2.7) ---------- */
@@ -9695,7 +9907,7 @@ function render(){
   {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
   syncStatus();syncP2p();                        /* the hidden P2P receiver keeps running on every tab */
   notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
-  if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="tg")renderTg();else if(tab==="rules")renderRules()}
+  if(tab==="queue")renderQueue();else if(tab==="wa"){renderWa();renderTg()}else if(tab==="rules")renderRules()}
 let active=true,tick=null,busy=false;
 
 /* ---------- Wi-Fi Share (v2.35) ---------- */
@@ -9788,38 +10000,66 @@ document.addEventListener("visibilitychange",()=>window.__setActive(!document.hi
 
 /* ---------- Cyber Tools (v2.42): 20 offline counter tools, lazy-built on first open ---------- */
 const CY_TOOLS=[
- ["print","Print","B&W / Colour / Duplex","printer"],
- ["scan","Scan","Any scanner, multi-page PDF","scan"],
- ["pvc","PVC Tool","Auto-crop ID cards for PVC","card"],
- ["autoid","Auto ID Card","Front + back on A4","card"],
- ["esign","E Sign","Verify signed PDFs","check"],
- ["autocrop","Auto Crop","Photos to clean PDF","crop"],
- ["portalpdf","Portal PDF — Under 500 KB","One PDF under the limit","doc"],
- ["pdfeditor","PDF Editor","Click text & change it","pen"],
- ["screenshot","Edit Screenshot","Change words in a picture","image"],
- ["photoprint","Photo Print","Passport sheets, AI background","image"],
- ["photosign","Photo & Sign","Exact pixel & KB","palette"],
- ["pan","PAN Tool","Photo, sign & form","file"],
- ["merge","Merge Tool","Anything to one PDF","merge"],
- ["compress","Compress","PDF & image to a size","box"],
- ["convert","Convert","JPG · PNG · PDF · Word · Excel","refresh"],
- ["miniprint","Mini Print","2–16 pages per sheet","clip"],
- ["qr","QR Generator","PNG · JPG · SVG","qr"],
- ["resume","Resume Maker","Templates, PDF + Word","doc"],
- ["bill","Bill Maker","Invoices with UPI QR","receipt"],
- ["record","Screen Recording","Hide private areas","video"]];
+ ["wifi","Wi-Fi Share","Customer QR · phone ⇄ PC files","wifi","Daily","#0284c7","#22c55e","customer qr send receive phone"],
+ ["print","Print","B&W / Colour / Duplex","printer","Daily","#ea580c","#f59e0b","xerox copy"],
+ ["scan","Scan","Any scanner, multi-page PDF / JPEG","scan","Daily","#7c3aed","#ec4899","scanner jpeg jpg"],
+ ["photoprint","Photo Print","Passport sheets, AI background","image","Photo & Card","#db2777","#f59e0b","passport photo"],
+ ["pvc","PVC Tool","Auto-crop ID cards for PVC","card","Photo & Card","#0891b2","#2563eb","aadhaar pan voter card"],
+ ["autoid","Auto ID Card","Front + back on A4","card","Photo & Card","#059669","#84cc16","aadhaar pan voter a4"],
+ ["photosign","Photo & Sign","Exact pixel & KB","palette","Photo & Card","#9333ea","#db2777","resize kb signature"],
+ ["joiner","Photo + Sign Joiner","Photo and signature in one image","merge","Photo & Card","#c026d3","#fb7185","join combine signature"],
+ ["pan","PAN Tool","Photo, sign & form","file","Photo & Card","#b45309","#ea580c","pan form"],
+ ["autocrop","Auto Crop","Photos to clean PDF","crop","PDF","#0f766e","#22c55e","document clean straighten"],
+ ["portalpdf","Portal PDF — Under 500 KB","One PDF under the limit","doc","PDF","#dc2626","#f97316","upload size kb"],
+ ["merge","Merge Tool","Anything to one PDF","merge","PDF","#2563eb","#06b6d4","join combine"],
+ ["pdfsplit","Split PDF","Extract pages / one PDF per page","clip","PDF","#4f46e5","#06b6d4","separate extract pages"],
+ ["pdfrotate","Rotate PDF","Fix sideways pages","refresh","PDF","#0891b2","#22c55e","turn sideways"],
+ ["compress","Compress","PDF & image to a size","box","PDF","#ea580c","#dc2626","kb size small"],
+ ["convert","Convert","JPG · PNG · PDF · Word · Excel","refresh","PDF","#7c3aed","#2563eb","jpg png word excel"],
+ ["pdfeditor","PDF Editor","Click text & change it","pen","PDF","#be123c","#f97316","edit text"],
+ ["pdflock","Lock / Unlock PDF","Password protect or remove","lock","PDF","#334155","#ea580c","password protect unlock"],
+ ["watermark","Watermark","Name / COPY text on PDF","spark","PDF","#9333ea","#f59e0b","copy stamp name"],
+ ["esign","E Sign","Verify signed PDFs","check","PDF","#15803d","#65a30d","digital signature verify"],
+ ["miniprint","Mini Print","2–16 pages per sheet","clip","Daily","#0369a1","#38bdf8","n-up sheet"],
+ ["screenshot","Edit Screenshot","Change words in a picture","image","More","#db2777","#7c3aed","ocr picture text"],
+ ["qr","QR Generator","PNG · JPG · SVG","qr","Business","#111827","#ea580c","upi link code"],
+ ["resume","Resume Maker","Templates, PDF + Word","doc","Business","#2563eb","#7c3aed","cv biodata job"],
+ ["bill","Bill Maker","Invoices with UPI QR","receipt","Business","#059669","#f59e0b","invoice cash memo"],
+ ["visiting","Visiting Card","10 cards on one A4 sheet","card","Business","#b45309","#db2777","business card"],
+ ["record","Screen Recording","Hide private areas","video","More","#dc2626","#7c3aed","video record"]];
 let cyBuilt=false,cyTool=null,cyFiles={},cyJob=null,cyPoll=null,cyOutputs=[],cyEdits=[],cyBoxes=[],cyWords=null,cyScanPages=[],cyTpl=1,cyShop=null,cyRates={};
 const cyIcon=n=>'<svg class="vi"><use href="#i-'+n+'"/></svg>';
 function cySay(m){$("cyMsg").textContent=m||""}
 function cyProgress(on,pct){const w=$("cyProgWrap"),b=$("cyProg");if(!w||!b)return;
   if(on){w.classList.remove("hidden");b.style.width=(pct||35)+"%";b.classList.toggle("cy-indet",!pct)}
   else{w.classList.add("hidden");b.classList.remove("cy-indet");b.style.width="0%"}}
+let cyCat="All",cyQuery="";
+const CY_CATS=["All","Daily","Photo & Card","PDF","Business","More","★ Favourites"];
+function cyStore(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||"[]");localStorage.setItem(k,JSON.stringify(v))}catch(e){return[]}}
 function cyBuild(){
-  if(cyBuilt)return;cyBuilt=true;
-  $("cyGrid").innerHTML=CY_TOOLS.map(t=>
-    '<button class="cy-tile" data-cy="'+t[0]+'"><span class="ci">'+cyIcon(t[3])+'</span><span><b>'+esc(t[1])+'</b><small>'+esc(t[2])+'</small></span></button>').join("");
-  document.querySelectorAll("[data-cy]").forEach(b=>b.onclick=()=>cyOpen(b.dataset.cy));
+  if(cyBuilt){cyRenderGrid();return}cyBuilt=true;
+  $("cyCats").innerHTML=CY_CATS.map(c=>'<button class="cy-cat'+(c===cyCat?" on":"")+'" data-cat="'+esc(c)+'">'+esc(c)+'</button>').join("");
+  document.querySelectorAll("[data-cat]").forEach(b=>b.onclick=()=>{cyCat=b.dataset.cat;document.querySelectorAll("[data-cat]").forEach(x=>x.classList.toggle("on",x.dataset.cat===cyCat));cyRenderGrid()});
+  $("cySearch").oninput=e=>{cyQuery=e.target.value.trim().toLowerCase();$("cySearchClear").classList.toggle("hidden",!cyQuery);cyRenderGrid()};
+  $("cySearchClear").onclick=()=>{$("cySearch").value="";cyQuery="";$("cySearchClear").classList.add("hidden");cyRenderGrid();$("cySearch").focus()};
+  cyRenderGrid();
 }
+function cyRenderGrid(){
+  const favs=cyStore("cyFavs"),recent=cyStore("cyRecent");
+  let list=CY_TOOLS.filter(t=>{
+    const catOk=cyCat==="All"||(cyCat==="★ Favourites"?favs.includes(t[0]):t[4]===cyCat);
+    const qOk=!cyQuery||(t[1]+" "+t[2]+" "+t[4]+" "+(t[7]||"")).toLowerCase().includes(cyQuery);
+    return catOk&&qOk});
+  list.sort((a,b)=>((favs.includes(b[0])-favs.includes(a[0]))||(recent.indexOf(a[0])<0?99:recent.indexOf(a[0]))-(recent.indexOf(b[0])<0?99:recent.indexOf(b[0]))));
+  $("cyGrid").innerHTML=list.map(t=>
+    '<div class="cy-tile" role="button" tabindex="0" data-cy="'+t[0]+'" style="--g1:'+t[5]+';--g2:'+t[6]+'"><span class="ci">'+cyIcon(t[3])+'</span><span><b>'+esc(t[1])+'</b><small>'+esc(t[2])+'</small><span class="cy-catlab">'+esc(t[4])+'</span></span><button class="cy-fav'+(favs.includes(t[0])?" on":"")+'" data-fav="'+t[0]+'" title="Favourite">★</button></div>').join("");
+  $("cyNoResult").classList.toggle("hidden",!!list.length);
+  document.querySelectorAll("[data-cy]").forEach(b=>{
+    b.onclick=e=>{if(e.target.closest("[data-fav]"))return;cyOpen(b.dataset.cy)};
+    b.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();cyOpen(b.dataset.cy)}}});
+  document.querySelectorAll("[data-fav]").forEach(b=>b.onclick=e=>{e.stopPropagation();let f=cyStore("cyFavs");f=f.includes(b.dataset.fav)?f.filter(x=>x!==b.dataset.fav):[b.dataset.fav,...f];cyStore("cyFavs",f);cyRenderGrid()});
+}
+function cyHome(){cyTool=null;$("cyWork").classList.add("hidden");$("cyWifi").classList.add("hidden");$("cyHome").classList.remove("hidden");if(cyPoll){clearInterval(cyPoll);cyPoll=null}cyRenderGrid();window.scrollTo({top:0})}
 function cyFileBox(key,label,multiple,hint){
   return '<div class="cy-files"><div class="row" style="justify-content:space-between"><b>'+esc(label)+'</b>'+
     '<button class="btn sm" data-pick="'+key+'" data-multi="'+(multiple?1:0)+'">Choose file'+(multiple?"(s)":"")+'</button></div>'+
@@ -9854,16 +10094,20 @@ function cyPrinterOptions(sel){
   if(role)sel.value=role;
 }
 function cyOpen(tool){
+  let recent=cyStore("cyRecent");recent=[tool,...recent.filter(x=>x!==tool)].slice(0,8);cyStore("cyRecent",recent);
+  if(tool==="wifi"){cyTool="wifi";$("cyHome").classList.add("hidden");$("cyWork").classList.add("hidden");$("cyWifi").classList.remove("hidden");wifiPoll();window.scrollTo({top:0});return}
   cyTool=tool;cyFiles={};cyEdits=[];cyBoxes=[];cyWords=null;cyOutputs=[];cyTpl=1;
   const t=CY_TOOLS.find(x=>x[0]===tool);
-  $("cyGrid").classList.add("hidden");$("cyWork").classList.remove("hidden"); /* V2.61 tool page on top, not below the grid */
-  $("cyIcon").innerHTML=cyIcon(t[3]);$("cyTitle").textContent=t[1];$("cyDesc").textContent=t[2]+" · Works offline on this PC.";
+  $("cyHome").classList.add("hidden");$("cyWifi").classList.add("hidden");$("cyWork").classList.remove("hidden");
+  $("cyIcon").innerHTML=cyIcon(t[3]);$("cyIcon").style.background="linear-gradient(135deg,"+t[5]+","+t[6]+")";$("cyIcon").style.color="#fff";
+  $("cyTitle").textContent=t[1];$("cyDesc").textContent=t[2]+" · Works offline on this PC.";
   $("cyOutputs").innerHTML="";$("cyPrintRow").classList.add("hidden");
   $("cyStageWrap").classList.add("hidden");$("cyOverlay").innerHTML="";cySay("");
   cyForm(tool);
   window.scrollTo({top:0});$("cyWork").scrollIntoView({block:"start"});
 }
-$("cyBack").onclick=()=>{$("cyWork").classList.add("hidden");$("cyGrid").classList.remove("hidden");cyTool=null;window.scrollTo({top:0});if(cyPoll){clearInterval(cyPoll);cyPoll=null}};
+$("cyBack").onclick=cyHome;
+$("cyWifiBack").onclick=cyHome;
 function cyActions(buttons){
   $("cyActions").innerHTML=buttons.map((b,i)=>'<button class="btn '+(b.cls||"")+'" id="cyAct'+i+'">'+esc(b.label)+'</button>').join("");
   buttons.forEach((b,i)=>$("cyAct"+i).onclick=b.fn);
@@ -9901,6 +10145,8 @@ function cyRenderOutputs(){
   $("cyOutputs").querySelectorAll("[data-open]").forEach(b=>b.onclick=async()=>{
     const o=cyOutputs[+b.dataset.open];if(A()&&A().cyber_open)await A().cyber_open(o.path)});
 }
+$("cyNextBtn").onclick=()=>{$("cyPrintRow").scrollIntoView({behavior:"smooth",block:"center"});
+  setTimeout(()=>$("cyPrintBtn").focus(),350)};
 $("cyPrintBtn").onclick=async()=>{
   const o=cyOutputs.find(x=>/\.pdf$/i.test(x.name))||cyOutputs[0];
   if(!o||!A())return;
@@ -9953,11 +10199,21 @@ function cyForm(tool){
     h=cyFileBox("files","Card / document file(s)",true,
       tool==="autocrop"?"Photo or PDF — front and back are found and straightened automatically."
       :"Aadhaar / PAN / voter — one file with front+back, or two files. Edges are found automatically.")
-      +(tool==="autoid"?cyChk("cySmall","Also add small copies below (70% size)",true):"")
+      +(tool!=="autocrop"?'<div class="cy-row">'+cyF("cyCardType","Card type (same as website)",
+        '<select id="cyCardType"><option value="auto">Auto — find front / back</option>'
+        +'<option value="aadhaar">Aadhaar Card</option><option value="ration">Ration Card</option>'
+        +'<option value="pan">PAN / Others</option><option value="voter">Voter Card</option>'
+        +'<option value="ayushman">Ayushman (2-page PDF)</option><option value="abha">ABHA Card</option>'
+        +'<option value="eshram">e-Shram Card</option><option value="abc">ABC / APAAR (front only)</option></select>',
+        "Pick the card type for exact website front/back crop")
+        +(tool==="autoid"?cyF("cySheet","Sheet",'<select id="cySheet"><option value="a4">A4 — front + back side by side</option><option value="46">4×6 photo paper</option></select>'):"")
+        +'</div>':"")
+      +(tool==="autoid"?cyChk("cySmall","Also add small copies below (70% size)",false):"")
       +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw" placeholder="Only for locked PDFs">');
     F.innerHTML=h;
-    run(tool==="pvc"?"Make PVC card":tool==="autoid"?"Make A4 ID sheet":"Clean & make PDF",
-      ()=>({files:cyPaths("files"),small:cyChecked("cySmall"),password:cyVal("cyPw")}));
+    run(tool==="pvc"?"Make PVC card":tool==="autoid"?"Make ID sheet":"Clean & make PDF",
+      ()=>({files:cyPaths("files"),small:cyChecked("cySmall"),password:cyVal("cyPw"),
+            cardtype:cyVal("cyCardType"),sheet:cyVal("cySheet")}));
   }
   else if(tool==="esign"){
     h=cyFileBox("files","Signed PDF",false,"e-Aadhaar, signed agreement — the original file is never changed.");
@@ -10058,6 +10314,44 @@ function cyForm(tool){
   }
   else if(tool==="resume"){cyResumeForm()}
   else if(tool==="bill"){cyBillForm()}
+  else if(tool==="pdfsplit"){
+    h=cyFileBox("files","PDF to split",false)
+      +'<div class="cy-row">'+cyF("cyPages","Pages (example 1,3,5-7 — blank = all)",cyTxt("cyPages","","1,3,5-7"))
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">')+'</div>'
+      +cyChk("cyEach","One separate PDF for every page",false);
+    F.innerHTML=h;run("Split PDF",()=>({files:cyPaths("files"),pages:cyVal("cyPages"),each:cyChecked("cyEach"),password:cyVal("cyPw")}));
+  }
+  else if(tool==="pdfrotate"){
+    h=cyFileBox("files","PDF to rotate",false)
+      +'<div class="cy-row">'+cyF("cyAngle","Turn",cySel("cyAngle",[[90,"90° right"],[180,"180° upside-down fix"],[270,"90° left"]],90))
+      +cyF("cyPages","Pages (blank = all)",cyTxt("cyPages","","1,3,5-7"))
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">')+'</div>';
+    F.innerHTML=h;run("Rotate PDF",()=>({files:cyPaths("files"),angle:+cyVal("cyAngle"),pages:cyVal("cyPages"),password:cyVal("cyPw")}));
+  }
+  else if(tool==="pdflock"){
+    h=cyFileBox("files","PDF",false,"Unlock needs the PDF's present password. Lock makes a new password-protected copy.")
+      +'<div class="cy-row">'+cyF("cyMode","Do what",cySel("cyMode",[["unlock","Unlock — remove password"],["lock","Lock — add password"]],"unlock"))
+      +cyF("cyPw","Present password (if locked)",'<input type="password" id="cyPw">')
+      +cyF("cyNewPw","New password (only for Lock)",'<input type="password" id="cyNewPw">')+'</div>';
+    F.innerHTML=h;run("Lock / Unlock PDF",()=>({files:cyPaths("files"),mode:cyVal("cyMode"),password:cyVal("cyPw"),new_password:cyVal("cyNewPw")}));
+  }
+  else if(tool==="watermark"){
+    h=cyFileBox("files","PDF",false)
+      +'<div class="cy-row">'+cyF("cyText","Watermark text",cyTxt("cyText","COPY","COPY / rajeshshop.in / customer name"))
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">')+'</div>';
+    F.innerHTML=h;run("Add watermark",()=>({files:cyPaths("files"),text:cyVal("cyText"),password:cyVal("cyPw")}));
+  }
+  else if(tool==="joiner"){
+    h=cyFileBox("photo","Photo",false)+cyFileBox("sign","Signature",false,"Photo on top, signature below — one JPG for form upload.");
+    F.innerHTML=h;run("Join photo + signature",()=>({photo:cyPaths("photo"),sign:cyPaths("sign")}));
+  }
+  else if(tool==="visiting"){
+    h='<div class="cy-row">'+cyF("cyName","Name",cyTxt("cyName","","Rajesh Das"))
+      +cyF("cyShop","Shop / work",cyTxt("cyShop","Digital Seva Kendra","Digital Seva Kendra"))
+      +cyF("cyPhone","Mobile",cyTxt("cyPhone","","8001005656"))+'</div>'
+      +cyF("cyAddr","Address",cyTxt("cyAddr","","Madargachi, Karandighi, West Bengal 733215"));
+    F.innerHTML=h;run("Make 10 visiting cards",()=>({name:cyVal("cyName"),shop:cyVal("cyShop"),phone:cyVal("cyPhone"),address:cyVal("cyAddr")}));
+  }
   else if(tool==="record"){
     h='<p class="hint">Records the whole screen as a video file (no sound). Mark private areas below — they stay black in the video. '
       +'Short clips are best: about 25–60 MB per minute.</p>'
