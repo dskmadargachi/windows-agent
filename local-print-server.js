@@ -654,7 +654,7 @@ async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs
  // V2.56 aHash with exact box-average: the old 9x8 canvas downscale aliased, so
  // thumbnail/full twins hashed 13-18 apart and dedupe never fired. Box-averaged
  // aHash: twin=0, different photo (front vs back) ~50 in simulated pair test.
- const W=img.width,H=img.height,c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0);
+ const sc=Math.min(1,256/Math.max(img.width,img.height)),W=Math.max(8,Math.round(img.width*sc)),H=Math.max(8,Math.round(img.height*sc)),c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0,W,H);   // V2.61 downscale first: fast phash, twin distance unchanged in test
  const d=x.getImageData(0,0,W,H).data,g=new Float64Array(64),n=new Float64Array(64);
  for(let yy=0;yy<H;yy++){const r=Math.min(7,(yy*8/H)|0);for(let xx=0;xx<W;xx++){const col=Math.min(7,(xx*8/W)|0),i=(yy*W+xx)*4,k=r*8+col;g[k]+=d[i]*.3+d[i+1]*.59+d[i+2]*.11;n[k]++;}}
  let mean=0;for(let k=0;k<64;k++){g[k]/=n[k];mean+=g[k];}mean/=64;
@@ -691,7 +691,7 @@ function bufferWaMedia(msg, number, name, text, parts) {
   if (!b) { b = { items: [], timer: null, firstAt: Date.now() }; waBuffer.set(msg.from, b); }
   b.items.push({ msg, number, name, text, parts });
   if (b.timer) clearTimeout(b.timer);
-  const wait = Math.max(0, Math.min(6000, b.firstAt + 20000 - Date.now()));
+  const wait = Math.max(0, Math.min(2500, b.firstAt + 10000 - Date.now()));   // V2.61 fast options: 2.5s quiet window (was 6s), twins still merge
   b.timer = setTimeout(() => { flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, wait);
   if (b.timer.unref) b.timer.unref();
 }
