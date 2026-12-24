@@ -296,6 +296,10 @@ async function handleRestartCommand(data) {
   catch { lastRestartId = null; }   // ack failed: allow the same command to be retried
 }
 async function postStatus(state, qr) {
+  if (postStatus._busy) return; postStatus._busy = true;   // V2.61 never pile up heartbeats
+  try { return await postStatusInner(state, qr); } finally { postStatus._busy = false; }
+}
+async function postStatusInner(state, qr) {
   waState = state;
   let qrImg = '';
   if (qr) { try { qrImg = await require('qrcode').toDataURL(qr, { margin: 1, width: 300 }); } catch {} }
@@ -313,7 +317,7 @@ async function postStatus(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.38', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.61', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
@@ -644,7 +648,8 @@ function prefetchMedia(msg) {
   } catch {}
 }
 
-const seenWaPhash=[]; // V2.53 perceptual dedupe (thumbnail vs full = same photo, sizes differ)
+// V2.61 NO cross-message dedupe: a customer may resend the same photo for a second print.
+// Only same-intake thumbnail/full twins merge (coalesceItems) + same message-id drops.
 async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
  // V2.56 aHash with exact box-average: the old 9x8 canvas downscale aliased, so
  // thumbnail/full twins hashed 13-18 apart and dedupe never fired. Box-averaged
@@ -656,7 +661,6 @@ async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs
  let bits='';for(let k=0;k<64;k++)bits+=g[k]>mean?'1':'0';return bits;}catch{return '';}}
 function ham(a,b){let n=0;for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])n++;return n;}
 const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives reconnect/new client, 1h)
-const seenWaHash = new Map();  // V2.51 dedupe: sender+sha256(file) -> ts (same photo twice within 60s = once)
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 
 // V2.56 intake coalesce: one sent photo can arrive twice (small ~65KB + full
@@ -680,13 +684,7 @@ function coalesceItems(items) {
 async function flushWaBuffer(from) {
   const b = waBuffer.get(from); if (!b) return;
   waBuffer.delete(from); if (b.timer) clearTimeout(b.timer);
-  for (const it of coalesceItems(b.items)) {
-    const ph = it.parts[0] && it.parts[0].phash;
-    if (ph) { const now = Date.now(); for (let i = seenWaPhash.length - 1; i >= 0; i--) if (now - seenWaPhash[i].ts > 600000) seenWaPhash.splice(i, 1);
-      if (seenWaPhash.some((e) => e.from === from && ham(e.ph, ph) <= 6)) { log('♻️ late duplicate photo ignored (perceptual) ' + it.number); continue; }
-      seenWaPhash.push({ from, ph, ts: now }); }
-    await forwardWa(it.msg, it.number, it.name, it.text, it.parts);
-  }
+  for (const it of coalesceItems(b.items)) await forwardWa(it.msg, it.number, it.name, it.text, it.parts);   // V2.61 resend later = new print, always forwarded
 }
 function bufferWaMedia(msg, number, name, text, parts) {
   let b = waBuffer.get(msg.from);
@@ -767,10 +765,7 @@ async function onMessage(msg) {
     try { m = await (dlPromise || downloadWithRetry(msg, msg.type)); }
     catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
     { const _b = m && (m.buf || (m.data ? Buffer.from(m.data, 'base64') : null));
-      if (_b && _b.length) { const _h = msg.from + ':' + require('crypto').createHash('sha256').update(_b).digest('hex');
-        if (Date.now() - (seenWaHash.get(_h) || 0) < 600000) { log('♻️ duplicate file ignored (exact) ' + number); return; }
-        seenWaHash.set(_h, Date.now());
-        msg._phash = await phashOf(_b); } }   // V2.56: twin merge happens in the intake buffer (keeps larger), not keep-first here
+      if (_b && _b.length) msg._phash = await phashOf(_b); }   // V2.61 phash only merges thumbnail/full twins inside ONE intake burst; a later resend is a new print
     if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
@@ -1603,7 +1598,7 @@ function startWhatsApp() {
   boot();
   setInterval(pumpTick, 2500);
   setInterval(pumpOutbox, 20000);                  // slow safety net, always on
-  setInterval(() => postStatus(waState), 30000);   // v2.31: presence/status heartbeat every 30 s (was 15 s; halved to cut Cloudflare calls - counter window is 150 s, one missed post must not show offline)
+  setInterval(() => postStatus(waState), 15000);   // V2.61 heartbeat 15 s: website online window is 60 s; minimized/throttled PC must not drop live
 }
 
 // ---------------------------------------------------------------- start

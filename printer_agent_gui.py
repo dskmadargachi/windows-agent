@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.60"
+APP_VERSION = "2.61"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -1276,7 +1276,7 @@ class Agent:
                 self.wake.wait(3.0)          # quick retry so a brief hiccup heals in seconds
             elif getattr(self, "fast", False): self.wake.wait(3.0)
             elif time.time() - self.live_ts < 45: self.wake.wait(15.0)      # live wake is working -> the poll is only a safety net
-            else: self.wake.wait(max(8.0 if self.idle else 5.0, float(self.cfg.get("poll", 5))))
+            else: self.wake.wait(max(5.0, float(self.cfg.get("poll", 5))))   # V2.61 minimize/idle must not slow live polling
             self.wake.clear()
 
 
@@ -2504,7 +2504,7 @@ class WaBridge:
         env = dict(os.environ, SITE_URL=self.cfg["site"], AGENT_KEY=self.cfg["key"], WHATSAPP="on", DUPLEX_BW=self.cfg.get("duplex_bw", "single"), DUPLEX_COLOR=self.cfg.get("duplex_color", "single"), DUPLEX_A3=self.cfg.get("duplex_a3", "single"), PUPPETEER_SKIP_DOWNLOAD="true", PYTHONIOENCODING="utf-8", NODE_OPTIONS="--max-old-space-size=192", GEMINI_API_KEY=read_config_env("GEMINI_API_KEY"))
         try:
             self.proc = subprocess.Popen([node_exe(), self.script(), "--wa-only"], cwd=app_dir(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, creationflags=CNW | (0x4000 if IS_WIN else 0), text=True, encoding="utf-8", errors="replace", bufsize=1)   # 0x4000 = BELOW_NORMAL priority: the bot (and its Chrome) never slows the PC or printing
+                                         stderr=subprocess.STDOUT, creationflags=CNW, text=True, encoding="utf-8", errors="replace", bufsize=1)   # V2.61 normal priority: BELOW_NORMAL + minimized EcoQoS starved the heartbeat -> offline
         except Exception as e:
             self.state = "error"; self.log(f"Could not start WhatsApp bot: {e}"); return False
         self.want = True; self.state = "starting"; self.qr = self.qr_img = ""
@@ -5422,13 +5422,30 @@ class _CyAviWriter:
 
 
 _CY_WIA_LIST_PS = r'''
-$ErrorActionPreference='Stop'
-$dm=New-Object -ComObject WIA.DeviceManager
+$ErrorActionPreference='Continue'
 $out=@()
-for($i=1;$i -le $dm.DeviceInfos.Count;$i++){
-  $info=$dm.DeviceInfos.Item($i)
-  if($info.Type -ne 1){continue}
-  $out+=@{index=$i;name=[string]$info.Properties.Item('Name').Value;id=[string]$info.DeviceID}
+try{
+  $dm=New-Object -ComObject WIA.DeviceManager
+  for($i=1;$i -le $dm.DeviceInfos.Count;$i++){
+    try{
+      $info=$dm.DeviceInfos.Item($i)
+      $name=''; try{$name=[string]$info.Properties.Item('Name').Value}catch{}
+      if(-not $name){try{$name=[string]$info.Properties.Item('Description').Value}catch{}}
+      if(-not $name){$name='Scanner '+$i}
+      # V2.61: do not drop a device for Type!=1 or one bad property - MFP
+      # printer/scanners register differently and vanished from the list.
+      $out+=@{index=$i;name=$name;id=[string]$info.DeviceID;type=[int]$info.Type}
+    }catch{}
+  }
+}catch{}
+if($out.Count -eq 0){
+  # Fallback: Windows PnP imaging/scanner devices (WSD/eSCL MFPs often have
+  # no WIA entry until the vendor driver is used) - at least show the name.
+  try{
+    Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+      Where-Object { $_.Class -in @('Image','Scanner') -or $_.FriendlyName -match 'scan' } |
+      ForEach-Object { $out+=@{index=0;name=[string]$_.FriendlyName;id=[string]$_.InstanceId;type=0} }
+  }catch{}
 }
 ConvertTo-Json -InputObject @($out) -Compress
 '''
@@ -5441,10 +5458,9 @@ $dm=New-Object -ComObject WIA.DeviceManager
 $info=$null
 for($i=1;$i -le $dm.DeviceInfos.Count;$i++){
   $it=$dm.DeviceInfos.Item($i)
-  if($it.Type -ne 1){continue}
-  if($Index -le 0 -or $i -eq $Index){$info=$it;break}
+  if($Index -le 0 -or $i -eq $Index){$info=$it;break}  # V2.61 any WIA device, MFPs included
 }
-if(-not $info){throw 'No WIA scanner found. Check the scanner is ON and its driver is installed.'}
+if(-not $info){throw 'No scanner found by Windows. Turn the printer/scanner ON, check USB/Wi-Fi, install its full driver (WIA scan driver), then press Find scanners.'}
 $device=$info.Connect()
 try{
   if($Source -eq 'feeder'){$device.Properties.Item('3088').Value=1}
@@ -5495,14 +5511,15 @@ ConvertTo-Json -InputObject @{text=$result.Text;words=@($words)} -Depth 5 -Compr
 '''
 
 
-def _cy_run_ps(script, args, timeout=120):
+def _cy_run_ps(script, args, timeout=120, ps32=False):
     if not IS_WIN:
         raise RuntimeError("This tool needs Windows (it uses the scanner/OCR built into Windows).")
     fd, ps1 = tempfile.mkstemp(prefix="cyber_", suffix=".ps1")
     try:
         with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
             f.write(script)
-        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1] + args,
+        ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe") if ps32 else "powershell"
+        r = subprocess.run([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1] + args,
                            capture_output=True, text=True, timeout=timeout, creationflags=CNW)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "PowerShell failed").strip()[-300:])
@@ -5636,16 +5653,30 @@ class CyberTools:
     def scanners(self):
         out = _cy_run_ps(_CY_WIA_LIST_PS, [], timeout=30)
         data = json.loads(out or "[]")
-        return data if isinstance(data, list) else [data]
+        data = data if isinstance(data, list) else [data]
+        if not data:   # V2.61 32-bit-only WIA drivers are invisible to 64-bit PowerShell
+            try:
+                out = _cy_run_ps(_CY_WIA_LIST_PS, [], timeout=30, ps32=True)
+                d2 = json.loads(out or "[]")
+                data = d2 if isinstance(d2, list) else [d2]
+            except Exception as e:
+                self._log(f"Cyber Tools: 32-bit scanner search failed — {e}")
+        self._log(f"Cyber Tools: {len(data)} scanner(s) found" + (": " + ", ".join(str(d.get('name')) for d in data) if data else ""))
+        return data
 
     def scan_page(self, opts):
         folder = os.path.join(_cy_outdir(), "scans")
         os.makedirs(folder, exist_ok=True)
         out = _cy_unique(folder, "scan.jpg")
-        _cy_run_ps(_CY_WIA_SCAN_PS, ["-Out", out, "-Index", str(int(opts.get("index") or 0)),
-                                     "-Dpi", str(int(opts.get("dpi") or 300)),
-                                     "-Intent", str(int(opts.get("intent") or 1)),
-                                     "-Source", str(opts.get("source") or "flatbed")], timeout=240)
+        args = ["-Out", out, "-Index", str(int(opts.get("index") or 0)),
+                "-Dpi", str(int(opts.get("dpi") or 300)),
+                "-Intent", str(int(opts.get("intent") or 1)),
+                "-Source", str(opts.get("source") or "flatbed")]
+        try:
+            _cy_run_ps(_CY_WIA_SCAN_PS, args, timeout=240)
+        except Exception as e:   # V2.61 retry with 32-bit PowerShell (32-bit WIA driver)
+            self._log(f"Cyber Tools: scan failed ({e}) — retrying 32-bit")
+            _cy_run_ps(_CY_WIA_SCAN_PS, args, timeout=240, ps32=True)
         if not os.path.exists(out) or os.path.getsize(out) == 0:
             raise RuntimeError("Scanner gave no page — check paper and try again.")
         self._log(f"Cyber Tools: scanned one page -> {out}")
@@ -9160,7 +9191,7 @@ input[type=range]{accent-color:var(--orange);width:100%}
   <div class="page hidden" id="pCyber">
    <div class="pagehead"><h2>Cyber Tools</h2><p>20 counter tools inside this Agent — <b>100% offline</b>, customer files never leave this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div>
    <div id="cyGrid" class="cy-grid"></div>
-   <div class="card glass fade hidden" id="cyWork" style="margin-top:14px">
+   <div class="card glass fade hidden" id="cyWork" style="margin-top:0;min-height:calc(100vh - 190px)">
      <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
        <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
      <div id="cyForm"></div>
@@ -9738,7 +9769,7 @@ $("wifiOpenFolder").onclick=async()=>{if(!A()||!A().wifi_open_folder)return;try{
 setInterval(wifiPoll,900);wifiPoll();
 
 async function refresh(){if(!A()||busy)return;busy=true;try{S=await A().get_state();render();  if(firstState){firstState=false;if(S.open_counter&&S.has_key)showTab("counter");if(!S.has_key){$("bSettings").click();toast("Enter your Agent key to start")}}}catch(e){}busy=false}
-function schedule(){clearInterval(tick);tick=active?setInterval(refresh,2000):null}
+function schedule(){clearInterval(tick);tick=setInterval(refresh,active?2000:10000)} /* V2.61 hidden/minimized: slow refresh, never stop (P2P/live) */
 window.__setActive=function(on){active=!!on;document.documentElement.classList.toggle("paused",!active);if(active)refresh();schedule()};   /* called by the app when the window is hidden / shown */
 document.addEventListener("visibilitychange",()=>window.__setActive(!document.hidden));
 
@@ -9799,6 +9830,7 @@ const cyVal=id=>{const e=$(id);return e?e.value:""};
 const cyChecked=id=>{const e=$(id);return !!(e&&e.checked)};
 const cyPaths=key=>(cyFiles[key]||[]).map(f=>f.path);
 function cyPrinterOptions(sel){
+  if(!(S&&S.printers&&S.printers.length)&&typeof refresh==="function")refresh().then(()=>{if(sel.isConnected)cyPrinterOptions(sel)});
   const list=(S&&S.printers)||[];
   sel.innerHTML=list.length?list.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+(p.state?" — "+esc(p.state):"")+'</option>').join("")
     :'<option value="">No printer found</option>';
@@ -9808,14 +9840,14 @@ function cyPrinterOptions(sel){
 function cyOpen(tool){
   cyTool=tool;cyFiles={};cyEdits=[];cyBoxes=[];cyWords=null;cyOutputs=[];cyTpl=1;
   const t=CY_TOOLS.find(x=>x[0]===tool);
-  $("cyWork").classList.remove("hidden");
+  $("cyGrid").classList.add("hidden");$("cyWork").classList.remove("hidden"); /* V2.61 tool page on top, not below the grid */
   $("cyIcon").innerHTML=cyIcon(t[3]);$("cyTitle").textContent=t[1];$("cyDesc").textContent=t[2]+" · Works offline on this PC.";
   $("cyOutputs").innerHTML="";$("cyPrintRow").classList.add("hidden");
   $("cyStageWrap").classList.add("hidden");$("cyOverlay").innerHTML="";cySay("");
   cyForm(tool);
-  $("cyWork").scrollIntoView({behavior:"smooth",block:"start"});
+  window.scrollTo({top:0});$("cyWork").scrollIntoView({block:"start"});
 }
-$("cyBack").onclick=()=>{$("cyWork").classList.add("hidden");cyTool=null;if(cyPoll){clearInterval(cyPoll);cyPoll=null}};
+$("cyBack").onclick=()=>{$("cyWork").classList.add("hidden");$("cyGrid").classList.remove("hidden");cyTool=null;window.scrollTo({top:0});if(cyPoll){clearInterval(cyPoll);cyPoll=null}};
 function cyActions(buttons){
   $("cyActions").innerHTML=buttons.map((b,i)=>'<button class="btn '+(b.cls||"")+'" id="cyAct'+i+'">'+esc(b.label)+'</button>').join("");
   buttons.forEach((b,i)=>$("cyAct"+i).onclick=b.fn);
@@ -9861,6 +9893,15 @@ $("cyPrintBtn").onclick=async()=>{
   cySay((r&&r.msg)||"Sent to printer.");
 };
 $("cyOpenBtn").onclick=async()=>{if(cyOutputs[0]&&A())await A().cyber_open_folder(cyOutputs[0].path)};
+
+async function cyFindScanners(){
+  if(!$("cyScanner")||!A()||!A().cyber_scanners)return;
+  cySay("Searching for scanners…");
+  try{const r=await A().cyber_scanners();
+    if(r&&r.ok&&r.scanners&&r.scanners.length){$("cyScanner").innerHTML=r.scanners.map(s=>'<option value="'+s.index+'">'+esc(s.name)+'</option>').join("");cySay(r.scanners.length+" scanner(s) found — put the paper in and press Scan page.")}
+    else cySay((r&&r.msg)||"No scanner found. Turn the printer/scanner ON, check its USB/Wi-Fi, then press Find scanners again.")}
+  catch(e){cySay("Scanner search failed: "+e.message)}
+}
 function cyForm(tool){
   const F=$("cyForm");let h="";
   const run=(label,optsFn)=>cyActions([{label:label,cls:"pri",fn:()=>cyRun(tool,optsFn())}]);
@@ -9882,11 +9923,9 @@ function cyForm(tool){
       +cyF("cySource","Paper from",cySel("cySource",[["flatbed","Flatbed (glass)"],["feeder","Feeder (ADF)"],["duplex","Feeder both sides"]],"flatbed"))+'</div>'
       +'<div id="cyScanList"><p class="hint">No pages scanned yet. Put the paper on the scanner and press Scan page.</p></div>'
       +cyF("cyScanName","PDF name",cyTxt("cyScanName","scanned.pdf"));
-    F.innerHTML=h;cyScanPages=[];
+    F.innerHTML=h;cyScanPages=[];setTimeout(()=>cyFindScanners(),50); /* V2.61 auto-find, no manual press needed */
     cyActions([
-      {label:"Find scanners",fn:async()=>{cySay("Searching for scanners…");const r=await A().cyber_scanners();
-        if(r&&r.ok&&r.scanners.length){$("cyScanner").innerHTML=r.scanners.map(s=>'<option value="'+s.index+'">'+esc(s.name)+'</option>').join("");cySay(r.scanners.length+" scanner(s) found.")}
-        else cySay((r&&r.msg)||"No scanner found. Check it is ON and the driver is installed.")}},
+      {label:"Find scanners",fn:()=>cyFindScanners()},
       {label:"Scan page",cls:"pri",fn:async()=>{cySay("Scanning… keep the lid closed.");
         const r=await A().cyber_scan_page({index:+cyVal("cyScanner")||0,dpi:+cyVal("cyDpi")||300,intent:+cyVal("cyIntent")||1,source:cyVal("cySource")});
         if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, or make the PDF.")}
@@ -10792,9 +10831,26 @@ class Tray:
         except Exception: pass
 
 
+
+def disable_power_throttling():
+    """V2.61: Windows EcoQoS throttles a minimized/background app, which starved
+    the live heartbeat/polling and made the Agent look offline after minimize.
+    Opt this process out of execution-speed throttling (best effort)."""
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        class PPT(ctypes.Structure):
+            _fields_=[("Version",ctypes.c_ulong),("ControlMask",ctypes.c_ulong),("StateMask",ctypes.c_ulong)]
+        st=PPT(1,0x1,0)  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED controlled, OFF
+        ctypes.windll.kernel32.SetProcessInformation(ctypes.windll.kernel32.GetCurrentProcess(),4,ctypes.byref(st),ctypes.sizeof(st))
+    except Exception:
+        pass
+
 def run_webview_gui():
     global PHOTO_FIT, PROXY_PORT
     set_app_user_model_id()                                # before any window is created
+    disable_power_throttling()                             # V2.61 minimize must not throttle live polling
     if not single_instance():                              # already running (maybe hidden in the tray): ask it to show its window, then leave
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True); open(SHOW_FLAG, "w").close()
