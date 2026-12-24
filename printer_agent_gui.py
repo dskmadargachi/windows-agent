@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.64"
+APP_VERSION = "2.65"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -9359,40 +9359,187 @@ footer.glass{border-radius:0;border-left:0;border-right:0;border-bottom:0}
   .toolsbtn{white-space:nowrap;font-size:13px}
   #bUpdate{font-size:11px}
 }
+
+/* ============================================================
+   v2.65 SaaS REDESIGN LAYER — UI only, logic untouched
+   charcoal sidebar #18181b · orange #f97316 · workspace #f8fafc
+   ============================================================ */
+:root{--orange:#f97316;--orange-d:#ea580c;--orange-soft:#fff7ed;--bg:#f8fafc;--card:#ffffff;--card2:#f8fafc;
+ --line:#e2e8f0;--line2:#eef2f7;--ink:#18181b;--ink2:#3f3f46;--mute:#64748b;--faint:#94a3b8;
+ --side:#18181b;--side2:#27272a;--side-line:#3f3f46;--side-mute:#a1a1aa;--r:13px;
+ --shadow:0 1px 2px rgba(15,23,42,.05),0 8px 24px -18px rgba(15,23,42,.25);
+ --shadow-lg:0 2px 6px rgba(15,23,42,.06),0 24px 48px -24px rgba(15,23,42,.35)}
+[data-theme=dark]{--bg:#111113;--card:#1c1c1f;--card2:#232327;--line:#333338;--line2:#2a2a2e;--ink:#fafafa;--ink2:#e4e4e7;--mute:#a1a1aa;--side:#18181b;--side2:#27272a;--side-line:#3f3f46}
+body{font-family:Inter,"Segoe UI Variable Text","Segoe UI","Noto Sans Bengali",system-ui,sans-serif;font-size:14px}
+b,strong,.kpi b,.nc-kpi b,.amt,.tok{font-variant-numeric:tabular-nums}
+/* sidebar 240 */
+.side{width:240px;padding:16px 14px 12px;background:#18181b}
+.brand{padding:2px 6px 14px}.logo,.logo svg{width:44px;height:44px}.logo{border-radius:12px}
+.brand h1{font-size:15px}.brandlive{display:flex;align-items:center;gap:6px;margin-top:3px;font-size:11px;color:#a1a1aa;font-weight:600}
+.brandlive i{width:8px;height:8px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.2);flex:none}
+.tab{padding:11px 10px;border-radius:10px;font-size:13px;gap:8px}.tab .vi{width:18px;height:18px}
+.tab.on{background:#f97316;box-shadow:0 10px 22px -12px rgba(249,115,22,.9)}
+.navpill{margin-left:auto;font-size:9.5px;font-weight:800;padding:2px 6px;letter-spacing:-.02em;border-radius:999px;background:#27272a;border:1px solid #3f3f46;color:#d4d4d8;white-space:nowrap}
+.tab.on .navpill{background:rgba(255,255,255,.2);border-color:transparent;color:#fff}
+.tab small{margin-left:auto}
+.poster.compact{display:flex;align-items:center;gap:11px;text-align:left;padding:12px 13px;margin-top:12px;border:1px solid #3f3f46;border-top:1px solid #3f3f46;background:#27272a;border-radius:12px}
+.poster.compact:hover{border-color:#f97316;background:#2e2e33}
+.poster.compact .vi{width:24px;height:24px;color:#fb923c;flex:none}
+.poster.compact b{display:block;font-size:13.5px;color:#fafafa;margin:0}
+.poster.compact small{display:block;font-size:11px;color:#a1a1aa;margin-top:1px}
+.poster-qr-src{display:none!important}
+.sidecard{background:#1f1f22;border:1px solid #333338;border-radius:14px;padding:13px}
+.chip b{font-size:13.5px}.chip span{font-size:11.5px}
+.side .pause{width:100%;margin-top:11px;padding:12px;border-radius:10px;background:#f59e0b;color:#1c1005;font-weight:850;border:0}
+.side .pause.on{background:#22c55e;color:#052e12}
+.syncnow{width:100%;margin-top:9px;padding:10px;border-radius:10px;border:1px solid #3f3f46;background:#27272a;color:#fafafa;font-weight:750;display:flex;align-items:center;justify-content:center;gap:8px}
+.syncnow:hover{border-color:#f97316}.syncnow .vi{width:17px;height:17px}
+.syncnow.spin .vi{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.synclast{text-align:center;font-size:11px;color:#a1a1aa;margin-top:6px}.synclast b{color:#e4e4e7}
+.toolsbtn{width:100%;margin-top:10px;padding:10px 6px;border-radius:10px;font-size:12.5px;white-space:nowrap}
+.siderow{margin-top:9px}.ib{height:38px;border-radius:10px}
+#bSettings{flex:none}
+.sidefoot{margin-top:11px;padding-top:10px;border-top:1px solid #333338;font-size:10.5px;color:#a1a1aa;text-align:center;line-height:1.5}
+/* top header */
+.topbar{flex:none;position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:16px;padding:11px 22px;background:var(--card);border-bottom:1px solid var(--line)}
+.tb-title{min-width:150px}.tb-title h2{margin:0;font-size:18px;font-weight:850;letter-spacing:-.02em;white-space:nowrap}
+.tb-title p{margin:1px 0 0;font-size:11.5px;color:var(--mute);white-space:nowrap}
+.tb-search{flex:1;min-width:210px;max-width:520px;position:relative;display:flex;align-items:center}
+.tb-search>.vi{position:absolute;left:12px;width:18px;height:18px;color:var(--faint);pointer-events:none}
+.tb-search input{width:100%;padding:10px 14px 10px 38px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;font-size:13.5px;outline:none}
+.tb-search input:focus{border-color:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,.16);background:var(--card)}
+.tb-results{position:absolute;top:calc(100% + 6px);left:0;right:0;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lg);padding:6px;z-index:50;max-height:340px;overflow:auto}
+.tb-results button{display:flex;width:100%;align-items:center;gap:10px;text-align:left;padding:9px 10px;border:0;border-radius:8px;background:none;color:var(--ink);font:inherit;font-size:13px}
+.tb-results button:hover{background:var(--orange-soft)}
+.tb-results small{margin-left:auto;color:var(--mute);font-size:11px;white-space:nowrap}
+.tb-results .none{padding:10px;color:var(--mute);font-size:13px}
+.tb-pills{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
+.tb-pill{display:inline-flex;align-items:center;gap:5px;padding:7px 9px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink2);font:inherit;font-size:12px;font-weight:700;white-space:nowrap}
+button.tb-pill:hover{border-color:#f97316}
+.tb-pill b{color:var(--mute)}.tb-pill.on b{color:#16a34a}.tb-pill.shop.on{border-color:#bbf7d0;background:#f0fdf4}
+.tb-pill.shop:not(.on) b{color:#dc2626}
+[data-theme=dark] .tb-pill.shop.on{background:#12291a}
+.tb-pill.printer{max-width:168px}.tb-pill.printer b{color:var(--ink);overflow:hidden;text-overflow:ellipsis}
+/* workspace */
+.page{padding:18px 22px 20px}
+.page>.pagehead{display:none}
+.glass,.card,.nc-card,.kpi,.nc-kpi,.job,.rl,.pc{border-radius:13px;border:1px solid var(--line);box-shadow:var(--shadow)}
+.card{padding:18px}.btn{border-radius:10px;padding:10px 16px}
+.btn.pri{background:#f97316;border-color:#f97316}.btn.pri:hover{background:#ea580c;border-color:#ea580c}
+input,select,textarea{border-radius:10px!important}
+input:focus,select:focus,textarea:focus{border-color:#f97316!important;box-shadow:0 0 0 3px rgba(249,115,22,.15);outline:none}
+.ch .ci{width:42px;height:42px;border-radius:11px}.ch h2{font-size:16.5px}
+/* counter */
+.nc-subtabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:5px;width:fit-content;max-width:100%}
+.nc-subtabs button{border:0;background:none;padding:9px 17px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:750;color:var(--mute);white-space:nowrap}
+.nc-subtabs button.on{background:#f97316;color:#fff;box-shadow:0 8px 18px -10px rgba(249,115,22,.9)}
+.nc-hero{grid-template-columns:repeat(5,minmax(0,1fr)) 46px}.nc-kpi{min-width:0}.nc-kpi small,.nc-kpi em{overflow-wrap:anywhere}
+.nc-kpi.clickable{cursor:pointer}.nc-kpi.clickable:hover{border-color:#f97316}
+.nc-daily{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;align-items:start}
+.nc-col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.nc-webgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;align-items:start}
+.nc-single{max-width:760px}
+.nc-drop{position:relative;border:1.8px dashed #cbd5e1;border-radius:13px;padding:20px 16px;text-align:center;background:var(--bg);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px}
+.nc-drop:hover,.nc-drop.over{border-color:#f97316;background:var(--orange-soft)}
+.nc-drop .vi{width:26px;height:26px;color:#f97316}.nc-drop b{font-size:14px}.nc-drop span{font-size:12px;color:var(--mute)}
+.nc-drop input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.nc-droplist{font-size:12.5px;color:var(--ink2);font-weight:650;word-break:break-all}
+.nc-stepper{display:flex;align-items:stretch;gap:0}
+.nc-stepper button{width:38px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:17px;font-weight:800}
+.nc-stepper button:first-child{border-radius:10px 0 0 10px}.nc-stepper button:last-child{border-radius:0 10px 10px 0}
+.nc-stepper input{flex:1;min-width:0;text-align:center;border-radius:0!important;border-left:0;border-right:0}
+.nc-stfilters{display:flex;gap:6px;margin-top:14px;flex-wrap:wrap}
+.nc-stfilters button{border:1px solid var(--line);background:var(--bg);color:var(--mute);padding:7px 13px;border-radius:999px;font:inherit;font-size:12.5px;font-weight:750}
+.nc-stfilters button.on{background:#18181b;color:#fff;border-color:#18181b}
+[data-theme=dark] .nc-stfilters button.on{background:#f97316;border-color:#f97316}
+.nc-stsum{margin-top:10px;font-size:12.5px;color:var(--mute);font-weight:650}
+.nc-danger{border-color:#fecaca;background:#fff7f7}[data-theme=dark] .nc-danger{background:#2a1515;border-color:#5b2626}
+/* rules 3x2 compact */
+.rules-wrap{max-width:none}
+.rgrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.rl{padding:14px 15px}.rl p{margin:8px 0 0;font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rl .seg{margin-top:10px}
+.grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pc{padding:13px}.pc .ic{width:38px;height:38px;border-radius:10px;font-size:19px}
+.pc h3{margin:8px 0 1px;font-size:15px}.pc .sub{font-size:12px}.pc .pl{margin:10px 0 5px}
+.pc select{padding:8px 10px}.pc hr{margin:10px 0}.pc .mini{padding:7px 10px;margin-top:8px}
+.pc .dup{margin-top:8px}.pc .dup label{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pc .pill{margin-top:10px;padding:6px 10px}
+/* cyber */
+.cy-hero{padding:15px 19px;border-radius:14px;margin-bottom:13px;background:linear-gradient(120deg,#9a3412,#f97316 55%,#fb923c)}
+.cy-hero h2{font-size:22px;margin:0 0 3px}.cy-hero p{font-size:13px}
+.cy-hero-sub{font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;background:rgba(255,255,255,.22);padding:3px 9px;border-radius:999px;vertical-align:3px;margin-left:6px}
+.cy-hero-badge{font-size:21px;padding:9px 14px;border-radius:12px}
+.cy-grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:13px}
+.cy-tile{border-radius:13px;border:1px solid var(--line);padding:16px;align-items:flex-start}
+.cy-tile b{font-size:15px;line-height:1.3}
+.cy-cat.on{background:#f97316;border-color:#f97316;color:#fff}
+#cyWork{border-radius:14px}
+.cy-files{border:1.8px dashed #cbd5e1;border-radius:13px;background:var(--bg)}
+.cy-files:hover{border-color:#f97316}
+/* activity drawer */
+.logdrawer{flex:none;background:#18181b;color:#e4e4e7;border-top:1px solid #27272a}
+.ld-head{display:flex;align-items:center;gap:14px;padding:7px 22px;flex-wrap:wrap}
+.ld-toggle{display:flex;align-items:center;gap:9px;background:none;border:0;color:#fafafa;font:inherit;font-size:13px;font-weight:800;padding:5px 0}
+.ld-toggle .vi{width:17px;height:17px;color:#fb923c}
+.ld-count{font-size:11px;color:#a1a1aa;font-weight:700}
+.ld-chev{font-size:11.5px;color:#fb923c;font-weight:800;margin-left:4px}
+.ld-filters{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.ld-filters button{border:1px solid #3f3f46;background:#27272a;color:#d4d4d8;padding:5px 12px;border-radius:999px;font:inherit;font-size:11.5px;font-weight:700}
+.ld-filters button.on{background:#f97316;border-color:#f97316;color:#fff}
+.ld-body{padding:0 22px 12px}
+#log{height:170px;background:#101012;border:1px solid #27272a;border-radius:11px;padding:12px 14px;font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;line-height:1.65;color:#d4d4d8;white-space:pre-wrap;overflow:auto}
+footer{padding:8px 22px;font-size:11.5px;background:var(--card)}
+/* unified settings modal */
+.setmodal{width:min(680px,100%);max-height:88vh;overflow:auto;border-radius:16px}
+.set-tabs{display:flex;gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px;width:fit-content;margin:14px 0 16px}
+.set-tabs button{border:0;background:none;padding:8px 18px;border-radius:999px;font:inherit;font-size:13px;font-weight:750;color:var(--mute)}
+.set-tabs button.on{background:#f97316;color:#fff}
+.set-note{font-size:12.5px;color:var(--mute);margin:6px 0 10px;line-height:1.5}
+.toolrow{border-radius:11px}
+@media(max-width:1250px){.tb-pill.printer{display:none}.nc-hero{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1080px){.tb-search{display:none}.nc-daily{grid-template-columns:1fr}.rgrid,.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-height:780px){.side{padding-top:11px}.brand{padding-bottom:9px;margin-bottom:7px}.tab{padding-top:8px;padding-bottom:8px}.poster.compact{padding:9px 11px;margin-top:8px}.sidecard{padding:10px}.side .pause{padding:10px;margin-top:8px}.syncnow,.toolsbtn{padding:8px}.ib{height:34px}.sidefoot{display:none}}
+
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol><symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M3 12h18"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8" cy="11" r="2.2"/><path d="M5.5 17c.6-1.6 1.5-2.4 2.5-2.4s1.9.8 2.5 2.4M14.5 9.5h4M14.5 13h4"/></symbol><symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></symbol><symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 4v4a4 4 0 0 1-4 4H8.5M18 20v-4a4 4 0 0 0-4-4"/></symbol><symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
-  <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>rajeshshop.in</b></small></div></div>
+  <div class="brand"><div class="logo">%%LOGO_SVG%%</div><div><h1>Windows Agent<span class="ver">v%%APP_VERSION%%</span></h1><small><b>rajeshshop.in</b><span class="brandlive"><i></i>Connected &amp; Ready</span></small></div></div>
   <div class="navlabel">Menu</div>
   <nav class="tabs">
     <button class="tab on" data-t="queue"><svg class="vi"><use href="#i-clip"/></svg> Live Queue <span class="bd hidden" id="bdCash">0</span></button>
+    <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter &amp; Dashboard</button>
     <button class="tab" data-t="wa" title="WhatsApp and Telegram in one place"><svg class="vi"><use href="#i-chat"/></svg> WhatsApp &amp; Telegram <span class="dot" id="waDot" title="WhatsApp"></span><span class="dot hidden" id="tgDot" title="Telegram"></span></button>
-    <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules</button>
-    <button class="tab" data-t="counter"><svg class="vi"><use href="#i-monitor"/></svg> Counter</button>
-    <button class="tab" data-t="cyber"><svg class="vi"><use href="#i-wrench"/></svg> Cyber Tools <small>27 tools</small><span class="bd hidden" id="bdWifi">!</span></button>
+    <button class="tab" data-t="rules"><svg class="vi"><use href="#i-printer"/></svg> Printers &amp; Rules <span class="navpill" id="navPrinters">—</span></button>
+    <button class="tab" data-t="cyber"><svg class="vi"><use href="#i-wrench"/></svg> Cyber Tools <small>27 Tools</small><span class="bd hidden" id="bdWifi">!</span></button>
   </nav>
-  <button class="poster" id="sidePoster" title="Click for a bigger poster">
-    <h4>Scan to Print</h4>
-    <p>Upload from your phone &middot; Pay UPI or cash<br>Collect your print at the counter</p>
-    <img alt="QR code for rajeshshop.in" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQMAAABncE31AAAABlBMVEURERD///9gyqdOAAABWklEQVR42u2aQRLDIAhFmeYAHilXz5E8gDMWAVF37QIW7XfhNA6rH3x8SKl/sB5CFKJ+LaqSrbs33ss45m2eXvz4ok8Wor6LGtpf+h7o5l+sfSN+JfzrltMK7WO1l/SWvLeUL/Iqxl2A9mnaK2TsGkD7PO3reJzQh/apvO9eZksH71O0d59Tr75t8Dnx2h9Lz0by704UegXyXrNday2pxzTcFGgfmfdSXJvSx1Jeyix4n8J7p/yqurqB9/G8r+42+QYsxwPmhOc9S2xtlTa3i0MP8j4472c3207eNwLv43urx2cKm+IFvE/wOcZ7uQFCGoE+PGbOTEGa29J8vHNUYmgf39cqfVZvRai1afMc/ZJ1jDWhfTxztJkSyu8cAnPi5zme6Nvofk12oH289pu/N/Ibh6BXRt5PyznnmOitsnhvn6w23sPfJ/mclehk5Afvs/w9/kuGqD+JegN3YcvQkqG+KwAAAABJRU5ErkJggg==">
-    <b>rajeshshop.in</b>
-    <small>Digital Seva Kendra &middot; tap for big poster</small>
-  </button>
+  <button class="poster compact" id="sidePoster" title="Open the customer QR poster"><svg class="vi"><use href="#i-qr"/></svg><span><b>Scan to Print</b><small>Customer QR Poster</small></span><img class="poster-qr-src" aria-hidden="true" alt="QR code for rajeshshop.in" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQMAAABncE31AAAABlBMVEURERD///9gyqdOAAABWklEQVR42u2aQRLDIAhFmeYAHilXz5E8gDMWAVF37QIW7XfhNA6rH3x8SKl/sB5CFKJ+LaqSrbs33ss45m2eXvz4ok8Wor6LGtpf+h7o5l+sfSN+JfzrltMK7WO1l/SWvLeUL/Iqxl2A9mnaK2TsGkD7PO3reJzQh/apvO9eZksH71O0d59Tr75t8Dnx2h9Lz0by704UegXyXrNday2pxzTcFGgfmfdSXJvSx1Jeyix4n8J7p/yqurqB9/G8r+42+QYsxwPmhOc9S2xtlTa3i0MP8j4472c3207eNwLv43urx2cKm+IFvE/wOcZ7uQFCGoE+PGbOTEGa29J8vHNUYmgf39cqfVZvRai1afMc/ZJ1jDWhfTxztJkSyu8cAnPi5zme6Nvofk12oH289pu/N/Ibh6BXRt5PyznnmOitsnhvn6w23sPfJ/mclehk5Afvs/w9/kuGqD+JegN3YcvQkqG+KwAAAABJRU5ErkJggg=="></button>
   <div class="sp"></div>
   <div class="sidecard">
     <div class="chip" id="chip"><b id="chipT">● Starting…</b><span id="chipS">Please wait</span></div>
-    <div class="kv"><small>Last sync</small><b id="sync">—</b><button class="syncbtn" id="bSyncSide" title="Check for new orders and refresh status now"><svg class="vi"><use href="#i-refresh"/></svg> Sync</button></div>
+    <button class="pause" id="bPause" title="Pause or resume all printing">⏸ Pause Printing</button>
+    <button class="syncnow" id="bSyncSide" title="Check for new orders and refresh status now"><svg class="vi"><use href="#i-refresh"/></svg> Sync Now</button>
+    <div class="synclast">Last sync: <b id="sync">—</b></div>
+    <button class="toolsbtn" id="bSettings" title="Connection settings and dependencies"><svg class="vi"><use href="#i-gear"/></svg> Settings &amp; Dependencies</button>
     <div class="siderow">
       <button class="ib" id="bSound" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
       <button class="ib" id="bTheme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
-      <button class="ib" id="bSettings" title="Settings" aria-label="Settings"><svg class="vi"><use href="#i-gear"/></svg></button>
       <button class="ib" id="bUpdate" title="Download the latest Windows Agent EXE"><svg class="vi"><use href="#i-down"/></svg> Update</button>
     </div>
-    <button class="toolsbtn" id="bTools" title="Check the tools this agent needs on this PC"><svg class="vi"><use href="#i-wrench"/></svg> Tools / Dependencies</button>
-    <button class="pause" id="bPause" title="Pause or resume all printing">⏸ Pause Printing</button>
+    <div class="sidefoot">Agent Live · 100% Offline Tools Available</div>
   </div>
 </aside>
 <div class="content">
+ <header class="topbar">
+  <div class="tb-title"><h2 id="tbTitle">Live Queue</h2><p>rajeshshop.in / Digital Seva Kendra</p></div>
+  <div class="tb-search"><svg class="vi"><use href="#i-compass"/></svg><input id="hdrSearch" type="search" placeholder="Search tools, orders, or commands (Ctrl + F)" autocomplete="off"><div class="tb-results hidden" id="hdrResults"></div></div>
+  <div class="tb-pills">
+    <button class="tb-pill shop" id="hdrShop" title="Shop open / closed — same switch as WhatsApp tab">Shop <b id="hdrShopV">OPEN</b></button>
+    <button class="tb-pill" id="hdrAuto" title="Auto-print paid orders — same rule as Printers &amp; Rules">Auto-Print <b id="hdrAutoV">ON</b></button>
+    <button class="tb-pill" id="hdrSound" title="Sound alerts on / off">Sound <b id="hdrSoundV">ON</b></button>
+    <span class="tb-pill printer" id="hdrPrinter" title="Default document printer">🖨 <b id="hdrPrinterV">—</b></span>
+  </div>
+ </header>
 <main>
  <!-- ============ TAB 1: LIVE QUEUE ============ -->
  <div class="page" id="pQueue">
@@ -9530,33 +9677,23 @@ footer.glass{border-radius:0;border-left:0;border-right:0;border-bottom:0}
   </div>
   <div class="card glass fade" style="margin-top:14px">
     <div class="ch"><span class="ci">⚡</span><div><h2>Smart Auto-Print Rules</h2><p>Decide what the agent does by itself and what waits for you</p></div></div>
-    <div class="rgroup">Printing</div>
     <div class="rgrid">
      <div class="rl" style="--rc:#16a34a"><div class="rh"><span class="ri">✅</span><div class="rt"><b>Auto-print paid online orders</b><span class="tg" id="stAuto">OFF</span></div><div class="sw" id="swAuto"></div></div>
-       <p>For orders paid by UPI / Razorpay (website, WhatsApp, Telegram).</p>
-       <div class="ex"><div><em class="y">ON</em><span>Prints the moment the payment succeeds</span></div><div><em class="n">OFF</em><span>Paid orders wait for your approval</span></div></div></div>
+       <p>UPI / Razorpay paid orders print at once.</p></div>
      <div class="rl lock" style="--rc:#f59e0b"><div class="rh"><span class="ri">💵</span><div class="rt"><b>Cash orders never auto-print</b><span class="tg on">ALWAYS ON</span></div><div style="font-size:24px">🔒</div></div>
-       <p>This rule is fixed for safety, so nothing prints before you hold the cash.</p>
-       <div class="ex"><div><em class="a">HELD</em><span>Waits until you press “✅ Cash Received — Print Now” here or in the Counter</span></div></div></div>
+       <p>Waits for Cash Received — never auto-prints.</p></div>
      <div class="rl" style="--rc:#EA580C"><div class="rh"><span class="ri">💬</span><div class="rt"><b>WhatsApp bot mode</b><span class="tg on" id="stBot">ASK</span></div></div>
-       <p>What the bot does when a customer sends a file.</p>
-       <div class="seg" id="segBot"><button data-v="ask">Ask B&amp;W / Color</button><button data-v="instant">Instant B&amp;W</button></div>
-       <div class="ex"><div><em class="y">ASK</em><span>Bot asks the customer: 1 B&amp;W or 2 Color</span></div><div><em class="n">INSTANT</em><span>Skips the question and prints black &amp; white</span></div></div></div>
-    </div>
-    <div class="rgroup">Files &amp; alerts</div>
-    <div class="rgrid">
+       <p>Ask B&amp;W / Color, or instant B&amp;W.</p>
+       <div class="seg" id="segBot"><button data-v="ask">Ask B&amp;W / Color</button><button data-v="instant">Instant B&amp;W</button></div></div>
+
      <div class="rl" style="--rc:#44403C"><div class="rh"><span class="ri">🔄</span><div class="rt"><b>Keep files 1 hour for reprint</b><span class="tg" id="stKeep">OFF</span></div><div class="sw" id="swKeep"></div></div>
-       <p>Lets you press Reprint if a page jams or comes out wrong.</p>
-       <div class="ex"><div><em class="y">ON</em><span>Files stay on this PC for 60 minutes (1 hour)</span></div><div><em class="n">OFF</em><span>Deleted right after printing (more private)</span></div></div></div>
+       <p>Reprint window: 60 minutes on this PC.</p></div>
      <div class="rl" style="--rc:#f59e0b"><div class="rh"><span class="ri">🔔</span><div class="rt"><b>Sound alerts</b><span class="tg" id="stSound">OFF</span></div><div class="sw" id="swSound"></div></div>
-       <p>A beep so you notice new work even when you are not looking.</p>
-       <div class="ex"><div><em class="y">ON</em><span>Beeps for new WhatsApp files and cash requests</span></div><div><em class="n">OFF</em><span>Silent – only the screen updates</span></div></div></div>
+       <p>Beep for new files and cash requests.</p></div>
      <div class="rl" style="--rc:#B45309"><div class="rh"><span class="ri">⚡</span><div class="rt"><b>Receive P2P files on this PC</b><span class="tg" id="stP2p">OFF</span></div><div class="sw" id="swP2p"></div></div>
-       <p>Customer files can travel straight to this computer (WebRTC).</p>
-       <div class="ex"><div><em class="y">ON</em><span>Files land here directly – no Cloudflare requests</span></div><div><em class="n">OFF</em><span>All files go through the website server</span></div></div></div>
+       <p>Files come straight to this PC (WebRTC).</p></div>
     </div>
   </div>
-  <div class="card glass fade" style="margin-top:14px"><div class="ch"><span class="ci">📜</span><div><h2>Activity log</h2><p>Printing events from this PC</p></div></div><div id="log"></div></div>
  </div></div>
  <!-- ============ COUNTER (native, v2.8) ============ -->
  <div class="page hidden" id="pCounter">
@@ -9564,53 +9701,52 @@ footer.glass{border-radius:0;border-left:0;border-right:0;border-bottom:0}
    <div class="nc-kpi"><small>Today's UPI collection</small><b id="ncKUpi">₹0</b><em id="ncKUpiS">Collected by UPI today</em></div>
    <div class="nc-kpi"><small>Today's cash collection</small><b id="ncKCash">₹0</b><em id="ncKCashS">Cash collected today</em></div>
    <div class="nc-kpi"><small>Pages printed today</small><b id="ncKPages">0</b><em id="ncKPagesS">Printed pages today</em></div>
-   <div class="nc-kpi" id="ncKPendBox"><small>Cash pending</small><b id="ncKPend">0</b><em id="ncKPendS">Waiting at the counter</em></div>
+   <div class="nc-kpi clickable" id="ncKPendBox" title="Open Live Queue filtered to cash pending"><small>Cash pending</small><b id="ncKPend">0</b><em id="ncKPendS">Waiting at the counter</em></div>
+   <div class="nc-kpi" id="ncKVisBox"><small>Visitor stats</small><b id="ncKVToday">–</b><em id="ncKVSub">Today · 7 days – · Total –</em></div>
    <button class="nc-refresh" id="ncRefresh" title="Refresh counter data"><svg class="vi"><use href="#i-refresh"/></svg></button>
   </div>
   <span class="nc-msg" id="ncMsg"></span>
-  <div class="nc-grid">
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-bell"/></svg></span>Announcement</h3><p class="sub">Shows on the website and pushes to subscribed phones.</p>
+  <div class="nc-subtabs" id="ncSubtabs" role="tablist">
+   <button data-ncsub="daily" class="on">Daily Work</button><button data-ncsub="prices">Prices &amp; Rates</button><button data-ncsub="website">Website &amp; Announcements</button><button data-ncsub="danger">Danger Zone</button>
+  </div>
+  <div class="nc-panel" id="ncPanelDaily">
+   <div class="nc-daily">
+    <div class="nc-col"><div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-printer"/></svg></span>Manual Print &amp; Order Entry</h3><p class="sub">Document / photo from this PC — goes straight to the Live Queue and prints.</p>
+    <label>Customer Name</label><input type="text" id="ncName" placeholder="Counter customer">
+    <label>Files (PDF / photo, max 20)</label><div class="nc-drop" id="ncDrop" tabindex="0" role="button" aria-label="Choose or drop files"><svg class="vi"><use href="#i-down"/></svg><b>Drag &amp; drop files here</b><span>PDF, Photos, Scans — max 20 · or click to choose</span><div class="nc-droplist" id="ncDropList"></div><input type="file" id="ncFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"></div>
+    <div class="nc-prices" style="margin-top:6px">
+     <label>Print Style<select id="ncColor"><option value="0">Black &amp; White</option><option value="1">Colour</option></select></label>
+     <label>Paper Size<select id="ncPaper"><option>A4</option><option>A3</option><option value="4x6">4x6 photo</option></select></label>
+     <label>Copies<span class="nc-stepper"><button type="button" id="ncCopMinus" aria-label="One copy less">−</button><input type="number" id="ncCopies" value="1" min="1" max="100"><button type="button" id="ncCopPlus" aria-label="One copy more">+</button></span></label>
+     <label>Payment Method<select id="ncPay"><option value="cash">Cash received</option><option value="upi">UPI paid</option><option value="free">Free</option></select></label>
+    </div>
+    <div class="nc-row"><button class="btn pri" id="ncUpload">Add &amp; Print Order</button></div>
+    <p class="sub" style="margin-top:10px">Passport sheets, ID cards and scanner: use the web counter (link below).</p></div></div>
+    <div class="nc-col"><div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-receipt"/></svg></span>Today's Statement &amp; Queue</h3><p class="sub">Orders, pages and collection for today (India time).</p>
+    <div class="nc-stat"><div><b id="ncStOrders">–</b><span>ORDERS</span></div><div><b id="ncStPages">–</b><span>PAGES</span></div><div><b id="ncStAmt">–</b><span>TOTAL</span></div><div><b id="ncStAvg">–</b><span>PER ORDER</span></div></div>
+    <div class="nc-stfilters" id="ncStFilters"><button data-stf="all" class="on">All Orders</button><button data-stf="pending">Pending</button><button data-stf="completed">Completed</button></div><div id="ncStRows" style="margin-top:10px"></div><div class="nc-stsum" id="ncStSum"></div></div><div class="nc-card nc-quickann"><h3><span class="nc-ic"><svg class="vi"><use href="#i-bell"/></svg></span>Announcement &amp; Notice Board</h3><div class="nc-cur" id="ncQuickAnn">Loading…</div><div class="nc-row"><button class="btn" id="ncGoAnn">Edit announcement</button></div></div></div>
+   </div>
+  </div>
+  <div class="nc-panel hidden" id="ncPanelPrices"><div class="nc-single"><div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-coin"/></svg></span>Prices &amp; Rates</h3><p class="sub">Same prices the website charges. Save updates the website at once.</p>
+    <div class="nc-prices" id="ncPrices">Loading…</div>
+    <div class="nc-row"><button class="btn pri" id="ncSavePrices">Save Prices</button></div></div></div></div>
+  <div class="nc-panel hidden" id="ncPanelWebsite"><div class="nc-webgrid"><div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-bell"/></svg></span>Announcement</h3><p class="sub">Shows on the website and pushes to subscribed phones.</p>
     <div class="nc-cur" id="ncCur">Loading…</div>
     <label>Title</label><input type="text" id="ncTitle" maxlength="90" placeholder="e.g. Shop open till 9 PM today">
     <label>Message</label><textarea id="ncBody" rows="2" maxlength="240" placeholder="Write the announcement…"></textarea>
-    <div class="nc-row"><button class="btn pri" id="ncSend">Send announcement</button><button class="btn" id="ncClearAnn">Clear current announcement</button></div></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-printer"/></svg></span>Manual print</h3><p class="sub">Document / photo from this PC — goes straight to the Live Queue and prints.</p>
-    <label>Customer name</label><input type="text" id="ncName" placeholder="Counter customer">
-    <label>Files (PDF / photo, max 20)</label><input type="file" id="ncFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx">
-    <div class="nc-prices" style="margin-top:6px">
-     <label>Print<select id="ncColor"><option value="0">Black &amp; White</option><option value="1">Colour</option></select></label>
-     <label>Paper<select id="ncPaper"><option>A4</option><option>A3</option><option value="4x6">4x6 photo</option></select></label>
-     <label>Copies<input type="number" id="ncCopies" value="1" min="1" max="100"></label>
-     <label>Payment<select id="ncPay"><option value="cash">Cash received</option><option value="upi">UPI paid</option><option value="free">Free</option></select></label>
-    </div>
-    <div class="nc-row"><button class="btn pri" id="ncUpload">Add &amp; print</button></div>
-    <p class="sub" style="margin-top:10px">Passport sheets, ID cards and scanner: use the web counter (link below).</p></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-receipt"/></svg></span>Today's statement</h3><p class="sub">Orders, pages and collection for today (India time).</p>
-    <div class="nc-stat"><div><b id="ncStOrders">–</b><span>ORDERS</span></div><div><b id="ncStPages">–</b><span>PAGES</span></div><div><b id="ncStAmt">–</b><span>TOTAL</span></div><div><b id="ncStAvg">–</b><span>PER ORDER</span></div></div>
-    <div id="ncStRows" style="margin-top:10px"></div></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-coin"/></svg></span>Prices</h3><p class="sub">Same prices the website charges. Save updates the website at once.</p>
-    <div class="nc-prices" id="ncPrices">Loading…</div>
-    <div class="nc-row"><button class="btn pri" id="ncSavePrices">Save prices</button></div></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-store"/></svg></span>Shop rules &amp; bots</h3><p class="sub">Shared with the website counter.</p>
-    <label>Auto-print paid (UPI) orders</label>
-    <div class="seg" id="ncSegAuto"><button data-v="1">ON</button><button data-v="0">OFF</button></div>
-    <label>WhatsApp bot mode</label>
-    <div class="seg" id="ncSegBot"><button data-v="ask">Ask B&amp;W / Colour</button><button data-v="instant">Instant B&amp;W</button></div>
-    <div class="nc-cur" id="ncBotState" style="margin-top:14px">Bot status loading…</div>
-    <div class="nc-row"><button class="btn" id="ncWaRestart">Restart WhatsApp bot</button></div></div>
-   <div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-chart"/></svg></span>Visitors</h3><p class="sub">Website visits (rajeshshop.in).</p>
+    <div class="nc-row"><button class="btn pri" id="ncSend">Send announcement</button><button class="btn" id="ncClearAnn">Clear current announcement</button></div></div><div class="nc-card"><h3><span class="nc-ic"><svg class="vi"><use href="#i-chart"/></svg></span>Visitors</h3><p class="sub">Website visits (rajeshshop.in).</p>
     <div class="nc-stat"><div><b id="ncVToday">–</b><span>TODAY</span></div><div><b id="ncVWeek">–</b><span>7 DAYS</span></div><div><b id="ncVTotal">–</b><span>TOTAL</span></div><div><b id="ncVOnline">–</b><span>ONLINE</span></div></div>
     <div id="ncVPlaces" style="margin-top:10px"></div>
-    <h3 style="margin-top:20px"><span class="nc-ic"><svg class="vi"><use href="#i-chat"/></svg></span>Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div>
-   <div class="nc-card nc-danger"><h3><span class="nc-ic"><svg class="vi"><use href="#i-alert"/></svg></span>Danger zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
+    <h3 style="margin-top:20px"><span class="nc-ic"><svg class="vi"><use href="#i-chat"/></svg></span>Suggestions <span id="ncSugN"></span></h3><div id="ncSug">Loading…</div></div></div></div>
+  <div class="nc-panel hidden" id="ncPanelDanger"><div class="nc-single"><div class="nc-card nc-danger"><h3><span class="nc-ic"><svg class="vi"><use href="#i-alert"/></svg></span>Danger Zone</h3><p class="sub">Remove ALL orders and delete all uploaded files. Orders waiting or printing will be lost.</p>
     <div class="nc-row"><button class="btn red" id="ncClearAll">Remove ALL orders</button></div></div>
-  </div>
+  </div></div>
   <div class="nc-foot"><span>Passport / ID / scanner studio lives in the web counter. Order preview opens inside this app (Live Queue).</span><button id="bBrowser">Open web counter</button></div>
  </div>
 
 
   <div class="page hidden" id="pCyber">
-   <div class="cy-hero"><div><h2>Cyber Tools</h2><p><b>27 counter tools</b> in one place — print, scan, cards, photo, PDF, Wi-Fi Share and more. Customer files stay on this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div><div class="cy-hero-badge">100%<small>offline tools</small></div></div>
+   <div class="cy-hero"><div><h2>Cyber Tools <span class="cy-hero-sub">100% Offline Tools</span></h2><p><b>27 counter tools</b> — print, scan, cards, photo, PDF, Wi-Fi Share. Files stay on this PC · Results: <b>Downloads\RajeshCyberTools</b></p></div><div class="cy-hero-badge">27<small>tools</small></div></div>
    <div id="cyHome">
     <div class="cy-search"><svg class="vi"><use href="#i-compass"/></svg><input id="cySearch" type="search" placeholder="Search a tool — try: scan, PVC, split, watermark, Wi-Fi…" autocomplete="off"><button class="btn sm hidden" id="cySearchClear">Clear</button></div>
     <div class="cy-cats" id="cyCats"></div>
@@ -9690,25 +9826,36 @@ footer.glass{border-radius:0;border-left:0;border-right:0;border-bottom:0}
   </div>
 
 </main>
-<footer class="glass"><b>🔒 PRIVACY BY DESIGN</b><span>Files are deleted automatically after printing</span><span>· Minimizes to System Tray on close · Auto-printing &amp; WhatsApp bot stay active</span><span class="r">🌐 rajeshshop.in</span></footer>
+<section class="logdrawer" id="logDrawer">
+ <div class="ld-head">
+  <button class="ld-toggle" id="ldToggle" aria-expanded="false"><svg class="vi"><use href="#i-receipt"/></svg> Activity Log <span class="ld-count" id="ldCount"></span><span class="ld-chev" id="ldChev">Expand ^</span></button>
+  <div class="ld-filters" id="ldFilters"><button data-logf="all" class="on">All Events</button><button data-logf="print">Print Jobs</button><button data-logf="bot">Bot Logs</button><button data-logf="error">Errors</button></div>
+ </div>
+ <div class="ld-body hidden" id="ldBody"><div id="log"></div></div>
+</section>
+<footer class="glass"><b>🔒 Privacy by Design</b><span>Auto-delete after printing</span><span>· Minimizes to System Tray on close</span><span>· Connected to rajeshshop.in</span><span class="r">v%%APP_VERSION%% · 🌐 rajeshshop.in</span></footer>
 </div></div>
 
-<div class="ov hidden" id="ov"><div class="modal">
-  <h3>Connection settings</h3><p>The agent key must match AGENT_KEY in Cloudflare.</p>
+<div class="ov hidden" id="ov"><div class="modal setmodal">
+  <h3>Settings &amp; Dependencies</h3><p>Connection for rajeshshop.in, and everything this agent needs on this PC.</p>
+  <div class="set-tabs" id="setTabs"><button data-settab="conn" class="on">Connection</button><button data-settab="deps">Dependencies</button></div>
+  <div id="setPanelConn">
   <label class="l">Website</label><input type="text" id="fSite">
   <label class="l">Agent key</label><input type="password" id="fKey">
+  <p class="set-note">The agent key must match AGENT_KEY in Cloudflare.</p>
   <label class="l">Gemini AI key (optional - WhatsApp/Telegram help answers; free from aistudio.google.com/apikey)</label><input type="password" id="fGemini" placeholder="Leave empty to keep AI help off">
   <label class="chk"><input type="checkbox" id="fWa"> Start the WhatsApp bot automatically with this app</label>
   <label class="chk"><input type="checkbox" id="fOpen"> Show the Counter tab when the agent starts</label>
   <label class="chk"><input type="checkbox" id="fStart"> Start automatically with Windows (Auto-Startup)</label>
   <div class="row" style="justify-content:space-between;margin-top:16px"><button class="btn red" id="fQuit" title="Stops printing and the WhatsApp bot">⏻ Quit Agent Completely</button><span class="row"><button class="btn" id="fCancel">Cancel</button><button class="btn pri" id="fSaveBtn">Save</button></span></div>
-</div></div>
-<div class="ov hidden" id="toolsOv"><div class="modal toolsmodal">
-  <h3>Tools / Dependencies</h3><p>Everything this agent needs on this PC. Checking never interrupts printing, P2P or WhatsApp. Nothing is downloaded or installed without your confirmation.</p>
+  </div>
+  <div id="setPanelDeps" class="hidden">
+  <p class="set-note">Checking never interrupts printing, P2P or WhatsApp. Nothing is downloaded or installed without your confirmation.</p>
   <div id="toolsList"></div>
   <div id="toolsConfirm" class="toolconfirm hidden"></div>
   <div id="toolsMsg" class="toolsmsg"></div>
   <div class="row" style="justify-content:space-between;margin-top:18px"><button class="btn" id="toolsRecheck">↻ Recheck</button><button class="btn pri" id="toolsClose">Close</button></div>
+  </div>
 </div></div>
 <iframe id="p2pRx" title="P2P receiver" tabindex="-1" aria-hidden="true"></iframe>
 <div class="ov hidden" id="updOv"><div class="modal" style="width:min(460px,100%)">
@@ -9816,7 +9963,7 @@ async function loadNativeCounter(){
     $("ncStAmt").textContent="₹"+(tot.amount||0);$("ncStAvg").textContent=tot.orders?("₹"+Math.round(tot.amount/tot.orders)):"–";
     $("ncStRows").innerHTML=(stm.rows||[]).length?stm.rows.map(r=>'<div class="nc-mini"><b>#'+esc(r.order_id||"")+" · "+esc(r.kind||"doc")+" · "+(r.printed_pages||r.pages||0)+' pg</b><span>'+esc(String(r.pay_method||"").toUpperCase())+" · ₹"+(r.amount||0)+"</span></div>").join(""):'<div class="nc-mini"><span>No collection yet today.</span></div>';
     const tg=(d.tg&&d.tg.tg)||d.tg||{};
-    $("ncBotState").innerHTML="<b>WhatsApp:</b> "+esc((S&&S.wa&&S.wa.state)||"—")+" &nbsp;·&nbsp; <b>Telegram:</b> "+esc(tg.state||(tg.configured?"configured":"not set up"))+(tg.username?" @"+esc(tg.username):"");
+    if($("ncBotState"))$("ncBotState").innerHTML="<b>WhatsApp:</b> "+esc((S&&S.wa&&S.wa.state)||"—")+" &nbsp;·&nbsp; <b>Telegram:</b> "+esc(tg.state||(tg.configured?"configured":"not set up"))+(tg.username?" @"+esc(tg.username):"");
     $("ncVPlaces").innerHTML=((v.places||[]).slice(0,4).map(p=>'<div class="nc-mini"><b>'+esc([p.city,p.region,p.country].filter(Boolean).join(", ")||"Unknown")+"</b><span>"+(p.v||0)+" visits</span></div>").join(""))+((v.recent||[]).slice(0,3).map(r=>'<div class="nc-mini"><span>'+esc(r.path||"/")+"</span><span>"+new Date(r.ts).toLocaleTimeString("en-IN")+"</span></div>").join(""));
   }catch(e){ncSay("Could not load counter data - check internet / agent key.")}
   ncBusy=false;
@@ -9852,9 +9999,9 @@ $("ncClearAnn").onclick=async()=>{if(!confirm("Clear the current announcement fr
 $("ncSavePrices").onclick=async()=>{const p={};["bw","color","a3","photo4x6","passport4x6","passportA4"].forEach(k=>{const e=$("ncp_"+k);p[k]=e?e.value:""});
   if(Number(p.a3)>10&&!confirm("A3 multiplier is "+p.a3+" - that makes A3 "+p.a3+"x the A4 price. Normally it should be 2. Save anyway?"))return;
   const r=await ncCall("nc_save_prices",p);if(r.ok)loadNativeCounter()};
-$("ncSegAuto").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","autoprint",b.dataset.v==="1");loadNativeCounter()}};
-$("ncSegBot").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","wabot",b.dataset.v);loadNativeCounter()}};
-$("ncWaRestart").onclick=()=>ncCall("nc_wa_restart");
+if($("ncSegAuto"))$("ncSegAuto").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","autoprint",b.dataset.v==="1");loadNativeCounter()}};
+if($("ncSegBot"))$("ncSegBot").onclick=async e=>{const b=e.target.closest("[data-v]");if(b){await call("set_flag","wabot",b.dataset.v);loadNativeCounter()}};
+if($("ncWaRestart"))$("ncWaRestart").onclick=()=>ncCall("nc_wa_restart");
 $("ncClearAll").onclick=async()=>{if(!confirm("Remove ALL orders and delete all uploaded files?\nOrders waiting or printing right now will be lost."))return;await ncCall("nc_clear_orders")};
 $("ncUpload").onclick=async()=>{
   const inp=$("ncFiles"),fs=[...inp.files];
@@ -10084,7 +10231,7 @@ $("swSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
 $("swP2p").onclick=()=>call("set_pref","p2p_receiver",S.prefs.p2p_receiver===false);
 $("segBot").onclick=e=>{const b=e.target.closest("[data-v]");if(b)call("set_flag","wabot",b.dataset.v)};
 $("bSave").onclick=async()=>{await call("save_all");toast("✔ Settings saved")};
-let wasSyncing=false;async function doSync(){const b=$("bSyncSide");if(b.disabled)return;b.disabled=true;b.classList.add("spin");b.lastChild.textContent=" Syncing…";const r=await call("sync_now");if(r&&r.syncing===false){b.disabled=false;b.classList.remove("spin");b.lastChild.textContent=" Sync"}}
+let wasSyncing=false;async function doSync(){const b=$("bSyncSide");if(b.disabled)return;b.disabled=true;b.classList.add("spin");b.lastChild.textContent=" Syncing…";const r=await call("sync_now");if(r&&r.syncing===false){b.disabled=false;b.classList.remove("spin");b.lastChild.textContent=" Sync Now"}}
 $("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
 $("bRef").onclick=async()=>{await call("refresh_printers");toast("Printer list refreshed")};
 $("bAuto").onclick=async()=>{toast("Reading printer capabilities from Windows…");const r=await call("auto_detect");toast(r&&r.msg||"Auto-detect finished")};
@@ -10106,12 +10253,12 @@ function renderRules(){
     const name=S.roles[k],st=by[name],pill=$("pill_"+k);
     if(!name){pill.textContent="Select a printer";pill.className="pill"}else if(!st){pill.textContent="● Printer not found";pill.className="pill bad"}else{const u=STATE_UI[st]||["● "+st,""];pill.textContent=u[0];pill.className="pill "+u[1]}});
   namesKey=nk;document.querySelectorAll("input[name=fit]").forEach(r=>r.checked=(r.value===S.photo_fit));
-  const lg=$("log"),end=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-30;setTxt(lg,"log",S.log.slice(-100).join("\n"));if(end)lg.scrollTop=1e9}
+  const lg=$("log"),end=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-30;setTxt(lg,"log",window.filterLogLines?window.filterLogLines(S.log.slice(-100)):S.log.slice(-100).join("\n"));if(end)lg.scrollTop=1e9}
 
 /* ---------- header / theme / settings ---------- */
 $("bTheme").onclick=()=>call("set_pref","theme",S.prefs.theme==="dark"?"light":"dark");
 $("bSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
-$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;$("ov").classList.remove("hidden")};
+$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;openSettings("conn")};
 /* ---------- Tools / Dependencies check (v2.1) ---------- */
 let toolsTimer=null,toolsPending=null;
 function renderTools(st){
@@ -10137,12 +10284,12 @@ function askToolInstall(id,st){
   $("toolNo").onclick=()=>{toolsPending=null;c.classList.add("hidden")};
   $("toolYes").onclick=async()=>{c.classList.add("hidden");try{renderTools(await A().tools_install(toolsPending))}catch(e){toast("Error: "+(e&&e.message||e))}toolsPending=null};
 }
-$("bTools").onclick=async()=>{$("toolsOv").classList.remove("hidden");$("toolsConfirm").classList.add("hidden");
+window.loadDeps=async()=>{$("toolsConfirm").classList.add("hidden");
   renderTools({checking:true,installing:"",items:[],msg:"",error:""});
   try{renderTools(await A().tools_check())}catch(e){renderTools({checking:false,installing:"",items:[],msg:"",error:"Check failed: "+(e&&e.message||e)})}};
 $("toolsRecheck").onclick=async()=>{try{renderTools(await A().tools_check())}catch(e){}};
-$("toolsClose").onclick=()=>{$("toolsOv").classList.add("hidden");if(toolsTimer){clearInterval(toolsTimer);toolsTimer=null}};
-$("toolsOv").onclick=e=>{if(e.target===$("toolsOv"))$("toolsClose").click()};
+$("toolsClose").onclick=()=>{$("ov").classList.add("hidden");if(toolsTimer){clearInterval(toolsTimer);toolsTimer=null}};
+$("ov").onclick=e=>{if(e.target===$("ov"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
 $("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
@@ -10150,7 +10297,7 @@ $("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSit
 function render(){
   if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"☀️":"🌙";$("bSound").textContent=S.prefs.sound?"🔔":"🔕";
   const c=S.conn,m={ok:["● Agent live","Connected & ready","ok"],badkey:["● Wrong Agent Key","Open Settings and fix the key","bad"],offline:["● Offline","No internet / website unreachable","bad"],paused:["● Paused","Printing is on hold","warn"]}[c]||["● Starting…","Please wait",""];
-  $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync";if(wasSyncing&&!S.syncing)toast(S.sync_err?"⚠ Sync failed: "+S.sync_err:"✔ Synced — up to date");wasSyncing=!!S.syncing}
+  $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync Now";if(wasSyncing&&!S.syncing)toast(S.sync_err?"⚠ Sync failed: "+S.sync_err:"✔ Synced — up to date");wasSyncing=!!S.syncing}
   $("bPause").textContent=S.paused?"▶ Resume Printing":"⏸ Pause Printing";$("bPause").classList.toggle("on",S.paused);
   const cashN=S.queue.filter(o=>o.status==="cash_wait").length;$("bdCash").textContent=cashN;$("bdCash").classList.toggle("hidden",!cashN);
   $("waDot").className="dot "+(S.wa.state==="ready"?"ok":S.wa.state==="qr"||S.wa.installing?"warn":"bad");
@@ -10847,6 +10994,145 @@ function cyBillForm(){
 function boot(){refresh();schedule()}
 if(window.pywebview&&window.pywebview.api)boot();else window.addEventListener("pywebviewready",boot);
 </script>
+
+<script>
+/* v2.65 UI wiring only — every action calls the existing handlers/state */
+(function(){
+const TITLES={queue:"Live Queue",counter:"Counter & Dashboard",wa:"WhatsApp & Telegram",rules:"Printers & Rules",cyber:"Cyber Tools"};
+let logFilter="all";
+window.filterLogLines=function(lines){
+  const f=logFilter;if(f==="all")return lines.join("\n");
+  const rx={error:/⚠|❌|error|fail|problem|offline|rejected/i,bot:/whatsapp|telegram|\bbot\b|wa[: ]/i,print:/print|job|order|cash|queue|page|printer/i}[f];
+  const out=lines.filter(l=>rx.test(l));
+  return out.length?out.join("\n"):"No "+f+" events in the recent log.";
+};
+function applyLog(){const lg=$("log");if(lg&&typeof S!=="undefined"&&S&&S.log){lg.textContent=window.filterLogLines(S.log.slice(-100));lg.scrollTop=1e9}
+  const c=$("ldCount");if(c&&typeof S!=="undefined"&&S&&S.log)c.textContent="· "+S.log.length+" recent events"}
+$("ldToggle").onclick=()=>{const b=$("ldBody"),open=b.classList.toggle("hidden")===false;
+  $("ldToggle").setAttribute("aria-expanded",open);$("ldChev").textContent=open?"Collapse v":"Expand ^";if(open)applyLog()};
+$("ldFilters").onclick=e=>{const b=e.target.closest("[data-logf]");if(!b)return;logFilter=b.dataset.logf;
+  document.querySelectorAll("#ldFilters button").forEach(x=>x.classList.toggle("on",x===b));
+  if($("ldBody").classList.contains("hidden"))$("ldToggle").click();else applyLog()};
+/* settings unified modal */
+window.openSettings=function(which){
+  $("ov").classList.remove("hidden");
+  document.querySelectorAll("#setTabs button").forEach(b=>b.classList.toggle("on",b.dataset.settab===which));
+  $("setPanelConn").classList.toggle("hidden",which!=="conn");
+  $("setPanelDeps").classList.toggle("hidden",which!=="deps");
+  if(which==="deps"&&window.loadDeps)window.loadDeps();
+};
+$("setTabs").onclick=e=>{const b=e.target.closest("[data-settab]");if(b)openSettings(b.dataset.settab)};
+/* header pills call existing switches */
+$("hdrShop").onclick=()=>{if($("swShop"))$("swShop").click()};
+$("hdrAuto").onclick=()=>{if($("swAuto"))$("swAuto").click()};
+$("hdrSound").onclick=()=>{if($("bSound"))$("bSound").click()};
+function syncHeader(){
+  $("tbTitle").textContent=TITLES[typeof tab!=="undefined"?tab:"queue"]||"Windows Agent";
+  if(typeof S==="undefined"||!S)return;
+  const closed=!!(S.wa_cfg&&S.wa_cfg.closed);
+  $("hdrShopV").textContent=closed?"CLOSED":"OPEN";$("hdrShop").classList.toggle("on",!closed);
+  const auto=!S.flags||S.flags.autoprint!==false;
+  $("hdrAutoV").textContent=auto?"ON":"OFF";$("hdrAuto").classList.toggle("on",auto);
+  const snd=!!(S.prefs&&S.prefs.sound);
+  $("hdrSoundV").textContent=snd?"ON":"OFF";$("hdrSound").classList.toggle("on",snd);
+  const pr=S.printers||[],role=(S.roles&&(S.roles.bw||S.roles.color))||"";
+  const on=pr.filter(x=>x.state==="Online"||x.state==="Printing");
+  $("hdrPrinterV").textContent=role||(on[0]&&on[0].name)||(pr[0]&&pr[0].name)||"No printer";
+  $("navPrinters").textContent=pr.length?(on.length+" Connected"):"0 Connected";
+  /* counter visitor KPI mirrors the Visitors card */
+  if($("ncKVToday")){$("ncKVToday").textContent=$("ncVToday").textContent;
+    $("ncKVSub").textContent="Today · 7 days "+$("ncVWeek").textContent+" · Total "+$("ncVTotal").textContent}
+  if($("ncQuickAnn")&&$("ncCur")&&$("ncQuickAnn").dataset.src!==$("ncCur").textContent){$("ncQuickAnn").dataset.src=$("ncCur").textContent;$("ncQuickAnn").innerHTML=$("ncCur").innerHTML}
+  const st=$("ncStSum");
+  if(st&&$("ncStOrders")){const t=$("ncStOrders").textContent+" orders · "+$("ncStPages").textContent+" pages · "+$("ncStAmt").textContent+" total today";if(st.textContent!==t)st.textContent=t}
+  applyLogCountOnly();
+}
+function applyLogCountOnly(){const c=$("ldCount");if(c&&S&&S.log)c.textContent="· "+S.log.length+" recent events";
+  if(!$("ldBody").classList.contains("hidden"))applyLog()}
+const _render=window.render;
+if(typeof _render==="function"){window.render=function(){_render();syncHeader()}}
+const _showTab=window.showTab;
+if(typeof _showTab==="function"){window.showTab=function(t){_showTab(t);syncHeader()}}
+setInterval(syncHeader,1500);syncHeader();
+/* counter sub-tabs */
+function ncSub(k){
+  document.querySelectorAll("#ncSubtabs button").forEach(b=>b.classList.toggle("on",b.dataset.ncsub===k));
+  [["daily","ncPanelDaily"],["prices","ncPanelPrices"],["website","ncPanelWebsite"],["danger","ncPanelDanger"]]
+    .forEach(([a,id])=>$(id).classList.toggle("hidden",a!==k));
+}
+$("ncSubtabs").onclick=e=>{const b=e.target.closest("[data-ncsub]");if(b)ncSub(b.dataset.ncsub)};
+if($("ncGoAnn"))$("ncGoAnn").onclick=()=>ncSub("website");
+if($("ncKPendBox"))$("ncKPendBox").onclick=()=>{try{filter="cash"}catch(e){}showTab("queue")};
+/* statement filter */
+let stFilter="all";
+function applyStFilter(){
+  document.querySelectorAll("#ncStRows .nc-mini").forEach(r=>{
+    if(stFilter==="all"){r.style.display="";return}
+    const m=r.textContent.match(/#([A-Za-z0-9]+)/);
+    const o=m&&typeof S!=="undefined"&&S?(S.queue||[]).find(x=>String(x.order_id||x.id)===m[1]||String(x.token||"")===m[1]):null;
+    const pending=o?["cash_wait","pending","wa_wait","pay_choose","approved","printing"].includes(o.status):false;
+    r.style.display=(stFilter==="pending")===pending?"":"none";
+  });
+}
+if($("ncStFilters"))$("ncStFilters").onclick=e=>{const b=e.target.closest("[data-stf]");if(!b)return;stFilter=b.dataset.stf;
+  document.querySelectorAll("#ncStFilters button").forEach(x=>x.classList.toggle("on",x===b));applyStFilter()};
+setInterval(applyStFilter,2000);
+/* manual print dropzone + stepper */
+const drop=$("ncDrop"),files=$("ncFiles");
+function dropList(){const l=$("ncDropList");if(l)l.textContent=files.files.length?[...files.files].map(f=>f.name).join(", "):""}
+if(drop&&files){
+  files.addEventListener("change",dropList);
+  ["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over")}));
+  ["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove("over")}));
+  drop.addEventListener("drop",e=>{
+    const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])].slice(0,20);if(!fs.length)return;
+    try{const dt=new DataTransfer();fs.forEach(f=>dt.items.add(f));files.files=dt.files}catch(err){}
+    dropList();files.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+}
+function step(d){const i=$("ncCopies");i.value=Math.max(1,Math.min(100,(+i.value||1)+d))}
+if($("ncCopMinus"))$("ncCopMinus").onclick=()=>step(-1);
+if($("ncCopPlus"))$("ncCopPlus").onclick=()=>step(1);
+/* global search: tools, pages/commands, orders */
+const inp=$("hdrSearch"),res=$("hdrResults");
+function searchItems(q){
+  q=q.trim().toLowerCase();if(!q)return[];
+  const out=[];
+  const pages=[["Live Queue","queue"],["Counter & Dashboard","counter"],["WhatsApp & Telegram","wa"],["Printers & Rules","rules"],["Cyber Tools","cyber"]];
+  pages.forEach(([t,k])=>{if(t.toLowerCase().includes(q))out.push({label:t,sub:"Page",go:()=>showTab(k)})});
+  const cmds=[["Pause / Resume Printing",()=>$("bPause").click()],["Sync Now",()=>$("bSyncSide").click()],
+    ["Settings & Dependencies",()=>$("bSettings").click()],["Scan to Print QR Poster",()=>$("sidePoster").click()],
+    ["Activity Log",()=>{if($("ldBody").classList.contains("hidden"))$("ldToggle").click()}]];
+  cmds.forEach(([t,go])=>{if(t.toLowerCase().includes(q))out.push({label:t,sub:"Command",go})});
+  if(typeof CY_TOOLS!=="undefined")CY_TOOLS.forEach(t=>{
+    if((t[1]+" "+t[2]+" "+t[4]).toLowerCase().includes(q))
+      out.push({label:t[1],sub:"Cyber Tool · "+t[4],go:()=>{showTab("cyber");setTimeout(()=>{try{cyOpen(t[0])}catch(e){}},60)}});
+  });
+  if(typeof S!=="undefined"&&S)(S.queue||[]).forEach(o=>{
+    const hay=("#"+(o.token||"")+" "+(o.id||"")+" "+(o.name||"")+" "+(o.kind||"")).toLowerCase();
+    if(hay.includes(q))out.push({label:"#"+(o.token||o.id)+" · "+(o.name||"Customer"),sub:"Order · "+o.status,go:()=>showTab("queue")});
+  });
+  return out.slice(0,9);
+}
+function runSearch(){
+  const items=searchItems(inp.value);
+  if(!inp.value.trim()){res.classList.add("hidden");res.innerHTML="";return}
+  res.innerHTML=items.length?items.map((it,i)=>'<button data-sr="'+i+'"><span>'+esc(it.label)+'</span><small>'+esc(it.sub)+'</small></button>').join("")
+    :'<div class="none">No tool, order or command found.</div>';
+  res.classList.remove("hidden");
+  res.querySelectorAll("[data-sr]").forEach(b=>b.onclick=()=>{res.classList.add("hidden");inp.value="";items[+b.dataset.sr].go()});
+}
+if(inp){inp.addEventListener("input",runSearch);
+  inp.addEventListener("keydown",e=>{if(e.key==="Enter"){const f=res.querySelector("[data-sr]");if(f)f.click()}
+    if(e.key==="Escape"){res.classList.add("hidden");inp.blur()}});
+  document.addEventListener("click",e=>{if(!e.target.closest(".tb-search"))res.classList.add("hidden")});
+  document.addEventListener("keydown",e=>{
+    if((e.ctrlKey||e.metaKey)&&(e.key.toLowerCase()==="f"||e.key.toLowerCase()==="k")){e.preventDefault();inp.focus();inp.select()}
+  });
+}
+})();
+</script>
+
 <script>
 /* ---- emoji -> SVG icons: every emoji in the page text is swapped for a vector icon (also text that is added later) ---- */
 (function(){try{
