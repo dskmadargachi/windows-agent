@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.68"
+APP_VERSION = "2.69"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -9667,7 +9667,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
 
   <div class="card glass fade s7">
    <div class="ch"><span class="ci">✈️</span><div><h2>Telegram Bot &amp; Connection</h2><p>Customers order on Telegram like on WhatsApp · you get alerts and commands</p></div></div>
-   <div class="stat"><div class="led" id="tgLed"></div><div style="min-width:0"><b id="tgT">—</b><div id="tgS" style="color:var(--mute);font-size:12px"></div></div><div style="flex:1"></div><div class="sw" id="swTg" title="Telegram bot on / off"></div></div>
+   <div class="stat"><div class="led" id="tgLed"></div><div style="min-width:0"><b id="tgT">⚪ Telegram is off</b><div id="tgS" style="color:var(--mute);font-size:12px"></div></div><div style="flex:1"></div><div class="sw" id="swTg" title="Telegram bot on / off"></div></div>
    <div class="fld" style="margin-top:14px"><label class="ml">🔑 Bot token<small>From <b>@BotFather</b> · <span id="tgTokS"></span></small></label><input type="password" id="tgTok" placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off"></div>
    <div class="hint" id="tgLink"></div>
    <div class="btnrow"><button class="btn pri" id="tgSave">💾 Save &amp; connect</button><button class="btn hidden" id="tgCopy">🔗 Copy customer link</button></div>
@@ -9675,7 +9675,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
 
   <div class="card glass fade s5">
    <div class="ch"><span class="ci">👑</span><div><h2>Owner (You)</h2><p>Link your own Telegram for alerts and commands</p></div></div>
-   <div class="stat"><div class="led" id="ownLed"></div><div style="min-width:0"><b id="ownT">—</b><div id="ownS" style="color:var(--mute);font-size:12px;line-height:1.5"></div></div></div>
+   <div class="stat"><div class="led" id="ownLed"></div><div style="min-width:0"><b id="ownT">⚪ Not linked yet</b><div id="ownS" style="color:var(--mute);font-size:12px;line-height:1.5"></div></div></div>
    <div class="fld" style="margin-top:14px"><label class="ml">🔐 Send this to your bot<small>Works once · a new PIN appears after linking</small></label><div class="pinbox" id="tgPin">—</div></div>
    <div class="stat" style="margin-bottom:6px"><div><b>Order alerts</b><div style="color:var(--mute);font-size:12px">Cash pending · UPI paid · print problems</div></div><div style="flex:1"></div><div class="sw" id="swTgAl"></div></div>
    <div class="btnrow"><button class="btn" id="tgTest">📨 Send test</button><button class="btn" id="tgPinNew">🔄 New PIN</button><button class="btn red hidden" id="tgUnlink">🔓 Unlink</button></div>
@@ -10343,7 +10343,7 @@ function render(){
   {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
   syncStatus();syncP2p();                        /* the hidden P2P receiver keeps running on every tab */
   notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
-  if(tab==="queue")renderQueue();else if(tab==="wa"){renderWa();renderTg()}else if(tab==="rules")renderRules()}
+  try{if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="rules")renderRules()}catch(e){} if(tab==="wa"){try{renderTg()}catch(e){}} }
 let active=true,tick=null,busy=false;
 
 /* ---------- Wi-Fi Share (v2.35) ---------- */
