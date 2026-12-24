@@ -1,8 +1,8 @@
 @echo off
 cd /d "%~dp0"
-title Building Windows Agent v2.71
+title Building Windows Agent v2.72
 echo.
-echo  ===== Windows Agent v2.71 - build .exe =====
+echo  ===== Windows Agent v2.72 - build .exe =====
 echo.
 set PY=
 for %%V in (3.12 3.11 3.13 3.10) do if not defined PY ( py -%%V -c "import sys" >nul 2>nul && set PY=py -%%V )
@@ -30,7 +30,7 @@ taskkill /f /im RajeshPrintAgent.exe >nul 2>nul
 echo.
 set VF=
 if exist version_info.txt set VF=--version-file version_info.txt
-echo [3/4] Building WindowsAgent.exe  ^(Windows Agent v2.71^) ...
+echo [3/4] Building WindowsAgent.exe  ^(Windows Agent v2.72^) ...
 %PY% -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name WindowsAgent %VF% --collect-all webview --collect-all pystray --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." --add-binary "%SystemRoot%\System32\vcruntime140.dll;." --add-binary "%SystemRoot%\System32\vcruntime140_1.dll;." --add-binary "%SystemRoot%\System32\msvcp140.dll;." printer_agent_gui.py
 if not exist dist\WindowsAgent.exe ( echo. & echo  Build failed - send a photo of this window. & pause & exit /b 1 )
 copy /y dist\WindowsAgent.exe WindowsAgent.exe >nul
@@ -42,7 +42,7 @@ if exist local-print-server.js if not exist node_modules (
   echo  WhatsApp bot: one-time setup needed - run INSTALL_WHATSAPP.bat once ^(needs Node.js^).
 )
 echo.
-echo  DONE!  WindowsAgent.exe ^(Windows Agent v2.71^) is in this folder.
+echo  DONE!  WindowsAgent.exe ^(Windows Agent v2.72^) is in this folder.
 echo  - It starts by itself every time this PC starts ^(minimised^).
 echo  - Double-click it now to open it. Enter your Agent key in Settings the first time.
 echo.

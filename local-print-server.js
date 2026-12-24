@@ -655,16 +655,32 @@ async function downloadWithRetry(msg, label) {
 }
 // Start the download the moment the message arrives, in parallel with other files
 // in the same burst; the per-chat chain still processes orders in arrival order.
+const waBurst = new Map();   // V2.72 chat -> {count, timer, firstAt} fast count ack
+const waMediaPending = new Map();   // V2.72 chat -> Set of in-flight media intake promises (parallel, not serial chain)
+let waSeq = 0;
+const bnNum = (n) => String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[d]);
+function burstAck(msg) {
+  let b = waBurst.get(msg.from);
+  if (!b) { b = { count: 0, timer: null, firstAt: Date.now() }; waBurst.set(msg.from, b); }
+  b.count++;
+  if (b.timer) clearTimeout(b.timer);
+  const wait = Math.max(0, Math.min(1500, b.firstAt + 5000 - Date.now()));   // 1.5s quiet, max 5s: count ack ASAP
+  b.timer = setTimeout(() => {
+    waBurst.delete(msg.from);
+    const n = b.count;
+    waClient.sendMessage(msg.from, '✅ *' + bnNum(n) + 'টা ফাইল পাওয়া গেছে।*\nঅনুগ্রহ করে একটু অপেক্ষা করুন, অপশন আসছে।\n_' + n + ' file(s) received. Please wait, options are coming._')
+      .catch((e) => log('⚠️  count ack failed: ' + e.message));
+    log('📥 whatsapp burst: ' + n + ' file(s) from one customer, count ack sent');
+  }, wait);
+  if (b.timer.unref) b.timer.unref();
+}
 function prefetchMedia(msg) {
   try {
     if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from || '')) return;
     if (!(msg.hasMedia && ['image', 'document'].includes(msg.type))) return;
     if (msg._dlPromise || (typeof WS !== 'undefined' && WS.closed)) return;
-    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
-      waAcked.set(msg.from, Date.now());
-      waClient.sendMessage(msg.from, '📥 ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._')
-        .catch((e) => log('⚠️  instant ack failed: ' + e.message));
-    }
+    msg._seq = ++waSeq;   // arrival order kept even though intake runs in parallel
+    burstAck(msg);   // V2.72 instant detect + exact count (5/6 JPG), no serial wait
     msg._dlPromise = downloadWithRetry(msg, msg.type);
     msg._dlPromise.catch(() => {});   // handled in onMessage; avoid unhandled rejection while queued
   } catch {}
@@ -705,7 +721,15 @@ function coalesceItems(items) {
 }
 async function flushWaBuffer(from) {
   const b = waBuffer.get(from); if (!b) return;
+  const pend = waMediaPending.get(from);
+  if (pend && pend.size) {   // V2.72 some files of this burst still downloading in parallel: wait, never split the burst
+    if (b.timer) clearTimeout(b.timer);
+    b.timer = setTimeout(() => { flushWaBuffer(from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, 700);
+    if (b.timer.unref) b.timer.unref();
+    return;
+  }
   waBuffer.delete(from); if (b.timer) clearTimeout(b.timer);
+  b.items.sort((x, y) => (x.msg._seq || 0) - (y.msg._seq || 0));   // arrival order, parallel intake
   for (const it of coalesceItems(b.items)) await forwardWa(it.msg, it.number, it.name, it.text, it.parts);   // V2.61 resend later = new print, always forwarded
 }
 function bufferWaMedia(msg, number, name, text, parts) {
@@ -713,7 +737,7 @@ function bufferWaMedia(msg, number, name, text, parts) {
   if (!b) { b = { items: [], timer: null, firstAt: Date.now() }; waBuffer.set(msg.from, b); }
   b.items.push({ msg, number, name, text, parts });
   if (b.timer) clearTimeout(b.timer);
-  const wait = Math.max(0, Math.min(2500, b.firstAt + 10000 - Date.now()));   // V2.61 fast options: 2.5s quiet window (was 6s), twins still merge
+  const wait = Math.max(0, Math.min(1200, b.firstAt + 6000 - Date.now()));   // V2.72 fast options: 1.2s quiet window, twins still merge, pending downloads hold the flush
   b.timer = setTimeout(() => { flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, wait);
   if (b.timer.unref) b.timer.unref();
 }
@@ -727,9 +751,22 @@ async function forwardWa(msg, number, name, text, parts) {
   for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
   for (let t of j.replies || []) {
     if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
-    await sendReply(msg.from, t); await sleep(150);
+    await sendReply(msg.from, t); await sleep(50);
   }
   try { if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
+}
+const waIdCache = new Map();   // chat -> {promise, ts}
+function waIdentity(msg) {
+  const hit = waIdCache.get(msg.from);
+  if (hit && Date.now() - hit.ts < 600000) return hit.promise;
+  const promise = (async () => {
+    let contact = null; try { contact = await withTimeout(msg.getContact(), 5000, 'contact lookup timed out'); } catch {}
+    const number = await withTimeout(resolvePhone(msg, contact), 5000, 'phone lookup timed out').catch(() => '');
+    return { contact, number };
+  })();
+  waIdCache.set(msg.from, { promise, ts: Date.now() });
+  if (waIdCache.size > 500) waIdCache.clear();
+  return promise;
 }
 async function onMessage(msg) {
   if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from)) return;
@@ -741,16 +778,11 @@ async function onMessage(msg) {
   // v2.8 speed: ack + download start immediately, in parallel with contact/phone lookup
   let dlPromise = null;
   if (isMedia && !WS.closed) {
-    if (Date.now() - (waAcked.get(msg.from) || 0) > 8000) {
-      waAcked.set(msg.from, Date.now());
-      waClient.sendMessage(msg.from, '📥 ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._')
-        .catch((e) => log('⚠️  instant ack failed: ' + e.message));   // fire-and-forget: never blocks the download
-    }
-    dlPromise = msg._dlPromise || downloadWithRetry(msg, msg.type);
+    dlPromise = msg._dlPromise || downloadWithRetry(msg, msg.type);   // V2.72 count ack already sent at arrival (prefetchMedia)
     dlPromise.catch(() => {});   // handled below; avoid unhandled rejection while lookup runs
   }
-  let contact = null; try { contact = await withTimeout(msg.getContact(), 5000, 'contact lookup timed out'); } catch {}
-  const number = await withTimeout(resolvePhone(msg, contact), 5000, 'phone lookup timed out').catch(() => '');
+  const _idn = await waIdentity(msg);   // V2.72 cached per chat: 6 files = 1 lookup, not 6 serial lookups
+  const contact = _idn.contact, number = _idn.number;
   if (WS.closed) {         // 🌙 shop switch is OFF: one polite "closed" message per customer per hour, nothing is forwarded
     const t0 = closedSeen.get(number) || 0;
     if (Date.now() - t0 > 3600000) {
@@ -1598,10 +1630,22 @@ function startWhatsApp() {
           seenWaMsg.set(_id, Date.now()); if (seenWaMsg.size > 1000) for (const [k, v] of seenWaMsg) if (Date.now() - v > 3600000) seenWaMsg.delete(k); } }
       prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain
       const key = msg.from || 'unknown';
-      const prev = chains.get(key) || Promise.resolve();
-      const next = prev.then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
-      chains.set(key, next);
-      next.finally(() => { if (chains.get(key) === next) chains.delete(key); });
+      const isMediaMsg = msg.hasMedia && msg.type === 'image' && !msg.fromMe;   // JPG/photo parallel; PDF/document stays serial (password-lock state)
+      if (isMediaMsg) {
+        // V2.72 parallel intake: 5-6 JPG process together (download+phash), not one-by-one.
+        // Buffer keeps arrival order; a following text/menu waits for all pending media first.
+        const run = Promise.resolve().then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
+        let set = waMediaPending.get(key); if (!set) { set = new Set(); waMediaPending.set(key, set); }
+        set.add(run);
+        run.finally(() => { set.delete(run); if (!set.size) waMediaPending.delete(key); });
+      } else {
+        const prev = chains.get(key) || Promise.resolve();
+        const pend = waMediaPending.get(key);
+        const gate = pend && pend.size ? Promise.allSettled([...pend]) : Promise.resolve();
+        const next = Promise.all([prev, gate]).then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
+        chains.set(key, next);
+        next.finally(() => { if (chains.get(key) === next) chains.delete(key); });
+      }
     });
     log('WhatsApp bot (Baileys – no browser) · login folder: ' + AUTH_DIR);
     client.initialize().catch((e) => { if (client !== waClient) return; booting = false;
