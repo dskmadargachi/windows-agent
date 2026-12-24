@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.70"
+APP_VERSION = "2.71"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -7841,7 +7841,7 @@ class Api:
                             "tasklist /fi \"imagename eq WindowsAgent.exe\" | find /i \"WindowsAgent.exe\" >nul && (timeout /t 2 /nobreak >nul & goto wait)\r\n"
                             "if exist WindowsAgent.exe copy /y WindowsAgent.exe WindowsAgent.old.exe >nul\r\n"
                             "move /y WindowsAgent.new.exe WindowsAgent.exe >nul\r\n"
-                            "if errorlevel 1 (copy /y WindowsAgent.old.exe WindowsAgent.exe >nul)\r\n"
+                            "if not exist WindowsAgent.exe (copy /y WindowsAgent.old.exe WindowsAgent.exe >nul)\r\n"
                             "start \"\" WindowsAgent.exe\r\n"
                             "del \"%~f0\"\r\n")
                 applied.append("WindowsAgent.exe (staged)")

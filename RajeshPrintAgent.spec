@@ -3,6 +3,13 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('assets/printer.ico', 'assets'), ('passport_sheet.py', '.')]
 binaries = [('SumatraPDF.exe', '.')]
+# Bundle VC++ runtime so python312.dll loads on clean Windows 10 (no redistributable needed)
+import os, sys
+for _dll in ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'):
+    for _base in (os.path.dirname(sys.executable), os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32'), 'vc-runtime'):
+        _p = os.path.join(_base, _dll)
+        if os.path.exists(_p):
+            binaries.append((_p, '.')); break
 hiddenimports = ['pystray._win32', 'passport_sheet', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageOps']
 import importlib.util
 if importlib.util.find_spec('fitz'): hiddenimports.append('fitz')   # PDF queue thumbnails, only if PyMuPDF installed
