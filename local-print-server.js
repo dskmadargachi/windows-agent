@@ -1643,3 +1643,5 @@ function startWhatsApp() {
   log('Watching for print jobs…  (Ctrl+C to stop)\n');
   for (;;) { await poll(); await sleep(CFG.poll); }
 })();
+
+// v2.61 final: minimize-live + resend + Cyber full-page/progress/scan + WhatsApp speed
