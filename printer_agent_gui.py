@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.69"
+APP_VERSION = "2.70"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -10341,9 +10341,9 @@ function render(){
   const cashN=S.queue.filter(o=>o.status==="cash_wait").length;$("bdCash").textContent=cashN;$("bdCash").classList.toggle("hidden",!cashN);
   $("waDot").className="dot "+(S.wa.state==="ready"?"ok":["qr","authenticated","starting","link"].includes(S.wa.state)||S.wa.installing?"warn":"bad");
   {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
-  syncStatus();syncP2p();                        /* the hidden P2P receiver keeps running on every tab */
-  notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
-  try{if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="rules")renderRules()}catch(e){} if(tab==="wa"){try{renderTg()}catch(e){}} }
+  try{syncStatus()}catch(e){} try{syncP2p()}catch(e){}                        /* the hidden P2P receiver keeps running on every tab */
+  try{notifyNew()}catch(e){}                                   /* sound + alerts always run; only the visible tab is drawn */
+  if(tab==="wa"){try{renderTg()}catch(e){}} try{if(tab==="queue")renderQueue();else if(tab==="wa")renderWa();else if(tab==="rules")renderRules()}catch(e){} }
 let active=true,tick=null,busy=false;
 
 /* ---------- Wi-Fi Share (v2.35) ---------- */
