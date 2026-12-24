@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.61"
+APP_VERSION = "2.62"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -5685,6 +5685,17 @@ class CyberTools:
 
     def _tool_scan(self, job, opts):
         files = self._files(opts)
+        if str(opts.get("format") or "").lower() in ("jpeg", "jpg"):   # v2.62 Save as JPEG
+            base = os.path.splitext(os.path.basename(str(opts.get("name") or "scanned")))[0] or "scanned"
+            prog = self._prog(job)
+            for i, path in enumerate(files):
+                prog(i, len(files), f"Saving page {i + 1} as JPEG")
+                img = load_print_image(path).convert("RGB")
+                name = f"{base}.jpg" if len(files) == 1 else f"{base}-{i + 1}.jpg"
+                out = _cy_unique(_cy_outdir(), name)
+                img.save(out, "JPEG", quality=92)
+                self._out(job, out, preview_img=img if i == 0 else None)
+            return {"msg": f"{len(files)} scanned page(s) saved as JPEG in Downloads\\RajeshCyberTools."}
         doc = _cy_any_to_doc(files, "", self._log, self._prog(job))
         out = _cy_unique(_cy_outdir(), str(opts.get("name") or "scanned.pdf"))
         if not out.lower().endswith(".pdf"):
@@ -8283,15 +8294,16 @@ button{font-family:inherit;cursor:pointer}
 .page::-webkit-scrollbar-track{background:transparent}
 
 /* ---------- shell: ink sidebar + cream content ---------- */
-.shell{display:flex;height:100vh}
+.shell{display:flex;height:100%;max-height:100%}
 .side{
   width:264px;flex:none;background:var(--side);color:#F7F2EA;
-  display:flex;flex-direction:column;padding:22px 16px 16px;gap:6px;
+  display:flex;flex-direction:column;padding:18px 16px 14px;gap:6px;
+  min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;
 }
 .brand{display:flex;align-items:center;gap:13px;padding:2px 8px 16px;border-bottom:1px solid var(--side-line);margin-bottom:12px}
 .logo{width:52px;height:52px;flex:none;border-radius:15px;overflow:hidden;box-shadow:0 8px 20px -8px rgba(234,88,12,.65)}
 .logo svg{width:52px;height:52px;display:block}
-.brand h1{margin:0;font-size:17.5px;white-space:nowrap;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:#FFF9F1}
+.brand h1{margin:0;font-size:16px;white-space:nowrap;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:#FFF9F1}
 .brand h1 .ver{display:inline-block;vertical-align:2px;margin-left:6px;font-size:10.5px;font-weight:800;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:var(--side2);color:var(--side-mute);border:1px solid var(--side-line)}
 .brand>div{min-width:0}.brand small{display:block;margin-top:3px;font-size:11.5px;line-height:1.45;color:var(--side-mute)}
 .brand small b{color:#FB923C;font-weight:700}
@@ -8313,7 +8325,7 @@ button{font-family:inherit;cursor:pointer}
 .tab .dot.ok{background:#22C55E;box-shadow:0 0 0 4px rgba(34,197,94,.18)}
 .tab .dot.warn{background:#F59E0B;box-shadow:0 0 0 4px rgba(245,158,11,.18)}
 .tab .dot.bad{background:#EF4444;box-shadow:0 0 0 4px rgba(239,68,68,.16)}
-.side .sp{flex:1}
+.side .sp{flex:1;min-height:6px}.side>*{flex:none}
 .sidecard{background:var(--side2);border:1px solid var(--side-line);border-radius:16px;padding:14px 15px}
 .chip b{display:block;font-size:14.5px;font-weight:800;color:#FFF9F1}
 .chip span{display:block;font-size:12px;color:var(--side-mute);margin-top:2px}
@@ -8329,9 +8341,9 @@ button{font-family:inherit;cursor:pointer}
 }
 .ib:hover{background:#2B251D;border-color:#453B2D}
 .ib .vi{width:19px;height:19px}
-#bSettings,#bSound,#bTheme{flex:.6}#bUpdate{flex:1.5;font-size:12.5px;font-weight:800;white-space:nowrap;min-width:0}
+#bSettings,#bSound,#bTheme{flex:.55}#bUpdate{flex:1.6;font-size:11.5px;padding:0 4px;font-weight:800;white-space:nowrap;min-width:0}
 
-.content{flex:1;min-width:0;display:flex;flex-direction:column}
+.content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 main{flex:1;min-height:0;display:flex;flex-direction:column}
 .page{flex:1;overflow:auto;padding:22px 26px 24px}
 .pagehead{margin:0 0 20px}
@@ -8721,9 +8733,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .poster img{width:min(128px,12.5vh);height:auto;display:block;margin:0 auto;image-rendering:pixelated;background:#fff;padding:7px;border-radius:12px}
 .poster b{display:block;margin-top:9px;font-size:14px;color:#FFF9F1}
 .poster small{display:block;font-size:11px;color:var(--side-mute);font-weight:600;margin-top:1px}
-@media (max-height:920px){.poster{padding:10px}.poster p,.poster small{display:none}.poster b{margin-top:6px}}
-@media (max-height:840px){.brand{padding-bottom:12px;margin-bottom:10px}.tab{padding-top:9px;padding-bottom:9px}.poster img{width:96px}.sidecard{padding:11px 13px}.pause{padding:12px;margin-top:10px}}
-@media (max-height:815px){.poster{display:none}}
+@media (max-height:980px){.poster{padding:10px}.poster p,.poster small{display:none}.poster b{margin-top:6px}.poster img{width:104px}}
+@media (max-height:900px){.side{padding-top:12px}.brand{padding-bottom:10px;margin-bottom:8px}.logo,.logo svg{width:42px;height:42px}.tab{padding-top:8px;padding-bottom:8px}.poster img{width:82px}.sidecard{padding:11px 13px}.pause{padding:11px;margin-top:8px}.navlabel{padding-bottom:4px}}
+@media (max-height:800px){.poster{display:none}}
 .posterbig{text-align:center}
 .posterbig img{width:min(330px,60vh);height:auto;image-rendering:pixelated;margin:6px auto 4px;display:block}
 .syncbtn{display:inline-flex;align-items:center;gap:6px;border:0;cursor:pointer;font:inherit;font-weight:800;font-size:12.5px;padding:5px 12px;border-radius:999px;background:var(--orange);color:#fff}
@@ -9192,7 +9204,7 @@ input[type=range]{accent-color:var(--orange);width:100%}
   <div class="page hidden" id="pCyber">
    <div class="pagehead"><h2>Cyber Tools</h2><p>20 counter tools inside this Agent — <b>100% offline</b>, customer files never leave this PC. Results save in <b>Downloads\RajeshCyberTools</b>.</p></div>
    <div id="cyGrid" class="cy-grid"></div>
-   <div class="card glass fade hidden" id="cyWork" style="margin-top:0;min-height:calc(100vh - 190px)">
+   <div class="card glass fade hidden" id="cyWork" style="margin-top:0">
      <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
        <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
      <div id="cyForm"></div>
@@ -9926,15 +9938,16 @@ function cyForm(tool){
       +cyF("cyIntent","Type",cySel("cyIntent",[[1,"Colour"],[2,"Grey"],[4,"Black & white"]],1))
       +cyF("cySource","Paper from",cySel("cySource",[["flatbed","Flatbed (glass)"],["feeder","Feeder (ADF)"],["duplex","Feeder both sides"]],"flatbed"))+'</div>'
       +'<div id="cyScanList"><p class="hint">No pages scanned yet. Put the paper on the scanner and press Scan page.</p></div>'
-      +cyF("cyScanName","PDF name",cyTxt("cyScanName","scanned.pdf"));
+      +cyF("cyScanName","File name",cyTxt("cyScanName","scanned"));
     F.innerHTML=h;cyScanPages=[];setTimeout(()=>cyFindScanners(),50); /* V2.61 auto-find, no manual press needed */
     cyActions([
       {label:"Find scanners",fn:()=>cyFindScanners()},
       {label:"Scan page",cls:"pri",fn:async()=>{cySay("Scanning… keep the lid closed.");cyProgress(true);
         const r=await A().cyber_scan_page({index:+cyVal("cyScanner")||0,dpi:+cyVal("cyDpi")||300,intent:+cyVal("cyIntent")||1,source:cyVal("cySource")});
-        cyProgress(false);if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, or make the PDF.")}
+        cyProgress(false);if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, make the PDF, or Save as JPEG.")}
         else cySay((r&&r.msg)||"Scan failed — check paper and scanner.")}},
-      {label:"Make PDF of scanned pages",cls:"go",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName")})}]);
+      {label:"Make PDF of scanned pages",cls:"go",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName")})},
+      {label:"Save as JPEG",cls:"pri",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName"),format:"jpeg"})}]);
   }
   else if(tool==="pvc"||tool==="autoid"||tool==="autocrop"){
     h=cyFileBox("files","Card / document file(s)",true,
