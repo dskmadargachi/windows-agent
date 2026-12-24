@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.65"
+APP_VERSION = "2.66"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2556,11 +2556,11 @@ class WaBridge:
         s = d.get("state")
         if s == "qr":
             self.qr, self.qr_img, self.state = d.get("qr", ""), d.get("qrImg", ""), "qr"
-        elif s in ("authenticated", "ready", "disconnected", "error", "starting"):
+        elif s in ("authenticated", "ready", "disconnected", "error", "starting", "link"):  # v2.66 link = not linked yet, waiting to show QR
             was = self.state
             self.state = s; self.qr = self.qr_img = ""
             if s == "ready":
-                self.number = d.get("number", ""); self.quick_crashes = 0
+                self.number = d.get("number") or self.number; self.quick_crashes = 0
                 if was != "ready":                                    # the bot repeats "ready" every 30 s as a heartbeat - log / push only the real change
                     self.log("WhatsApp connected +" + self.number); self.push_cfg()
         elif s == "loggedout":
@@ -10149,14 +10149,14 @@ function notifyNew(){
   seen=cur}
 
 /* ---------- whatsapp tab ---------- */
-const WA_TXT={ready:["ok","🟢 Connected"],qr:["warn","🟡 Scan the QR code"],authenticated:["warn","🟡 Logging in…"],starting:["warn","🟡 Starting…"],disconnected:["bad","🔴 Disconnected – reconnecting"],error:["bad","🔴 Problem – see the log"],stopped:["bad","⚪ Stopped"]};
+const WA_TXT={ready:["ok","🟢 Connected"],qr:["warn","🟡 Scan the QR code"],authenticated:["warn","🟡 Logging in…"],starting:["warn","🟡 Starting…"],disconnected:["bad","🔴 Disconnected – reconnecting"],error:["bad","🔴 Problem – see the log"],stopped:["bad","⚪ Stopped"],link:["warn","🟡 Not linked yet – QR coming"]};
 function renderWa(){
   const w=S.wa,p=w.problem;let cls="bad",t="⚪ Stopped",sub="";
   if(w.installing){cls="warn";t="🟡 Installing WhatsApp parts…";sub="This takes a few minutes. Keep the window open."}
   else if(p){t={no_node:"🔴 Node.js is not installed",no_modules:"🔴 WhatsApp parts are not installed yet",no_script:"🔴 local-print-server.js is missing",no_key:"🔴 Enter the Agent key first"}[p];}
   else{const x=WA_TXT[w.state]||WA_TXT.stopped;cls=x[0];t=x[1];if(w.state==="ready")sub=w.number?"Connected: +"+w.number:"";if(w.state==="qr")sub="Open WhatsApp ▸ Linked devices ▸ Link a device"}
   $("waLed").className="led "+cls;$("waT").textContent=t;$("waS").textContent=sub;
-  $("waDot").className="dot "+(w.state==="ready"?"ok":w.state==="qr"||w.installing?"warn":"bad");
+  $("waDot").className="dot "+(w.state==="ready"?"ok":["qr","authenticated","starting","link"].includes(w.state)||w.installing?"warn":"bad");
   const showQr=!p&&w.state==="qr";$("waQrWrap").classList.toggle("hidden",!showQr);
   if(showQr&&$("qrDraw")._q!==w.qr){$("qrDraw")._q=w.qr;const d=$("qrDraw");d.innerHTML="";
     if(w.qr_img){const i=document.createElement("img");i.src=w.qr_img;i.width=260;i.height=260;d.appendChild(i)}else if(window.QRCode)new QRCode(d,{text:w.qr,width:260,height:260,correctLevel:QRCode.CorrectLevel.L});else d.textContent="QR library could not load (internet?)"}
@@ -10300,7 +10300,7 @@ function render(){
   $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync Now";if(wasSyncing&&!S.syncing)toast(S.sync_err?"⚠ Sync failed: "+S.sync_err:"✔ Synced — up to date");wasSyncing=!!S.syncing}
   $("bPause").textContent=S.paused?"▶ Resume Printing":"⏸ Pause Printing";$("bPause").classList.toggle("on",S.paused);
   const cashN=S.queue.filter(o=>o.status==="cash_wait").length;$("bdCash").textContent=cashN;$("bdCash").classList.toggle("hidden",!cashN);
-  $("waDot").className="dot "+(S.wa.state==="ready"?"ok":S.wa.state==="qr"||S.wa.installing?"warn":"bad");
+  $("waDot").className="dot "+(S.wa.state==="ready"?"ok":["qr","authenticated","starting","link"].includes(S.wa.state)||S.wa.installing?"warn":"bad");
   {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
   syncStatus();syncP2p();                        /* the hidden P2P receiver keeps running on every tab */
   notifyNew();                                   /* sound + alerts always run; only the visible tab is drawn */
@@ -10330,7 +10330,7 @@ function renderWifi(w){
   $("bdWifi").textContent=pendReqs.length?String(pendReqs.length):"!";
   if(w.msg_seq&&w.msg_seq!==wifiMsgSeq){const first=wifiMsgSeq===0;wifiMsgSeq=w.msg_seq;
     if(!first&&w.last_msg){const ok=w.last_msg.indexOf("✅ Complete")===0;toast(w.last_msg,ok);if(ok||w.last_msg.indexOf("wants to send")>=0)try{beep()}catch(e){}}}
-  if(tab!=="wifi")return;
+  if(tab!=="cyber"||$("cyWifi").classList.contains("hidden"))return;  /* v2.66 Wi-Fi is inside Cyber Tools (tab=cyber) - old tab==="wifi" guard made QR/devices/Accept never render */
   {const c=w.customer||{},sig=(c.url||"")+"|"+(c.qr_img?"img":"")+"|"+(c.error||"");
    if(sig!==custSig){custSig=sig;
      $("custUrl").textContent=c.url||c.error||"No Wi-Fi/LAN address yet — connect this PC to the shop Wi-Fi.";
@@ -10492,7 +10492,7 @@ function cyPrinterOptions(sel){
 }
 function cyOpen(tool){
   let recent=cyStore("cyRecent");recent=[tool,...recent.filter(x=>x!==tool)].slice(0,8);cyStore("cyRecent",recent);
-  if(tool==="wifi"){cyTool="wifi";$("cyHome").classList.add("hidden");$("cyWork").classList.add("hidden");$("cyWifi").classList.remove("hidden");wifiPoll();window.scrollTo({top:0});return}
+  if(tool==="wifi"){cyTool="wifi";wifiSig="";custSig="";custReqSig="";$("cyHome").classList.add("hidden");$("cyWork").classList.add("hidden");$("cyWifi").classList.remove("hidden");wifiPoll();window.scrollTo({top:0});return}
   cyTool=tool;cyFiles={};cyEdits=[];cyBoxes=[];cyWords=null;cyOutputs=[];cyTpl=1;
   const t=CY_TOOLS.find(x=>x[0]===tool);
   $("cyHome").classList.add("hidden");$("cyWifi").classList.add("hidden");$("cyWork").classList.remove("hidden");

@@ -296,14 +296,27 @@ async function handleRestartCommand(data) {
   catch { lastRestartId = null; }   // ack failed: allow the same command to be retried
 }
 async function postStatus(state, qr) {
-  if (postStatus._busy) return; postStatus._busy = true;   // V2.61 never pile up heartbeats
-  try { return await postStatusInner(state, qr); } finally { postStatus._busy = false; }
+  // v2.66 CRITICAL: never DROP a state. 'authenticated' and 'ready' fire back-to-back;
+  // the old busy-guard dropped 'ready' while the website call was in flight, so the bot
+  // was online and answering but the Agent dot stayed red / "Logging in" forever and the
+  // 15 s heartbeat kept repeating 'authenticated'. Update + emit synchronously, queue latest.
+  waState = state;
+  emit({ state, qr: qr || '', qrImg: '', number: waNumber });
+  if (postStatus._busy) { postStatus._pending = { state, qr }; return; }
+  postStatus._busy = true;
+  try {
+    let cur = { state, qr };
+    while (cur) {
+      postStatus._pending = null;
+      await postStatusInner(cur.state, cur.qr);
+      cur = postStatus._pending;
+    }
+  } finally { postStatus._busy = false; }
 }
 async function postStatusInner(state, qr) {
-  waState = state;
   let qrImg = '';
   if (qr) { try { qrImg = await require('qrcode').toDataURL(qr, { margin: 1, width: 300 }); } catch {} }
-  emit({ state, qr: qr || '', qrImg, number: waNumber });
+  if (qrImg && waState === state) emit({ state, qr: qr || '', qrImg, number: waNumber });
   // v2.36 website contract (V11.40): wifi_send = customer LAN URL
   // http://<LAN-IP>:8765/?t=<TOKEN> in EVERY presence + wa-status heartbeat
   // while the local server runs, null when it stops. Only a private-LAN URL
@@ -317,7 +330,7 @@ async function postStatusInner(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.62', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.66', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
