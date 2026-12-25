@@ -330,7 +330,7 @@ async function postStatusInner(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.66', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.73', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
@@ -430,13 +430,12 @@ async function pdfUnlock(buf, password) {                              // -> unl
     return null;
   } finally { rmQuiet(a, b, c); }
 }
-const LOCK_TTL = 15 * 60 * 1000, LOCK_TRIES = 5, LOCK_MAX_FILES = 3;
+const LOCK_TTL = 15 * 60 * 1000, LOCK_TRIES = 5, LOCK_MAX_FILES = 20;   // V2.73 was 3: the 4th+ password PDF in a burst was dropped (Android alignment); 20 = order maximum, passwords asked one by one
 const lockPending = new Map();                                         // customer -> { items: [{ buf, name, mime }], tries, ts }
 setInterval(() => { const t = Date.now(); for (const [k, v] of lockPending) if (t - v.ts > LOCK_TTL) lockPending.delete(k); }, 60000).unref();
 /* v2.68 RAM: prune per-customer caches hourly so 24/7 running never grows them without bound */
 setInterval(() => { const now = Date.now(), H = 3600000;
   for (const [k, v] of closedSeen) if (now - v > 24 * H) closedSeen.delete(k);
-  for (const [k, v] of waAcked) if (now - v > H) waAcked.delete(k);
   for (const [k, v] of aiHits) { const a = (v || []).filter(t => now - t < H); if (a.length) aiHits.set(k, a); else aiHits.delete(k); }
   for (const [k, v] of aiOrderAt) if (now - v > 24 * H) aiOrderAt.delete(k);
   if (phoneCache.size > 500) phoneCache.clear();
@@ -511,7 +510,6 @@ async function lockAnswer(key, text) {
 // never blocked or lost, and cash/P2P rules are untouched.
 let sigVerify = null, sigVerifyTried = false;
 const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(label || 'timed out')), ms))]);
-const waAcked = new Map();   // chat -> last instant-ack time (batch files: one ack, not five)
 async function sigProcessPart(part, originalBuf, password) {
   try {
     if (!sigVerifyTried) { sigVerifyTried = true; try { sigVerify = require('./sig-verify'); } catch (e) { log('ℹ️  signed-PDF verify unavailable (' + e.message + ') - signed PDFs will print without a badge'); } }
@@ -653,41 +651,228 @@ async function downloadWithRetry(msg, label) {
   }
   throw lastErr || new Error('download failed');
 }
-// Start the download the moment the message arrives, in parallel with other files
-// in the same burst; the per-chat chain still processes orders in arrival order.
-const waBurst = new Map();   // V2.72 chat -> {count, timer, firstAt} fast count ack
-const waMediaPending = new Map();   // V2.72 chat -> Set of in-flight media intake promises (parallel, not serial chain)
-let waSeq = 0;
+// V2.73 BATCH INTAKE (Rajesh 2026-12-25: 11 photos arrived as "5/6 received",
+// 6 PDFs arrived as 5, repeated "another file" messages). Root causes in v2.72:
+//  (a) burstAck capped the count ack at first-file + 5 s, so a staggered burst
+//      was counted mid-way (5/6), the burst was deleted, and the rest started a
+//      second burst/message;
+//  (b) the coalesce flush was capped at first-buffered-file + 6 s and only
+//      waited for IMAGE downloads (documents/PDFs were on the serial chain and
+//      never registered as pending), so PDFs still downloading were split off;
+//  (c) every file was forwarded to the website separately, so the website
+//      replied per file (options / "another file received" again and again);
+//  (d) coalesceItems merged ANY two photos in the buffer whose 8x8 phash was
+//      within 6 bits - similar document pages merged into one and vanished.
+// Fix: one collector per chat. Every arrival registers as pending and RESETS
+// the quiet timer (no first-file cap while files keep arriving); the flush
+// waits for every pending download/processing of the batch, dedupes ONLY the
+// same message id (a later resend is a new print), sends exactly ONE Bengali
+// total-count message, then forwards ALL files in ONE website call so the
+// options come once, after the count. Files arriving after a flush are never
+// dropped: they form the next batch (own count + options) and the website
+// joins them to the still-open order. A text/menu reply flushes the batch
+// first (waiting only for files sent before that text), so order never breaks.
+const BATCH_QUIET_MS = 4000;        // quiet window after the LAST arrival (resets on every file)
+const BATCH_MAX_WAIT_MS = 120000;   // safety: a never-ending stream flushes after 2 min; later files = next batch, never dropped
+const BATCH_MAX_FILES = 20;         // website order maximum: flush at 20, the rest form the next batch
+let waSeq = 0, tgSeq = 0;
 const bnNum = (n) => String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[d]);
-function burstAck(msg) {
-  let b = waBurst.get(msg.from);
-  if (!b) { b = { count: 0, timer: null, firstAt: Date.now() }; waBurst.set(msg.from, b); }
-  b.count++;
-  if (b.timer) clearTimeout(b.timer);
-  const wait = Math.max(0, Math.min(1500, b.firstAt + 5000 - Date.now()));   // 1.5s quiet, max 5s: count ack ASAP
-  b.timer = setTimeout(() => {
-    waBurst.delete(msg.from);
-    const n = b.count;
-    waClient.sendMessage(msg.from, '✅ *' + bnNum(n) + 'টা ফাইল পাওয়া গেছে।*\nঅনুগ্রহ করে একটু অপেক্ষা করুন, অপশন আসছে।\n_' + n + ' file(s) received. Please wait, options are coming._')
-      .catch((e) => log('⚠️  count ack failed: ' + e.message));
-    log('📥 whatsapp burst: ' + n + ' file(s) from one customer, count ack sent');
-  }, wait);
-  if (b.timer.unref) b.timer.unref();
+function batchCountText(n, failed) {
+  let t = '✅ *' + bnNum(n) + 'টা ফাইল পাওয়া গেছে।*\n';
+  if (failed) t += bnNum(failed) + 'টা ফাইল নামানো যায়নি — অনুগ্রহ করে সেগুলো আবার পাঠান।\n';
+  t += 'অনুগ্রহ করে একটু অপেক্ষা করুন, অপশন আসছে।\n_' + n + ' file(s) received. Please wait, options are coming._';
+  return t;
+}
+// Dedupe ONLY the same send (same message id, thumbnail/full twin): keep the
+// larger copy. Similar-looking different photos and later resends always count.
+function dedupeBatchItems(items) {
+  const keep = [], byId = new Map();
+  for (const it of items) {
+    const id = it.msgId || '';
+    if (id && byId.has(id)) {
+      const i = byId.get(id);
+      const size = (x) => (x.parts || []).reduce((a, q) => a + ((q.buf && q.buf.length) || 0), 0);
+      if (size(it) > size(keep[i])) keep[i] = it;
+      log('♻️ same-message twin merged at intake (kept larger copy)');
+    } else { if (id) byId.set(id, keep.length); keep.push(it); }
+  }
+  return keep;
+}
+class BatchCollector {
+  constructor(opt = {}) {
+    this.quietMs = opt.quietMs != null ? opt.quietMs : BATCH_QUIET_MS;
+    this.maxWaitMs = opt.maxWaitMs != null ? opt.maxWaitMs : BATCH_MAX_WAIT_MS;
+    this.maxFiles = opt.maxFiles != null ? opt.maxFiles : BATCH_MAX_FILES;
+    this.onFlush = opt.onFlush || (async () => {});
+    this.chats = new Map();
+  }
+  _chat(key) {
+    let b = this.chats.get(key);
+    if (!b) { b = { entries: [], pending: new Set(), arrivals: new Map(), timer: null, chain: Promise.resolve(), notices: new Set() }; this.chats.set(key, b); }
+    return b;
+  }
+  arrive(key, seq) {   // a file message arrived: pending until add()/fail(), quiet timer resets
+    const b = this._chat(key);
+    if (!b.pending.has(seq) && !b.entries.some((e) => e.seq === seq)) { b.pending.add(seq); b.arrivals.set(seq, Date.now()); }
+    this._schedule(key, b);
+  }
+  add(key, seq, item) {
+    const b = this._chat(key);
+    b.pending.delete(seq);
+    if (!b.arrivals.has(seq)) b.arrivals.set(seq, Date.now());
+    b.entries.push({ seq, item, failed: false });
+    this._schedule(key, b);
+  }
+  // -> true only for the FIRST failure notice of this batch (no repeated messages)
+  fail(key, seq, kind) {
+    const b = this._chat(key);
+    b.pending.delete(seq);
+    if (!b.arrivals.has(seq)) b.arrivals.set(seq, Date.now());
+    b.entries.push({ seq, item: null, failed: true, kind: kind || 'download' });
+    const first = !b.notices.has(kind || 'download');
+    b.notices.add(kind || 'download');
+    this._schedule(key, b);
+    return first;
+  }
+  _firstAt(b) { let m = Infinity; for (const t of b.arrivals.values()) m = Math.min(m, t); return m === Infinity ? Date.now() : m; }
+  _lastAt(b) { let m = 0; for (const t of b.arrivals.values()) m = Math.max(m, t); return m || Date.now(); }
+  _readyCount(b) { return b.entries.filter((e) => !e.failed).length; }
+  _schedule(key, b) {
+    if (b.timer) clearTimeout(b.timer);
+    if (!b.entries.length && !b.pending.size) return;
+    const now = Date.now();
+    let wait = Math.max(0, this._lastAt(b) + this.quietMs - now);          // quiet after last arrival, resets per file
+    wait = Math.min(wait, Math.max(0, this._firstAt(b) + this.maxWaitMs - now));   // safety cap only
+    if (this._readyCount(b) >= this.maxFiles && !b.pending.size) wait = 0;
+    b.timer = setTimeout(() => { this._flush(key, b, Infinity, false).catch((e) => log('⚠️ batch flush failed: ' + e.message)); }, wait);
+    if (b.timer.unref) b.timer.unref();
+  }
+  // Text/menu: flush everything sent before upToSeq now (wait for those downloads, not the quiet window).
+  async flushNow(key, upToSeq) {
+    const b = this.chats.get(key); if (!b) return;
+    await this._flush(key, b, upToSeq == null ? Infinity : upToSeq, true);
+  }
+  _flush(key, b, cutoff, force) {
+    const run = b.chain.then(async () => {
+      // wait for pending downloads that belong to this batch (seq < cutoff)
+      for (;;) {
+        const pend = [...b.pending].filter((q) => q < cutoff);
+        if (!pend.length) break;
+        if (!force && Date.now() - this._lastAt(b) < this.quietMs && Date.now() - this._firstAt(b) < this.maxWaitMs) { this._schedule(key, b); return; }
+        await sleep(120);   // downloads still running: hold the batch, never split it
+      }
+      if (!force) {
+        const now = Date.now();
+        const quietDone = now - this._lastAt(b) >= this.quietMs;
+        const capDone = now - this._firstAt(b) >= this.maxWaitMs;
+        if (!quietDone && !capDone && this._readyCount(b) < this.maxFiles) { this._schedule(key, b); return; }
+      }
+      let take = b.entries.filter((e) => e.seq < cutoff).sort((x, y) => x.seq - y.seq);
+      { let ready = 0; const cut = take.findIndex((e) => !e.failed && ++ready > this.maxFiles);
+        if (cut >= 0) take = take.slice(0, cut); }   // order maximum: the rest form the next batch
+      if (!take.length) { this._schedule(key, b); return; }
+      { const taken = new Set(take); b.entries = b.entries.filter((e) => !taken.has(e)); }
+      for (const e of take) b.arrivals.delete(e.seq);
+      if (!b.entries.length && !b.pending.size) b.notices.clear();
+      const items = dedupeBatchItems(take.filter((e) => !e.failed).map((e) => e.item));
+      const failed = take.filter((e) => e.failed && e.kind !== 'closed').length;
+      if (items.length) {
+        const ok = await this.onFlush(key, { items, failed });
+        if (ok === false) {   // shop closed mid-batch: put it back, retry later, never drop
+          for (const e of take) { b.entries.push(e); b.arrivals.set(e.seq, Date.now()); }
+          if (b.timer) clearTimeout(b.timer);
+          b.timer = setTimeout(() => { this._flush(key, b, Infinity, false).catch(() => {}); }, 30000);
+          if (b.timer.unref) b.timer.unref();
+          return;
+        }
+      }
+      if (b.entries.length || b.pending.size) this._schedule(key, b);
+      else if (this.chats.get(key) === b) this.chats.delete(key);
+    });
+    b.chain = run.catch(() => {});
+    return run;
+  }
+}
+// ---- V2.73 passport flow: inside passport, 4 = 4x6 full photo (main menu
+// 4 = SVMCM / 5 = certificate is NEVER touched: this only acts after the
+// website's passport SIZE list, which is recognised by its size lines).
+// The website size list is renumbered for the customer (4 = 4x6 full photo,
+// 5 = 25x35) and the customer's digit is translated back before forwarding,
+// so the website order still gets the size it expects. If the website menu
+// is ever updated to the new numbering itself, it is detected and left alone.
+const ppSizePending = new Map();   // chatKey -> { at, mode: 'old'|'new' }
+function rewritePassportSizeMenu(text) {
+  const lines = String(text || '').split('\n');
+  const num = lines.map((l) => { const m = /^(\s*\*?\s*)([1-5])(\s*[.)\-:]\*?\s*)/.exec(l); return m ? { n: m[2], pre: m[1], post: m[3] } : null; });
+  const is4x6 = (l) => /4\s*[x×]\s*6/i.test(l), is25 = (l) => /25\s*[x×]\s*35/.test(l);
+  const i4x6 = lines.findIndex((l, i) => num[i] && is4x6(l));
+  const i25 = lines.findIndex((l, i) => num[i] && is25(l));
+  if (i4x6 < 0 || i25 < 0) return { text, mode: null };
+  const n4x6 = num[i4x6].n, n25 = num[i25].n;
+  if (n4x6 === '4' && n25 === '5') return { text, mode: 'new' };          // website already renumbered
+  if (!(n4x6 === '5' && n25 === '4')) return { text, mode: null };        // unknown layout: fail safe, old behaviour
+  const renumber = (i, n) => num[i].pre + n + num[i].post + lines[i].slice(num[i].pre.length + 1 + num[i].post.length);
+  const out = lines.slice();
+  out[i25] = renumber(i4x6, '4');   // 4 = 4x6 full photo, shown where 4 was
+  out[i4x6] = renumber(i25, '5');   // 5 = 25x35
+  return { text: out.join('\n'), mode: 'old' };
+}
+function noteOutgoingReplies(chatKey, replies) {
+  return (replies || []).map((r) => {
+    const t = typeof r === 'string' ? r : (r && r.text);
+    if (!t) return r;
+    const w = rewritePassportSizeMenu(t);
+    if (w.mode) ppSizePending.set(chatKey, { at: Date.now(), mode: w.mode });
+    if (w.text === t) return r;
+    return typeof r === 'string' ? w.text : { ...r, text: w.text };
+  });
+}
+function translatePassportSizeChoice(chatKey, text) {
+  const p = ppSizePending.get(chatKey);
+  if (!p) return text;
+  const t = String(text || '').trim();
+  if (Date.now() - p.at > 15 * 60000 || !/^[1-5]$/.test(t)) { ppSizePending.delete(chatKey); return text; }
+  ppSizePending.delete(chatKey);
+  if (p.mode !== 'old') return text;
+  return t === '4' ? '5' : t === '5' ? '4' : text;   // customer 4 = 4x6 -> website's old 5; customer 5 = 25x35 -> old 4
+}
+// ---- V2.73 passport 4x6 background: DEFAULT original background stays.
+// The preview caption offers remove; "remove"/"yes" (only while a 4x6 preview
+// is waiting for this chat) records the choice in pp-bg-overrides.json next
+// to the app (never config/.wa-session), the Python app rebuilds the preview
+// with background removal, and the print path reads the same choice.
+const ppBgPending = new Map();   // chatKey -> { order, at, remove }
+function ppBgOverridePath() { return path.join(__dirname, 'pp-bg-overrides.json'); }
+function recordPpBgChoice(order, remove) {
+  let all = {};
+  try { all = JSON.parse(fs.readFileSync(ppBgOverridePath(), 'utf8')) || {}; } catch {}
+  const now = Date.now();
+  for (const k of Object.keys(all)) if (!all[k] || now - (all[k].at || 0) > 7 * 86400000) delete all[k];
+  all[String(order)] = { remove: !!remove, at: now };
+  try { fs.writeFileSync(ppBgOverridePath(), JSON.stringify(all)); } catch (e) { log('⚠️ passport bg choice not saved: ' + e.message); }
+}
+function parsePpBgChoice(text) {
+  const t = String(text || '').trim().toLowerCase();
+  if (/^(remove|yes|y|হ্যাঁ|রিমুভ|background remove|bg remove|remove background|remove bg)$/.test(t)) return true;
+  if (/^(original|no|n|না|keep|original background|bg original)$/.test(t)) return false;
+  return null;
 }
 function prefetchMedia(msg) {
   try {
     if (msg.fromMe || msg.isStatus || /@(g\.us|broadcast|newsletter)$/.test(msg.from || '')) return;
     if (!(msg.hasMedia && ['image', 'document'].includes(msg.type))) return;
     if (msg._dlPromise || (typeof WS !== 'undefined' && WS.closed)) return;
-    msg._seq = ++waSeq;   // arrival order kept even though intake runs in parallel
-    burstAck(msg);   // V2.72 instant detect + exact count (5/6 JPG), no serial wait
+    if (!msg._seq) msg._seq = ++waSeq;   // arrival order kept even though intake runs in parallel
+    waBatch.arrive(msg.from, msg._seq);   // V2.73 pending from arrival: the batch can never flush past this file
+    msg._batched = true;
     msg._dlPromise = downloadWithRetry(msg, msg.type);
     msg._dlPromise.catch(() => {});   // handled in onMessage; avoid unhandled rejection while queued
   } catch {}
 }
 
 // V2.61 NO cross-message dedupe: a customer may resend the same photo for a second print.
-// Only same-intake thumbnail/full twins merge (coalesceItems) + same message-id drops.
+// V2.73 dedupe is same-message-id only (dedupeBatchItems); phash is still sent
+// to the website exactly as before.
 async function phashOf(buf){try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
  // V2.56 aHash with exact box-average: the old 9x8 canvas downscale aliased, so
  // thumbnail/full twins hashed 13-18 apart and dedupe never fired. Box-averaged
@@ -701,46 +886,6 @@ function ham(a,b){let n=0;for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!
 const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives reconnect/new client, 1h)
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 
-// V2.56 intake coalesce: one sent photo can arrive twice (small ~65KB + full
-// ~337KB, seconds apart) and was counted twice everywhere (print/passport/
-// cert 5/SVMCM 4). Media is held briefly per sender; perceptual twins merge
-// keeping ONLY the larger/high-res copy, then each remaining file forwards
-// once. Text (done/menu) flushes the buffer first, so order never breaks.
-const waBuffer = new Map();   // from -> { items:[], timer, firstAt }
-function coalesceItems(items) {
-  const keep = [];
-  for (const it of items) {
-    const ph = it.parts && it.parts[0] && it.parts[0].phash;
-    const dup = ph ? keep.findIndex((k) => k.parts[0].phash && ham(k.parts[0].phash, ph) <= 6) : -1;
-    if (dup >= 0) {
-      if (it.parts[0].buf.length > keep[dup].parts[0].buf.length) keep[dup] = it;   // high-res wins, position kept
-      log('♻️ duplicate photo merged at intake (thumbnail/full, kept larger)');
-    } else keep.push(it);
-  }
-  return keep;
-}
-async function flushWaBuffer(from) {
-  const b = waBuffer.get(from); if (!b) return;
-  const pend = waMediaPending.get(from);
-  if (pend && pend.size) {   // V2.72 some files of this burst still downloading in parallel: wait, never split the burst
-    if (b.timer) clearTimeout(b.timer);
-    b.timer = setTimeout(() => { flushWaBuffer(from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, 700);
-    if (b.timer.unref) b.timer.unref();
-    return;
-  }
-  waBuffer.delete(from); if (b.timer) clearTimeout(b.timer);
-  b.items.sort((x, y) => (x.msg._seq || 0) - (y.msg._seq || 0));   // arrival order, parallel intake
-  for (const it of coalesceItems(b.items)) await forwardWa(it.msg, it.number, it.name, it.text, it.parts);   // V2.61 resend later = new print, always forwarded
-}
-function bufferWaMedia(msg, number, name, text, parts) {
-  let b = waBuffer.get(msg.from);
-  if (!b) { b = { items: [], timer: null, firstAt: Date.now() }; waBuffer.set(msg.from, b); }
-  b.items.push({ msg, number, name, text, parts });
-  if (b.timer) clearTimeout(b.timer);
-  const wait = Math.max(0, Math.min(1200, b.firstAt + 6000 - Date.now()));   // V2.72 fast options: 1.2s quiet window, twins still merge, pending downloads hold the flush
-  b.timer = setTimeout(() => { flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message)); }, wait);
-  if (b.timer.unref) b.timer.unref();
-}
 async function forwardWa(msg, number, name, text, parts) {
   const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [], msg_id: (msg._key && msg._key.id) || '' };
   let j;
@@ -749,12 +894,37 @@ async function forwardWa(msg, number, name, text, parts) {
   log(`💬 ${number} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
   for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(msg.from, p.sigNote); } catch {} }
-  for (let t of j.replies || []) {
+  for (let t of noteOutgoingReplies(msg.from, j.replies || [])) {
     if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
     await sendReply(msg.from, t); await sleep(50);
   }
   try { if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
 }
+// V2.73 one batch -> ONE count message, then ONE website call with every file
+// (options once). Returns false only when the shop closed mid-batch (requeue).
+async function forwardWaBatch(chat, batch) {
+  if (WS.closed) return false;
+  const items = batch.items, first = items[0];
+  const parts = items.flatMap((it) => it.parts || []);
+  try { await waClient.sendMessage(chat, batchCountText(items.length, batch.failed)); }
+  catch (e) { log('⚠️  count ack failed: ' + e.message); }
+  log('📥 whatsapp batch: ' + items.length + ' file(s) from one customer, one count ack, forwarding together');
+  const caption = (items.find((it) => it.text) || {}).text || '';
+  const meta = { channel: 'whatsapp', from: first.number, chat, name: safeName(first.name), text: caption, files: [],
+    msg_id: first.msgId || '', msg_ids: items.map((it) => it.msgId || ''), batch_count: items.length };
+  let j;
+  try { j = await siteIncoming(meta, parts); }
+  catch (e) { log('⚠️ whatsapp batch order failed: ' + e.message); try { await waClient.sendMessage(chat, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলগুলো আবার পাঠান।\n_Sorry, the order could not be taken. Please send the files again._'); } catch {} return true; }
+  log(`💬 ${first.number} [${items.length} file(s)] -> ${(j.replies || []).length} reply`);
+  for (const l of j.logs || []) log('💳 ' + l);
+  for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(chat, p.sigNote); } catch {} }
+  for (let t of noteOutgoingReplies(chat, j.replies || [])) {
+    if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    await sendReply(chat, t); await sleep(50);
+  }
+  return true;
+}
+const waBatch = new BatchCollector({ onFlush: forwardWaBatch });
 const waIdCache = new Map();   // chat -> {promise, ts}
 function waIdentity(msg) {
   const hit = waIdCache.get(msg.from);
@@ -774,16 +944,20 @@ async function onMessage(msg) {
   try { if (waClient.sendPresenceAvailable) waClient.sendPresenceAvailable().catch(() => {}); if (waClient.sendSeen) waClient.sendSeen(msg).catch(() => {}); } catch {}
   const isMedia = msg.hasMedia && ['image', 'document'].includes(msg.type);
   if (!isMedia && msg.type !== 'chat' && msg.type !== 'audio') return;
-  if (!isMedia && msg.type === 'chat') await flushWaBuffer(msg.from).catch((e) => log('⚠️ intake flush failed: ' + e.message));   // V2.56: held photos count before done/menu text   // v2.26: voice notes go to Gemini, never to print flow
+  if (isMedia && !msg._batched && !WS.closed) { if (!msg._seq) msg._seq = ++waSeq; waBatch.arrive(msg.from, msg._seq); msg._batched = true; }
+  // V2.73 text/menu: the whole batch sent before this text is counted + forwarded
+  // first (waiting for its downloads), so a choice can never apply to half a burst.
+  if (!isMedia && msg.type === 'chat') await waBatch.flushNow(msg.from, msg._seq).catch((e) => log('⚠️ batch flush failed: ' + e.message));
   // v2.8 speed: ack + download start immediately, in parallel with contact/phone lookup
   let dlPromise = null;
   if (isMedia && !WS.closed) {
-    dlPromise = msg._dlPromise || downloadWithRetry(msg, msg.type);   // V2.72 count ack already sent at arrival (prefetchMedia)
+    dlPromise = msg._dlPromise || downloadWithRetry(msg, msg.type);   // V2.73 download started at arrival (prefetchMedia); count ack comes once, after the batch
     dlPromise.catch(() => {});   // handled below; avoid unhandled rejection while lookup runs
   }
   const _idn = await waIdentity(msg);   // V2.72 cached per chat: 6 files = 1 lookup, not 6 serial lookups
   const contact = _idn.contact, number = _idn.number;
   if (WS.closed) {         // 🌙 shop switch is OFF: one polite "closed" message per customer per hour, nothing is forwarded
+    if (isMedia && msg._batched) waBatch.fail(msg.from, msg._seq, 'closed');
     const t0 = closedSeen.get(number) || 0;
     if (Date.now() - t0 > 3600000) {
       closedSeen.set(number, Date.now());
@@ -803,6 +977,21 @@ async function onMessage(msg) {
     try { await waClient.sendMessage(msg.from, reply); log(`🎙️ ${number} voice note -> Gemini reply sent`); } catch (e) { log('⚠️  voice reply failed: ' + e.message); }
     return;
   }
+  if (!isMedia && msg.type === 'chat' && !lockPending.has(number)) {   // 🪪 V2.73 passport 4x6 background choice (only while its preview waits)
+    const pend = ppBgPending.get(msg.from);
+    const choice = pend && Date.now() - pend.at < 2 * 3600000 ? parsePpBgChoice(msg.body) : null;
+    if (choice !== null) {
+      pend.remove = choice; pend.at = Date.now();
+      recordPpBgChoice(pend.order, choice);
+      const ack = choice
+        ? '🪪 *Background remove করে নতুন প্রিভিউ আসছে।*\nঅনুগ্রহ করে একটু অপেক্ষা করুন।\n_Removing the background - a new preview is coming._'
+        : '🪪 *Original background-ই থাকবে।*\nছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\n_The original background stays. Reply 1 to confirm._';
+      try { await waClient.sendMessage(msg.from, ack); } catch {}
+      log('🪪 passport 4x6 background choice: ' + (choice ? 'remove' : 'original'));
+      return;
+    }
+    if (/^[012]$/.test(String(msg.body || '').trim())) ppBgPending.delete(msg.from);   // confirm / change size / cancel ends the bg question
+  }
   if (!isMedia && WS.price && msg.body && msg.body.length <= 60 && PRICE_RX.test(msg.body) && !lockPending.has(number)) {   // 💰 "দাম / rate / price" question
     try { await waClient.sendMessage(msg.from, WS.price); log(`💰 ${number} -> price reply sent`); } catch (e) { log('⚠️  price reply failed: ' + e.message); }
     return;
@@ -817,13 +1006,13 @@ async function onMessage(msg) {
   if (isMedia) {
     let m = null;
     try { m = await (dlPromise || downloadWithRetry(msg, msg.type)); }
-    catch (e) { log('⚠️  whatsapp download failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); } catch {} return; }
+    catch (e) { log('⚠️  whatsapp download failed: ' + e.message); if (waBatch.fail(msg.from, msg._seq, 'download')) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, একটি ফাইল নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download a file. Please send it again._'); } catch {} } return; }
     { const _b = m && (m.buf || (m.data ? Buffer.from(m.data, 'base64') : null));
-      if (_b && _b.length) msg._phash = await phashOf(_b); }   // V2.61 phash only merges thumbnail/full twins inside ONE intake burst; a later resend is a new print
-    if (!m) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, ফাইলটি পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get the file. Please send it again._'); } catch {} return; }
+      if (_b && _b.length) msg._phash = await phashOf(_b); }   // V2.73 phash goes to the website as before; intake dedupe is same-message-id only, a later resend is a new print
+    if (!m) { if (waBatch.fail(msg.from, msg._seq, 'download')) { try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, একটি ফাইল পাওয়া যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not get a file. Please send it again._'); } catch {} } return; }
     const buf = m.buf || Buffer.from(m.data, 'base64');   // v2.8: Buffer direct, base64 only as fallback
     if (buf.length > 25 * 1024 * 1024) {
-      await waClient.sendMessage(msg.from, '⚠️ ফাইলটি ২৫ MB-এর বেশি। WhatsApp-এ এর চেয়ে বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য অনুগ্রহ করে rajeshshop.in ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত পাঠানো যায়)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on rajeshshop.in (P2P allows up to 200 MB)._');
+      if (waBatch.fail(msg.from, msg._seq, 'oversize')) await waClient.sendMessage(msg.from, '⚠️ ফাইলটি ২৫ MB-এর বেশি। WhatsApp-এ এর চেয়ে বড় ফাইল নেওয়া যায় না।\nবড় ফাইলের জন্য অনুগ্রহ করে rajeshshop.in ওয়েবসাইটে আপলোড করুন (P2P-তে ২০০ MB পর্যন্ত পাঠানো যায়)।\n_Files over 25 MB cannot be received on WhatsApp. Please upload on rajeshshop.in (P2P allows up to 200 MB)._');
       log(`⚠️  ${number} sent a file over 25 MB on WhatsApp – told to use the website`);
       return;
     }
@@ -831,7 +1020,7 @@ async function onMessage(msg) {
     const fname = m.filename || `whatsapp-${Date.now()}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/tiff': 'tiff' }[mime] || sniff(buf) || 'bin'}`;
     const part = { buf, name: fname, mime };
     const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask the customer, do not send it on yet
-    if (g.status !== 'ok') { try { await waClient.sendMessage(msg.from, g.text); } catch (e) { log('⚠️  password question failed: ' + e.message); } log(`🔒 ${number} sent a password-protected PDF`); return; }
+    if (g.status !== 'ok') { if (waBatch.fail(msg.from, msg._seq, 'locked')) { try { await waClient.sendMessage(msg.from, g.text); } catch (e) { log('⚠️  password question failed: ' + e.message); } } log(`🔒 ${number} sent a password-protected PDF`); return; }
     parts = [await sigProcessPart(part)];
     if (msg._phash) parts[0].phash = msg._phash;
   } else {
@@ -843,8 +1032,18 @@ async function onMessage(msg) {
       parts = a2.parts; text = '';
     }
   }
-  if (isMedia && parts.length) { bufferWaMedia(msg, number, name, text, parts); return; }   // V2.56 coalesce window
-  await forwardWa(msg, number, name, text, parts);
+  if (isMedia && parts.length) {   // V2.73 into the batch: one count + one options message for the whole burst
+    waBatch.add(msg.from, msg._seq, { msg, msgId: (msg._key && msg._key.id) || '', number, name, text, parts });
+    return;
+  }
+  if (!isMedia && parts.length) {   // unlocked password PDF(s): same one-count batch, flushed now
+    const seq = msg._seq || ++waSeq;
+    waBatch.arrive(msg.from, seq);
+    parts.forEach((part, i) => waBatch.add(msg.from, seq, { msg, msgId: '', number, name, text: '', parts: [part] }));
+    await waBatch.flushNow(msg.from, seq + 1).catch((e) => log('⚠️ batch flush failed: ' + e.message));
+    return;
+  }
+  await forwardWa(msg, number, name, translatePassportSizeChoice(msg.from, text), parts);
 }
 
 // ================================================================ Telegram: customers (same website flow as WhatsApp) + the owner (alerts / commands)
@@ -1377,7 +1576,30 @@ const tgNumber = (uid) => '88' + String(uid).replace(/\D/g, '').slice(-13).padSt
 // Razorpay customer.name rejects emoji/Bengali (DB collation error 3988) - send an ASCII-safe name to the website
 const safeName = (n) => { const t = String(n || '').replace(/[^A-Za-z0-9 .'-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50); return t.length >= 3 ? t : 'Customer'; };
 const tgBad = new Map();
-const tgAcked = new Set();   // media groups already acknowledged                                            // wrong /owner PINs per chat (max 5 per hour)
+// V2.73 Telegram batch: same collector as WhatsApp - one total-count message,
+// then one website call with every file (options once), nothing dropped.
+async function forwardTgBatch(chatKey, batch) {
+  if (WS.closed) return false;
+  const chat = chatKey.slice(3), items = batch.items, first = items[0];
+  const parts = items.flatMap((it) => it.parts || []);
+  try { await tgSendText(chat, batchCountText(items.length, batch.failed)); } catch (e) { log('⚠️  telegram count ack failed: ' + e.message); }
+  log('📥 telegram batch: ' + items.length + ' file(s) from one customer, one count ack, forwarding together');
+  const caption = (items.find((it) => it.text) || {}).text || '';
+  const meta = { channel: 'telegram', from: first.number, chat: chatKey, name: safeName(first.name), text: caption, files: [],
+    msg_id: first.msgId || '', msg_ids: items.map((it) => it.msgId || ''), batch_count: items.length };
+  let j;
+  try { j = await siteIncoming(meta, parts); }
+  catch (e) { log('⚠️ telegram batch order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলগুলো আবার পাঠান।\n_Sorry, the order could not be taken. Please send the files again._'); } catch {} return true; }
+  for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} }
+  log(`💬 ✈️ ${first.label} [${items.length} file(s)] -> ${(j.replies || []).length} reply`);
+  for (const l of j.logs || []) log('💳 ' + l);
+  for (let t of noteOutgoingReplies(chatKey, j.replies || [])) {
+    if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
+    await tgSendReply(chat, t); await sleep(150);
+  }
+  return true;
+}
+const tgBatch = new BatchCollector({ onFlush: forwardTgBatch });
 const OWNER_CMDS = ['start', 'help', 'status', 'cash', 'cashok', 'open', 'close', 'report', 'done'];
 async function tgOwnerCmd(m, text) {                                // -> true when the message was handled here
   const chat = m.chat.id, parts = text.trim().split(/\s+/), cmd = parts[0].slice(1).toLowerCase().replace(/@\w+$/, ''), arg = parts.slice(1).join(' ');
@@ -1419,7 +1641,7 @@ async function tgOnUpdate(u) {
     const mm = /^([mspwkcv])([0-5])$/.exec(String(cq.data || ''));
     if (!mm) return;
     tgCall('editMessageReplyMarkup', { chat_id: cm.chat.id, message_id: cm.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 10000 }).catch(() => {});
-    return tgOnUpdate({ message: { message_id: cm.message_id, date: Math.floor(Date.now() / 1000), chat: cm.chat, from: cq.from, text: mm[2] } });
+    return tgOnUpdate({ _seq: ++tgSeq, _fromButton: true, message: { message_id: cm.message_id, date: Math.floor(Date.now() / 1000), chat: cm.chat, from: cq.from, text: mm[2] } });   // V2.73 button data carries the website digit
   }
   const m = u.message;
   if (!m || !m.chat || m.chat.type !== 'private' || !m.from || m.from.is_bot) return;
@@ -1435,7 +1657,11 @@ async function tgOnUpdate(u) {
   const voice = m.voice || m.audio || null;                          // 🎙️ v2.26 voice/audio -> Gemini (never print flow)
   if (!fileId && !m.text && !voice) return;                          // stickers etc. ignored
   const label = String(uid);
+  const seq = u._seq || ++tgSeq;
+  if (fileId && !WS.closed) tgBatch.arrive(chatKey, seq);            // V2.73 pending from receipt (also registered in tgLoop)
+  if (!fileId && m.text) await tgBatch.flushNow(chatKey, seq).catch((e) => log('⚠️ telegram batch flush failed: ' + e.message));
   if (WS.closed) {                                                  // 🌙 same shop switch as WhatsApp
+    if (fileId) tgBatch.fail(chatKey, seq, 'closed');
     const t0 = closedSeen.get(number) || 0;
     if (Date.now() - t0 > 3600000) {
       closedSeen.set(number, Date.now());
@@ -1454,6 +1680,18 @@ async function tgOnUpdate(u) {
     try { await tgSendText(chat, reply); log(`🎙️ ✈️ ${label} voice note -> Gemini reply sent`); } catch (e) { log('⚠️  voice reply failed: ' + e.message); }
     return;
   }
+  if (!fileId && m.text && !lockPending.has(number)) {               // 🪪 V2.73 passport 4x6 background choice
+    const pend = ppBgPending.get(chatKey);
+    const choice = pend && Date.now() - pend.at < 2 * 3600000 ? parsePpBgChoice(text) : null;
+    if (choice !== null) {
+      pend.remove = choice; pend.at = Date.now(); recordPpBgChoice(pend.order, choice);
+      try { await tgSendText(chat, choice
+        ? '🪪 *Background remove করে নতুন প্রিভিউ আসছে।*\nঅনুগ্রহ করে একটু অপেক্ষা করুন।\n_Removing the background - a new preview is coming._'
+        : '🪪 *Original background-ই থাকবে।*\nছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\n_The original background stays. Reply 1 to confirm._'); } catch {}
+      return;
+    }
+    if (/^[012]$/.test(text)) ppBgPending.delete(chatKey);
+  }
   if (!fileId && WS.price && text.length <= 60 && PRICE_RX.test(text) && !lockPending.has(number)) {
     try { await tgSendText(chat, WS.price); log(`💰 ✈️ ${label} -> price reply sent`); } catch (e) { log('⚠️  telegram price reply failed: ' + e.message); }
     return;
@@ -1467,18 +1705,14 @@ async function tgOnUpdate(u) {
   let parts = [];
   if (fileId) {
     const size = m.document ? (m.document.file_size || 0) : ((m.photo[m.photo.length - 1] || {}).file_size || 0);
-    if (size > 20 * 1024 * 1024) { await tgSendText(chat, '⚠️ ফাইলটি ২০ MB-এর বেশি। Telegram-এ এর চেয়ে বড় ফাইল নেওয়া যায় না; অনুগ্রহ করে ছোট করে বা WhatsApp-এ পাঠান।\n_Files over 20 MB cannot be received on Telegram._'); return; }
-    if (!m.media_group_id || !tgAcked.has(m.media_group_id)) {   // instant reply: a photo must never meet silence
-      if (m.media_group_id) { tgAcked.add(m.media_group_id); setTimeout(() => tgAcked.delete(m.media_group_id), 120000); }
-      try { await tgSendText(chat, '📥 ফাইল পাওয়া গেছে। অনুগ্রহ করে একটু অপেক্ষা করুন।\n_File received. Please wait a moment._'); } catch {}
-    }
+    if (size > 20 * 1024 * 1024) { if (tgBatch.fail(chatKey, seq, 'oversize')) await tgSendText(chat, '⚠️ ফাইলটি ২০ MB-এর বেশি। Telegram-এ এর চেয়ে বড় ফাইল নেওয়া যায় না; অনুগ্রহ করে ছোট করে বা WhatsApp-এ পাঠান।\n_Files over 20 MB cannot be received on Telegram._'); return; }
     let buf;
-    try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); await tgSendText(chat, '⚠️ দুঃখিত, ফাইলটি নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download the file. Please send it again._'); return; }
+    try { buf = await tgDownload(fileId); } catch (e) { log('⚠️  telegram download failed: ' + e.message); if (tgBatch.fail(chatKey, seq, 'download')) await tgSendText(chat, '⚠️ দুঃখিত, একটি ফাইল নামানো যায়নি। অনুগ্রহ করে আবার পাঠান।\n_Could not download a file. Please send it again._'); return; }
     const mime = (m.document ? m.document.mime_type : 'image/jpeg') || 'application/octet-stream';
     const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/gif': 'gif', 'image/tiff': 'tiff' }[mime] || 'bin';
     const part = { buf, name: (m.document && m.document.file_name) || `telegram-${Date.now()}.${ext}`, mime };
     const g = await lockIntake(number, part);                      // 🔒 password-protected PDF -> ask for the password first
-    if (g.status !== 'ok') { try { await tgSendText(chat, g.text); } catch {} log(`🔒 ✈️ ${label} sent a password-protected PDF`); return; }
+    if (g.status !== 'ok') { if (tgBatch.fail(chatKey, seq, 'locked')) { try { await tgSendText(chat, g.text); } catch {} } log(`🔒 ✈️ ${label} sent a password-protected PDF`); return; }
     parts = [await sigProcessPart(part)];
   } else {
     const a2 = await lockAnswer(number, text);
@@ -1490,7 +1724,18 @@ async function tgOnUpdate(u) {
       parts = a2.parts; text = '';
     }
   }
-  const meta = { channel: 'telegram', from: number, chat: chatKey, name: safeName(tname), text, files: [] };
+  if (fileId && parts.length) {                                      // V2.73 into the batch
+    tgBatch.add(chatKey, seq, { msgId: String(m.message_id || ''), number, name: tname, label, text, parts });
+    return;
+  }
+  if (!fileId && parts.length) {                                     // unlocked password PDF(s)
+    tgBatch.arrive(chatKey, seq);
+    parts.forEach((part) => tgBatch.add(chatKey, seq, { msgId: '', number, name: tname, label, text: '', parts: [part] }));
+    await tgBatch.flushNow(chatKey, seq + 1).catch((e) => log('⚠️ telegram batch flush failed: ' + e.message));
+    return;
+  }
+  const meta = { channel: 'telegram', from: number, chat: chatKey, name: safeName(tname),
+    text: u._fromButton ? (ppSizePending.delete(chatKey), text) : translatePassportSizeChoice(chatKey, text), files: [] };
   let j;
   try { j = await siteIncoming(meta, parts); }
   catch (e) { log('⚠️ telegram order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
@@ -1498,7 +1743,7 @@ async function tgOnUpdate(u) {
   if (!j.replies || !j.replies.length) { try { await tgSendText(chat, '📎 বার্তা পাওয়া গেছে। প্রিন্টের জন্য ছবি বা ফাইল পাঠান; দাম জানতে *price* লিখুন।\n_Received. Please send a photo or file to print, or write price for rates._'); } catch {} return; }
   log(`💬 ✈️ ${label} ${parts.length ? '[file] ' : ''}${(meta.text || '').slice(0, 30)} -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
-  for (let t of j.replies || []) {
+  for (let t of noteOutgoingReplies(chatKey, j.replies || [])) {
     if (typeof t === 'string' && WS.welcome && /^(?:🙏 )?\*নমস্কার!/.test(t)) t = fillTpl(WS.welcome, {});
     await tgSendReply(chat, t); await sleep(150);
   }
@@ -1511,7 +1756,9 @@ async function tgLoop(gen) {
       const ups = await tgCall('getUpdates', { offset: TG.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, { timeout: 40000 });
       if (gen !== TG.gen) return;
       if (warned) { warned = false; log('✅ Telegram connection is back'); }
-      for (const u of ups) { TG.offset = u.update_id + 1; tgChain = tgChain.then(() => Promise.race([tgOnUpdate(u), sleep(120000).then(() => { throw new Error('telegram update timed out'); })])).catch(async (e) => { log('⚠️  telegram error: ' + e.message); const cid = u.message && u.message.chat && u.message.chat.id; if (cid) { try { await tgSendText(cid, '⚠️ দুঃখিত, একটা সমস্যা হয়েছে — আবার পাঠান।\n_Sorry, something went wrong - please send again._'); } catch {} } }); }
+      for (const u of ups) { TG.offset = u.update_id + 1; u._seq = ++tgSeq;
+        { const mm2 = u.message; if (mm2 && mm2.chat && (mm2.document || (mm2.photo && mm2.photo.length)) && !WS.closed) tgBatch.arrive('tg:' + mm2.chat.id, u._seq); }
+        tgChain = tgChain.then(() => Promise.race([tgOnUpdate(u), sleep(120000).then(() => { throw new Error('telegram update timed out'); })])).catch(async (e) => { log('⚠️  telegram error: ' + e.message); const cid = u.message && u.message.chat && u.message.chat.id; if (cid) { try { await tgSendText(cid, '⚠️ দুঃখিত, একটা সমস্যা হয়েছে — আবার পাঠান।\n_Sorry, something went wrong - please send again._'); } catch {} } }); }
     } catch (e) {
       if (gen !== TG.gen) return;
       if (/unauthorized|401/i.test(e.message)) { log('❌ Telegram: the bot token is wrong'); emit({ tg: { state: 'badtoken' } }); TG.running = false; return; }
@@ -1628,21 +1875,15 @@ function startWhatsApp() {
       { const _id = msg && msg._key && msg._key.id ? String(msg._key.remoteJid || msg.from || '') + ':' + msg._key.id : '';
         if (_id) { if (seenWaMsg.has(_id)) { log('♻️ duplicate WhatsApp message ignored: ' + _id); return; }
           seenWaMsg.set(_id, Date.now()); if (seenWaMsg.size > 1000) for (const [k, v] of seenWaMsg) if (Date.now() - v > 3600000) seenWaMsg.delete(k); } }
-      prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain
+      msg._seq = ++waSeq;
+      prefetchMedia(msg);   // burst: all files download in parallel, none waits for the chain; batch pending registered at arrival
       const key = msg.from || 'unknown';
-      const isMediaMsg = msg.hasMedia && msg.type === 'image' && !msg.fromMe;   // JPG/photo parallel; PDF/document stays serial (password-lock state)
+      const isMediaMsg = msg.hasMedia && msg.type === 'image' && !msg.fromMe;   // JPG/photo parallel; PDF/document + text stay serial (password-lock state, menu order)
       if (isMediaMsg) {
-        // V2.72 parallel intake: 5-6 JPG process together (download+phash), not one-by-one.
-        // Buffer keeps arrival order; a following text/menu waits for all pending media first.
-        const run = Promise.resolve().then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
-        let set = waMediaPending.get(key); if (!set) { set = new Set(); waMediaPending.set(key, set); }
-        set.add(run);
-        run.finally(() => { set.delete(run); if (!set.size) waMediaPending.delete(key); });
+        Promise.resolve().then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
       } else {
         const prev = chains.get(key) || Promise.resolve();
-        const pend = waMediaPending.get(key);
-        const gate = pend && pend.size ? Promise.allSettled([...pend]) : Promise.resolve();
-        const next = Promise.all([prev, gate]).then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
+        const next = prev.then(() => onMessage(msg)).catch((e) => log('⚠️  message error:', e.message));
         chains.set(key, next);
         next.finally(() => { if (chains.get(key) === next) chains.delete(key); });
       }
@@ -1668,7 +1909,7 @@ function startWhatsApp() {
 }
 
 // ---------------------------------------------------------------- start
-(async () => {
+if (require.main === module) (async () => {
   if (process.argv.includes('--printers')) {
     const ptp = require('pdf-to-printer');
     (await ptp.getPrinters()).forEach((p) => console.log(' •', p.name));
@@ -1688,6 +1929,7 @@ function startWhatsApp() {
         if (cmd.startsWith('cfg ')) { try { WS = { ...WS, ...JSON.parse(cmd.slice(4)) }; } catch {} }
         if (cmd.startsWith('tgcfg ')) { try { tgApply(JSON.parse(cmd.slice(6))); } catch (e) { log('⚠️  telegram settings: ' + e.message); } }
         if (cmd.startsWith('tgsend ')) { try { const j = JSON.parse(cmd.slice(7)); await tgSendOwner(j.chat, j.text, j.kb); } catch (e) { log('⚠️  telegram message not sent: ' + e.message); } }
+        if (cmd.startsWith('pp4x6 ')) { try { const j = JSON.parse(cmd.slice(6)); if (j.to && j.order) ppBgPending.set(j.to, { order: j.order, at: Date.now(), remove: !!j.remove }); } catch {} }
         if (cmd.startsWith('waimg ')) { try { const j = JSON.parse(cmd.slice(6)); await waSendImage(j.to, j.path, j.caption); log('🪪 passport preview sent'); } catch (e) { log('⚠️  passport preview not sent: ' + e.message); } }
         if (cmd.startsWith('send ')) { try { const j = JSON.parse(cmd.slice(5)); await sendToNumber(j.to, j.text); log('📨 message sent to your number'); } catch (e) { log('⚠️  could not send the message: ' + e.message); } }
       }
@@ -1710,4 +1952,7 @@ function startWhatsApp() {
   for (;;) { await poll(); await sleep(CFG.poll); }
 })();
 
-// v2.61 final: minimize-live + resend + Cyber full-page/progress/scan + WhatsApp speed
+// v2.73: batch intake (one count, all files together) + passport 4x6 original-bg default
+module.exports = { BatchCollector, dedupeBatchItems, batchCountText, bnNum, rewritePassportSizeMenu,
+  noteOutgoingReplies, translatePassportSizeChoice, parsePpBgChoice, ppSizePending, ppBgPending,
+  BATCH_QUIET_MS, BATCH_MAX_WAIT_MS, BATCH_MAX_FILES, LOCK_MAX_FILES, lockIntake, lockPending };

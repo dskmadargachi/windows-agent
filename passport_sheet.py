@@ -2,8 +2,11 @@
 """
 Passport photo maker for the print agent (WhatsApp option 3).
 
-    photo (jpg/png)  ->  turned upright (auto)  ->  background ALWAYS removed  ->  face placed inside the guide oval
+    photo (jpg/png)  ->  turned upright (auto)  ->  background removed (passport sizes)  ->  face placed inside the guide oval
                      ->  crop in the chosen size  ->  thin border  ->  4x6 inch sheet(s) at 300 DPI, as many photos per sheet as fit
+    4x6 full photo (V2.73, Rajesh 2026-12-25): the ORIGINAL background stays by default
+    (full-page scan -> full photo out, cover-cropped to the 4x6 frame, no border);
+    background removal only when the customer asks for it (remove_bg=True).
 
 Sizes (opts "size" of the order, set by the WhatsApp bot):  35x45 (35x45 mm) | 2x2 (2x2 inch) | 25x35 (25x35 mm) | 30x35 (3x3.5 cm) | 4x6 (full 4x6 photo)
 
@@ -15,7 +18,7 @@ When the agent runs as a PyInstaller .exe, rembg is used through a system Python
 
 Command line (also used by the agent for step 1 from the .exe):
     python passport_sheet.py --rembg-filter < in.jpg > out.png
-    python passport_sheet.py photo.jpg 6 outdir [--bg white|blue] [--size 35x45|2x2|25x35|30x35|4x6]
+    python passport_sheet.py photo.jpg 6 outdir [--bg white|blue] [--size 35x45|2x2|25x35|30x35|4x6] [--remove-bg|--keep-bg]
 """
 import io, os, re, subprocess, sys, shutil, json, urllib.request, uuid
 
@@ -31,8 +34,8 @@ DEFAULT_SIZE = "30x35"   # 3x3.5 cm, same default as the website
 _ALIAS = {"3x3.5": "30x35", "3x3.5cm": "30x35", "30x35": "30x35", "30x35mm": "30x35", "1": "30x35",
           "35x45": "35x45", "35x45mm": "35x45", "2": "35x45",
           "2x2": "2x2", "2x2in": "2x2", "2x2inch": "2x2", "3": "2x2",
-          "25x35": "25x35", "25x35mm": "25x35", "4": "25x35",
-          "4x6": "4x6", "4x6full": "4x6", "4x6fullphoto": "4x6", "full": "4x6", "fullphoto": "4x6", "5": "4x6"}
+          "25x35": "25x35", "25x35mm": "25x35", "5": "25x35",
+          "4x6": "4x6", "4x6full": "4x6", "4x6fullphoto": "4x6", "full": "4x6", "fullphoto": "4x6", "4": "4x6"}   # V2.73 inside passport: 4 = 4x6 full photo, 5 = 25x35
 
 
 def normalize_size(v):
@@ -385,6 +388,8 @@ def make_sheets(photo, counts, outdir, lay):
     from PIL import Image
     pw, ph = photo.size
     cols, sw, sh = lay["cols"], lay["sw"], lay["sh"]
+    if lay["full"]:
+        sw, sh = pw, ph   # V2.73 full photo may be landscape (1800x1200)
     gw = cols * pw + (cols - 1) * GAP; gh = lay["rows"] * ph + (lay["rows"] - 1) * GAP
     ox, oy = (sw - gw) // 2, (sh - gh) // 2
     one = photo if lay["full"] else _frame(photo)
@@ -401,14 +406,33 @@ def make_sheets(photo, counts, outdir, lay):
     return paths
 
 
-def build_passport_sheets(src_path, copies, outdir, bg="white", log=_noop, removebg_key="", size=DEFAULT_SIZE):
-    """-> list of sheet PNG paths (300 DPI, 6x4 in or 4x6 in), `copies` photos in total, in the chosen `size`."""
+def _full_photo(img):
+    """4x6 full photo with the ORIGINAL background: cover-crop the whole picture
+    to the 4x6 frame (orientation follows the photo), no border, no face oval."""
+    from PIL import Image
+    pw, ph = (1800, 1200) if img.width > img.height else (1200, 1800)
+    scale = max(pw / img.width, ph / img.height)
+    resized = img.resize((max(pw, round(img.width * scale)), max(ph, round(img.height * scale))), Image.LANCZOS)
+    x = (resized.width - pw) // 2; y = (resized.height - ph) // 2
+    return resized.crop((x, y, x + pw, y + ph))
+
+
+def build_passport_sheets(src_path, copies, outdir, bg="white", log=_noop, removebg_key="", size=DEFAULT_SIZE, remove_bg=None):
+    """-> list of sheet PNG paths (300 DPI, 6x4 in or 4x6 in), `copies` photos in total, in the chosen `size`.
+    remove_bg: None = default (passport sizes remove, 4x6 full photo keeps the
+    original background); True = remove (customer asked); passport sizes
+    always remove, whatever is passed."""
     from PIL import Image, ImageOps
     size = normalize_size(size); spec = SIZES[size]; pw, ph = spec["w"], spec["h"]
     os.makedirs(outdir, exist_ok=True)
     img = ImageOps.exif_transpose(Image.open(src_path)).convert("RGB")
     if max(img.size) > 3000:                                   # plenty for a 4x6 print; keeps memory small
         img.thumbnail((3000, 3000))
+    if size == "4x6" and remove_bg is not True:                # V2.73 default: original background stays
+        photo = _full_photo(img)
+        lay = _layout(size)
+        log(f"   4x6 full photo ready: original background kept; {copies} print(s)")
+        return make_sheets(photo, split_counts(copies, lay["per"]), outdir, lay)
     small = img.copy()
     if max(small.size) > 1280:                                 # the remover / face finder only need a small picture (10x faster)
         small.thumbnail((1280, 1280))
@@ -432,6 +456,7 @@ if __name__ == "__main__":
     elif len(sys.argv) >= 4:
         bgc = sys.argv[sys.argv.index("--bg") + 1] if "--bg" in sys.argv else "white"
         sz = sys.argv[sys.argv.index("--size") + 1] if "--size" in sys.argv else DEFAULT_SIZE
-        print(json.dumps(build_passport_sheets(sys.argv[1], int(sys.argv[2]), sys.argv[3], bgc, print, "", sz)))
+        rb = True if "--remove-bg" in sys.argv else (False if "--keep-bg" in sys.argv else None)
+        print(json.dumps(build_passport_sheets(sys.argv[1], int(sys.argv[2]), sys.argv[3], bgc, print, "", sz, rb)))
     else:
         print(__doc__)

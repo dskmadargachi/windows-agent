@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.45  -  rajeshshop.in
+Windows Agent (GUI) v2.73  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.72"
+APP_VERSION = "2.73"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -772,10 +772,42 @@ def passport_size(o):
     except Exception: return ""
 
 
-def passport_sheets(src, copies, outdir, cfg, log, size=""):
-    """Photo -> turned upright -> background removed -> face inside the guide oval -> chosen size -> 4x6 sheet PNG(s) at 300 DPI (see passport_sheet.py)."""
+def passport_bg_remove(o):
+    """V2.73: passport sizes always remove the background; the 4x6 full photo
+    keeps the ORIGINAL background by default and removes only when the
+    customer asked (preview reply remove/yes, recorded by the bot in
+    pp-bg-overrides.json, or opts bg_remove from the website)."""
+    size = passport_size(o)
+    try:
+        import passport_sheet as _ps
+        size = _ps.normalize_size(size) if size else size
+    except Exception:
+        pass
+    if size != "4x6":
+        return True
+    # Customer's latest explicit preview choice wins; otherwise the website
+    # opts bg_remove (same name as Android/website); default original.
+    try:
+        with open(os.path.join(app_dir(), "pp-bg-overrides.json"), encoding="utf-8") as fh:
+            ov = (json.load(fh) or {}).get(str(o.get("id")))
+        if ov is not None:
+            return bool(ov.get("remove"))
+    except Exception:
+        pass
+    try: opt = json.loads(o.get("opts") or "{}") or {}
+    except Exception: opt = {}
+    for k in ("bg_remove", "remove_bg", "background_remove"):
+        if k in opt:
+            return opt[k] is True or str(opt[k]).lower() in ("1", "true", "yes", "remove")
+    return False
+
+
+def passport_sheets(src, copies, outdir, cfg, log, size="", remove_bg=None):
+    """Photo -> turned upright -> background removed (4x6 full photo: original
+    kept unless remove_bg) -> face inside the guide oval -> chosen size ->
+    4x6 sheet PNG(s) at 300 DPI (see passport_sheet.py)."""
     import passport_sheet                              # bundled next to the app (also shipped as a data file for the external-python rembg call)
-    return passport_sheet.build_passport_sheets(src, copies, outdir, cfg.get("passport_bg") or "white", log, cfg.get("removebg_key") or read_config_env("REMOVEBG_API_KEY"), size)
+    return passport_sheet.build_passport_sheets(src, copies, outdir, cfg.get("passport_bg") or "white", log, cfg.get("removebg_key") or read_config_env("REMOVEBG_API_KEY"), size, remove_bg)
 
 
 
@@ -1118,7 +1150,7 @@ class Agent:
                 safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in f["name"]) or "photo.jpg"
                 p = os.path.join(tmp, "src_" + safe); download(self.cfg, f["id"], p)
                 self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
-                sheets = passport_sheets(p, max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o))
+                sheets = passport_sheets(p, max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o), passport_bg_remove(o))
                 for n, sp in enumerate(sheets, 1):
                     print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)     # each sheet once; N photos are ON the sheet
                     self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
@@ -1172,7 +1204,7 @@ class Agent:
                 except Exception: orient = []
                 if is_passport(o):
                     self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
-                    sheets = passport_sheets(paths[0], max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o))
+                    sheets = passport_sheets(paths[0], max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o), passport_bg_remove(o))
                     for n, sp in enumerate(sheets, 1):
                         print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)
                         self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
@@ -6337,7 +6369,7 @@ class CyberTools:
             tmp = tempfile.mkdtemp(prefix="cypp_")
             try:
                 sheets = passport_sheets(path, count, tmp, {**self._cfg, "passport_bg": bg},
-                                         self._log, size)
+                                         self._log, size, bg != "none")
                 from PIL import Image
                 for i, sp in enumerate(sheets):
                     out = _cy_unique(outdir, f"passport-sheet-{size}" + (f"-{i + 1}" if len(sheets) > 1 else "") + ".jpg")
@@ -7115,7 +7147,7 @@ class Api:
         self._wifi = WifiShare(st.log); self._wifi.start()   # v2.35 Wi-Fi Share + v2.36 customer QR page
         self._wifi.on_url_change = lambda: self._wa.push_cfg()   # wifi_send URL -> bot -> presence heartbeat
         self._wa.push_cfg()
-        self._pp_preview_done = set(); self._pp_preview_tries = {}
+        self._pp_preview_done = set(); self._pp_preview_tries = {}; self._pp_bg_applied = {}   # V2.73 order id -> (override at, remove) last previewed
         threading.Thread(target=self._pp_preview_loop, daemon=True).start()      # V2.18 WhatsApp passport preview -> customer confirmation
 
     def quit_app(self):
@@ -8362,10 +8394,15 @@ class Api:
                 for o in list(self._mirror.orders):
                     if o.get("status") != "pp_preview" or o.get("source") != "whatsapp": continue
                     oid = o.get("id")
-                    if not oid or oid in self._pp_preview_done: continue
+                    if not oid: continue
                     try: opt = json.loads(o.get("opts") or "{}") or {}
                     except Exception: opt = {}
-                    if opt.get("preview_sent"): self._pp_preview_done.add(oid); continue
+                    if oid in self._pp_preview_done or opt.get("preview_sent"):
+                        # V2.73: 4x6 customer replied remove/yes (or original) after
+                        # the preview -> rebuild + resend the preview once per choice.
+                        if not self._pp_bg_changed(o):
+                            self._pp_preview_done.add(oid); continue
+                        self._pp_preview_done.discard(oid); self._pp_preview_tries[oid] = 0
                     if self._pp_preview_tries.get(oid, 0) >= 3: continue
                     self._pp_preview_tries[oid] = self._pp_preview_tries.get(oid, 0) + 1
                     try:
@@ -8376,6 +8413,20 @@ class Api:
             except Exception:
                 pass
 
+    def _pp_bg_changed(self, o):
+        """True when a 4x6 order has a customer bg choice newer than the preview sent."""
+        try:
+            import passport_sheet as _ps
+            if _ps.normalize_size(passport_size(o)) != "4x6":
+                return False
+            with open(os.path.join(app_dir(), "pp-bg-overrides.json"), encoding="utf-8") as fh:
+                ov = (json.load(fh) or {}).get(str(o.get("id")))
+            if not ov:
+                return False
+            return self._pp_bg_applied.get(o.get("id")) != (ov.get("at"), bool(ov.get("remove")))
+        except Exception:
+            return False
+
     def _pp_send_preview(self, o, opt):
         files = o.get("files") or []
         if not files: raise RuntimeError("no file on order")
@@ -8385,12 +8436,35 @@ class Api:
         try:
             src = os.path.join(tmp, "src_" + re.sub(r"[^A-Za-z0-9._-]", "_", str(files[0].get("name") or "photo.jpg")))
             download(self._cfg, files[0]["id"], src)
-            sheets = passport_sheets(src, max(1, int(o.get("copies") or 6)), tmp, self._cfg, self._wa.log, passport_size(o))
+            remove_bg = passport_bg_remove(o)
+            sheets = passport_sheets(src, max(1, int(o.get("copies") or 6)), tmp, self._cfg, self._wa.log, passport_size(o), remove_bg)
             if not sheets: raise RuntimeError("sheet build returned nothing")
             tok = o.get("token") or o.get("id")
-            cap = (f"🪪 *আপনার পাসপোর্ট শিটের প্রিভিউ*\nটোকেন: *#{tok}* · মোট {_money(o.get('amount') or 0)}\n"
-                   "ছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\nবদলাতে চাইলে *2* লিখুন · বাতিল *0*\n"
-                   "_This is your passport sheet preview. Reply 1 to confirm, 2 to change, 0 to cancel._")
+            try:
+                import passport_sheet as _ps
+                is_4x6 = _ps.normalize_size(passport_size(o)) == "4x6"
+            except Exception:
+                is_4x6 = passport_size(o) == "4x6"
+            if is_4x6:
+                # V2.73: tell the bot this chat may reply remove/yes/original,
+                # and remember which choice this preview shows.
+                self._wa.send_cmd("pp4x6", {"to": chat, "order": o.get("id"), "remove": remove_bg})
+                try:
+                    with open(os.path.join(app_dir(), "pp-bg-overrides.json"), encoding="utf-8") as fh:
+                        ov = (json.load(fh) or {}).get(str(o.get("id"))) or {}
+                    self._pp_bg_applied[o.get("id")] = (ov.get("at"), remove_bg)
+                except Exception:
+                    self._pp_bg_applied[o.get("id")] = (None, remove_bg)
+                bg_line = ("Background remove করা হয়েছে। Original background চাইলে *original* লিখুন।\n" if remove_bg
+                           else "Original background-ই রাখা হয়েছে। Background remove করতে চাইলে *remove* লিখুন।\n")
+                cap = (f"🪪 *আপনার ৪×৬ ফটোর প্রিভিউ*\nটোকেন: *#{tok}* · মোট {_money(o.get('amount') or 0)}\n"
+                       + bg_line +
+                       "ছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\nবদলাতে চাইলে *2* লিখুন · বাতিল *0*\n"
+                       "_This is your 4x6 photo preview. Reply remove to remove the background, 1 to confirm, 2 to change, 0 to cancel._")
+            else:
+                cap = (f"🪪 *আপনার পাসপোর্ট শিটের প্রিভিউ*\nটোকেন: *#{tok}* · মোট {_money(o.get('amount') or 0)}\n"
+                       "ছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\nবদলাতে চাইলে *2* লিখুন · বাতিল *0*\n"
+                       "_This is your passport sheet preview. Reply 1 to confirm, 2 to change, 0 to cancel._")
             if not self._wa.send_cmd("waimg", {"to": chat, "path": sheets[0], "caption": cap}):
                 raise RuntimeError("WhatsApp bot not running")
             time.sleep(2)   # let the image go out before the website unlocks confirmation

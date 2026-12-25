@@ -36,6 +36,12 @@ async function loadBaileys() {                         // dynamic import: works 
   return _B;
 }
 
+function isFreshAppend(ts, nowMs) {   // Baileys timestamp: seconds (number or Long-like)
+  const sec = Number(ts && typeof ts === 'object' ? (ts.low != null ? ts.low : ts.toNumber ? ts.toNumber() : NaN) : ts);
+  if (!isFinite(sec) || sec <= 0) return false;
+  const age = ((nowMs || Date.now()) / 1000) - sec;
+  return age >= -300 && age <= 900;
+}
 const digitsOf = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
 const fromJid = (jid) => String(jid || '').replace(/@s\.whatsapp\.net$/, '@c.us');                // Baileys -> the id style the bot already knows
 const toJid = (id) => { id = String(id || ''); if (/@c\.us$/.test(id)) return id.replace(/@c\.us$/, '@s.whatsapp.net'); return id.includes('@') ? id : digitsOf(id) + '@s.whatsapp.net'; };
@@ -97,8 +103,13 @@ class BaileysClient extends EventEmitter {
       }
     });
     sock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (sock !== this.sock || this._dead || type !== 'notify') return;
+      if (sock !== this.sock || this._dead) return;
+      // V2.73: 'append' = messages that arrived while the bot was offline/reconnecting.
+      // Dropping them lost customer files; accept only FRESH ones (<=15 min) so a
+      // history sync can never flood old orders. Message-id dedupe still applies.
+      if (type !== 'notify' && type !== 'append') return;
       for (const m of messages || []) {
+        if (type === 'append' && !isFreshAppend(m && m.messageTimestamp)) continue;
         let msg = null;
         try { msg = this._wrap(B, sock, m); } catch (e) { this.log('⚠️  could not read a message: ' + e.message); }
         if (msg) { this.sendSeen(msg).catch(() => {}); this.emit('message', msg); }   // v2.22: blue tick, async - never delays the reply
@@ -204,4 +215,4 @@ class BaileysClient extends EventEmitter {
   }
 }
 
-module.exports = { BaileysClient, MessageMedia };
+module.exports = { BaileysClient, MessageMedia, isFreshAppend };
