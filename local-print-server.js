@@ -92,7 +92,7 @@ process.on('uncaughtException', (e) => log('⚠️  error:', (e && e.message) ||
 
 // ---------------------------------------------------------------- website API
 async function api(method, p, opt = {}) {
-  const headers = { 'x-agent-key': CFG.key, ...(opt.json ? { 'content-type': 'application/json' } : {}) };
+  const headers = { 'x-agent-key': CFG.key, 'x-agent-id': 'windows', ...(opt.json ? { 'content-type': 'application/json' } : {}) };   // V2.74 Worker contract: this Agent identifies as windows
   const r = await fetch(`${CFG.site}/api/${p}`, { method, headers, body: opt.json ? JSON.stringify(opt.json) : opt.form, signal: AbortSignal.timeout(opt.timeout || 30000) });
   if (r.status === 401) throw new Error('Website rejected the AGENT_KEY – check config.env');
   return r;
@@ -330,7 +330,7 @@ async function postStatusInner(state, qr) {
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.73', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.74', wifi_send: wifiSend }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);
@@ -534,6 +534,7 @@ async function siteIncoming(meta, parts) {
   throw lastErr;
 }
 async function siteIncomingOnce(meta, parts) {
+  meta.agent = 'windows';   // V2.74 Worker contract: incoming POST identifies the Agent
   const form = new FormData();
   const counts = await Promise.all(parts.map(async (x) => {
     if (sniff(x.buf) !== 'pdf') return 1;
@@ -681,6 +682,16 @@ function batchCountText(n, failed) {
   let t = '✅ *' + bnNum(n) + 'টা ফাইল পাওয়া গেছে।*\n';
   if (failed) t += bnNum(failed) + 'টা ফাইল নামানো যায়নি — অনুগ্রহ করে সেগুলো আবার পাঠান।\n';
   t += 'অনুগ্রহ করে একটু অপেক্ষা করুন, অপশন আসছে।\n_' + n + ' file(s) received. Please wait, options are coming._';
+  return t;
+}
+// V2.74 CONTRACT: the Worker is the SOLE count-message sender. The Agent sends
+// NO count ack when the POST to the Worker succeeds (the Worker's reply carries
+// the count). Only when that POST fails does the Agent send ONE fallback ack
+// (count + resend request) so the customer is never left in silence.
+function batchFallbackText(n, failed) {
+  let t = '⚠️ *' + bnNum(n) + 'টা ফাইল পাওয়া গেছে, কিন্তু অর্ডারটি নেওয়া যায়নি।*\n';
+  if (failed) t += bnNum(failed) + 'টা ফাইল নামানোও যায়নি।\n';
+  t += 'অনুগ্রহ করে ফাইলগুলো আবার পাঠান।\n_' + n + ' file(s) received but the order could not be taken. Please send the files again._';
   return t;
 }
 // Dedupe ONLY the same send (same message id, thumbnail/full twin): keep the
@@ -887,7 +898,7 @@ const seenWaMsg = new Map();   // V2.51 dedupe: message id -> ts (survives recon
 const chains = new Map();   // per-chat queue: one customer's slow file never blocks another customer
 
 async function forwardWa(msg, number, name, text, parts) {
-  const meta = { channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [], msg_id: (msg._key && msg._key.id) || '' };
+  const meta = { agent: 'windows', channel: 'whatsapp', from: number, chat: msg.from, name: safeName(name), text, files: [], msg_id: (msg._key && msg._key.id) || '' };
   let j;
   try { j = await siteIncoming(meta, parts); }
   catch (e) { log('⚠️ whatsapp order failed: ' + e.message); try { await waClient.sendMessage(msg.from, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলটি আবার পাঠান।\n_Sorry, the order could not be taken. Please send the file again._'); } catch {} return; }
@@ -906,15 +917,14 @@ async function forwardWaBatch(chat, batch) {
   if (WS.closed) return false;
   const items = batch.items, first = items[0];
   const parts = items.flatMap((it) => it.parts || []);
-  try { await waClient.sendMessage(chat, batchCountText(items.length, batch.failed)); }
-  catch (e) { log('⚠️  count ack failed: ' + e.message); }
-  log('📥 whatsapp batch: ' + items.length + ' file(s) from one customer, one count ack, forwarding together');
+  // V2.74: no Agent count ack on success - Worker is sole count sender.
+  log('📥 whatsapp batch: ' + items.length + ' file(s) from one customer, forwarding together (Worker sends the count)');
   const caption = (items.find((it) => it.text) || {}).text || '';
-  const meta = { channel: 'whatsapp', from: first.number, chat, name: safeName(first.name), text: caption, files: [],
+  const meta = { agent: 'windows', channel: 'whatsapp', from: first.number, chat, name: safeName(first.name), text: caption, files: [],
     msg_id: first.msgId || '', msg_ids: items.map((it) => it.msgId || ''), batch_count: items.length };
   let j;
   try { j = await siteIncoming(meta, parts); }
-  catch (e) { log('⚠️ whatsapp batch order failed: ' + e.message); try { await waClient.sendMessage(chat, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলগুলো আবার পাঠান।\n_Sorry, the order could not be taken. Please send the files again._'); } catch {} return true; }
+  catch (e) { log('⚠️ whatsapp batch order failed: ' + e.message); try { await waClient.sendMessage(chat, batchFallbackText(items.length, batch.failed)); } catch {} return true; }
   log(`💬 ${first.number} [${items.length} file(s)] -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
   for (const p of parts) if (p.sigNote) { try { await waClient.sendMessage(chat, p.sigNote); } catch {} }
@@ -1096,15 +1106,11 @@ let ownerDocsBusy = false;
 // website WhatsApps the customer "হয়ে গেছে" + tracking. Runs even if Telegram is
 // off; Telegram delivery is then simply skipped.
 const portalAutoDone = new Set();
-async function portalAutoForBundle(d, files) {
-  if (d.kind !== 'cert' || portalAutoDone.has(d.id)) return;
-  portalAutoDone.add(d.id);
-  // V2.50: portal-auto inlined - release zip pack list in workflow does not
-  // include portal-auto.js yet (connector cannot edit workflow files, 403),
-  // so require('./portal-auto') failed on Rajesh PC. Keep in sync with portal-auto.js.
-  const pa = (() => {
-'use strict';
-/* Rajesh Shop Portal Auto (V2.60 form-detect fix; V2.59 live-flow: classify front/back/photo, mobile verification, income random, village fallback) (V2.49) — TRUE automatic form fill on the shop PC.
+// V2.74: portal-auto inlined as makePortalAuto() (release zip pack list may
+// not include portal-auto.js; keep portal-auto.js in sync - it is generated
+// from this same body). A throw here is caught and alerted truthfully.
+function makePortalAuto() {
+/* Rajesh Shop Portal Auto (V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -1265,6 +1271,70 @@ if(true){
 return JSON.stringify({filled:filled,total:__total,form:__form,otp:__otp});}catch(e){return JSON.stringify({filled:0,total:0,form:false,otp:false,err:String(e&&e.message||e)});}})()`;
 }
 
+// ---------- V2.74 bundle gate helpers (pure, unit-tested with dummy data) ----------
+// Dedupe a bundle ONLY by identical bytes or the same message/file id (the
+// thumbnail/full twin of one send). Perceptual similarity must NEVER drop a
+// page: front and back look similar, and a 6-image bundle with duplicate
+// copies must collapse to the distinct files, not lose a side.
+function dedupeBundleFiles(files, logFn) {
+  const crypto = require('crypto');
+  const keep = [], seenHash = new Map(), seenId = new Map(); let dropped = 0;
+  for (const f of files || []) {
+    if (!f || !f.buf || !f.buf.length) continue;
+    const hash = crypto.createHash('sha256').update(f.buf).digest('hex');
+    const id = String(f.msg_id || f.msgId || f.id || '');
+    const dupAt = seenHash.has(hash) ? seenHash.get(hash) : (id && seenId.has(id) ? seenId.get(id) : -1);
+    if (dupAt >= 0) {
+      dropped++;
+      if (f.buf.length > keep[dupAt].buf.length) { keep[dupAt] = f; seenHash.set(hash, dupAt); }
+      if (logFn) logFn('♻️ bundle duplicate dropped (identical bytes/message id, kept larger): ' + (f.name || 'file'));
+      continue;
+    }
+    seenHash.set(hash, keep.length); if (id) seenId.set(id, keep.length);
+    keep.push(f);
+  }
+  return { files: keep, dropped };
+}
+// Classification gate: exactly one front + one back + one photo, a role for
+// EVERY image, and a read name. Anything else is incomplete/ambiguous and the
+// bundle must STOP (owner alert naming missing/extra) - never slice first-two.
+function classifyGate(images, ocr) {
+  const roles = ocr && Array.isArray(ocr.roles) ? ocr.roles.map((r) => String(r || '').toLowerCase().trim()) : [];
+  const counts = { front: 0, back: 0, photo: 0, other: 0, unknown: 0 };
+  for (const r of roles) { if (counts[r] != null) counts[r]++; else counts.unknown++; }
+  const missing = [], extra = [];
+  for (const r of ['front', 'back', 'photo']) {
+    if (!counts[r]) missing.push(r);
+    if (counts[r] > 1) extra.push(r + ' x' + counts[r]);
+  }
+  if (counts.other) extra.push('other x' + counts.other);
+  if (counts.unknown) extra.push('unclassified x' + counts.unknown);
+  if (roles.length !== (images || []).length) extra.push('roles for ' + roles.length + ' of ' + (images || []).length + ' image(s)');
+  const name = String((ocr && ocr.name) || '').trim();
+  if (!name) missing.push('name (OCR)');
+  const ok = !missing.length && !extra.length;
+  const pick = (r) => (images || [])[roles.indexOf(r)] || null;
+  return { ok, missing, extra, roles, counts, name,
+    ordered: ok ? { front: pick('front'), back: pick('back'), photo: pick('photo') } : null };
+}
+// Crop tightness: a near-full-frame box means the card was not really found
+// (uncropped photo would go into the PDF). Reject it and retry another route.
+function validateCropBox(b) {
+  if (!b || !(b.w > 0.25) || !(b.h > 0.15) || b.x < 0 || b.y < 0 || b.x + b.w > 1.02 || b.y + b.h > 1.02)
+    return { ok: false, reason: 'invalid bbox' };
+  if (b.w >= 0.97 && b.h >= 0.92) return { ok: false, reason: 'near-full-frame bbox (card not tightly found)' };
+  if (b.w * b.h >= 0.95) return { ok: false, reason: 'near-full-frame bbox area' };
+  return { ok: true, reason: '' };
+}
+function cleanChildEnv(env) {
+  // Same clean-env rule as passport_sheet.py _clean_env(): a frozen/PyInstaller
+  // parent must not poison a system Python child (python3xx.dll conflict).
+  const out = { ...(env || process.env) };
+  for (const k of Object.keys(out))
+    if (['PYTHONHOME','PYTHONPATH','PYTHONSTARTUP','PYTHONEXECUTABLE','PYTHONPLATLIBDIR','TCL_LIBRARY','TK_LIBRARY','_MEIPASS2'].includes(k) || k.startsWith('_PYI')) delete out[k];
+  return out;
+}
+
 // ---------- Aadhaar front+back -> ONE upload PDF (front top, back bottom, A4) ----------
 async function shrinkImage(buf, mime, maxDim, quality) {
   try {
@@ -1276,38 +1346,43 @@ async function shrinkImage(buf, mime, maxDim, quality) {
     return { buf: c.toBuffer('image/jpeg', quality || 82), mime: 'image/jpeg' };
   } catch { return { buf, mime }; }
 }
-// Owner rule 2026-12-23 17:06: certificate photo background auto-removed
-// (white bg, same rembg as passport flow) before <100KB compress + upload.
-// Fail-open: if rembg/python is unavailable the original photo is used.
-function removeBgWhite(buf) {
+// Owner rule 2026-12-23 17:06 + V2.74: certificate photo background removed
+// (white bg) FIRST, through the SAME passport_sheet.py ensure_rembg route as
+// the passport flow (clean env, system-Python discovery, one-time install,
+// remove.bg fallback) via its --cert-photo-filter mode. Returns null on any
+// failure - the caller must alert the owner and must NOT silently upload the
+// original photo as if it were processed.
+function removeBgWhite(buf, opts) {
+  opts = opts || {};
   return new Promise((resolve) => {
     const { spawn } = require('child_process');
-    const code = "from rembg import remove,new_session;import sys;sys.stdout.buffer.write(remove(sys.stdin.buffer.read(),session=new_session('u2net')))";
-    const tries = process.platform === 'win32' ? [['python', ['-c', code]], ['py', ['-3', '-c', code]]] : [['python3', ['-c', code]], ['python', ['-c', code]]];
+    const scriptCands = [opts.scriptPath, process.env.PASSPORT_SHEET_PATH,
+      path.join(__dirname, 'passport_sheet.py'), path.join(process.cwd(), 'passport_sheet.py')].filter(Boolean);
+    const script = scriptCands.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
+    if (!script) { log('⚠️ photo background-remove: passport_sheet.py not found next to the Agent - cannot use the ensure_rembg route'); return resolve(null); }
+    const tries = opts.pythonTries || (process.platform === 'win32'
+      ? [['py', ['-3.12']], ['py', ['-3.11']], ['py', ['-3.10']], ['py', ['-3.13']], ['py', ['-3']], ['python', []], ['python3', []]]
+      : [['python3', []], ['python', []]]);
     let i = 0;
     const attempt = () => {
-      if (i >= tries.length) { log('⚠️ photo background-remove unavailable on this PC — original photo used'); return resolve(null); }
-      const [cmd, args] = tries[i++];
-      let out = [], err = '', done = false;
-      let child;
-      try { child = spawn(cmd, args, { windowsHide: true }); } catch { return attempt(); }
-      const timer = setTimeout(() => { try { child.kill(); } catch {} if (!done) { done = true; attempt(); } }, 240000);
+      if (i >= tries.length) { log('⚠️ photo background-remove unavailable (no Python/rembg route worked) - original photo NOT used as processed'); return resolve(null); }
+      const [cmd, pre] = tries[i++];
+      let out = [], err = '', done = false, child;
+      try { child = spawn(cmd, [...pre, script, '--cert-photo-filter'], { windowsHide: true, env: cleanChildEnv() }); }
+      catch { return attempt(); }
+      const timer = setTimeout(() => { try { child.kill(); } catch {} if (!done) { done = true; attempt(); } }, opts.timeoutMs || 300000);
       child.stdout.on('data', (d) => out.push(d));
       child.stderr.on('data', (d) => { err += d; });
       child.on('error', () => { clearTimeout(timer); if (!done) { done = true; attempt(); } });
-      child.on('close', async (rc) => {
+      child.on('close', (rc) => {
         clearTimeout(timer); if (done) return; done = true;
-        const png = Buffer.concat(out);
-        if (rc !== 0 || png.length < 1000) return attempt(); // silent: next interpreter (e.g. py launcher missing)
-        try {
-          const { createCanvas, loadImage } = require('@napi-rs/canvas');
-          const img = await loadImage(png);
-          const c = createCanvas(img.width, img.height);
-          const x = c.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height);
-          x.drawImage(img, 0, 0);
-          log('📜 Certificate photo background removed (white bg, rembg)');
-          resolve({ buf: c.toBuffer('image/jpeg', 90), mime: 'image/jpeg' });
-        } catch (e) { log('⚠️ photo white-bg composite failed: ' + e.message); resolve(null); }
+        const jpg = Buffer.concat(out);
+        if (rc !== 0 || jpg.length < 500) {
+          log('⚠️ photo background-remove via passport_sheet.py failed (' + cmd + ' rc=' + rc + ')' + (err ? ': ' + err.trim().slice(-200) : ''));
+          return attempt();
+        }
+        log('📜 Certificate photo background removed (white bg, passport_sheet ensure_rembg route)');
+        resolve({ buf: jpg, mime: 'image/jpeg', method: 'passport_sheet' });
       });
       child.stdin.on('error', () => {});
       child.stdin.end(buf);
@@ -1315,50 +1390,121 @@ function removeBgWhite(buf) {
     attempt();
   });
 }
-// Owner rule 2026-12-23: portal photo must be UNDER 100 KB.
+// Owner rule 2026-12-23: portal photo must be UNDER 100 KB. V2.74: hard-verify
+// - if no step gets under the limit this THROWS instead of returning an
+// oversize photo that the portal would reject.
 async function compressPhotoUnder100KB(buf, mime) {
   if (buf && buf.length < 100 * 1024 && /jpe?g/i.test(mime || '')) return { buf, mime: 'image/jpeg' };
-  for (const [dim, q] of [[900,86],[760,82],[640,78],[540,74],[460,70],[400,64],[340,58],[300,52],[260,46]]) {
+  for (const [dim, q] of [[900,86],[760,82],[640,78],[540,74],[460,70],[400,64],[340,58],[300,52],[260,46],[220,42],[180,38],[150,34]]) {
     const r = await shrinkImage(buf, mime, dim, q);
-    if (r.buf.length < 98 * 1024) return r;
+    if (r.buf.length < 100 * 1024 && /jpe?g/i.test(r.mime || '')) return r;
   }
-  return shrinkImage(buf, mime, 220, 42);
+  throw new Error('photo could not be compressed under 100 KB');
 }
 
-async function cropCard(buf,mime){ // V2.54 Gemini vision bbox first (key from Settings/config only), local crop fallback
- try{ if(CFG.geminiKey){ const {createCanvas,loadImage}=require('@napi-rs/canvas'); const img0=await loadImage(buf);
-  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(CFG.geminiModel||'gemini-flash-lite-latest')+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':CFG.geminiKey},body:JSON.stringify({contents:[{role:'user',parts:[{text:'Find the ID card rectangle in this photo. Reply ONLY JSON {"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height, tight around card edges only. If no card, {"x":0,"y":0,"w":0,"h":0}.'},{inlineData:{mimeType:mime,data:buf.toString('base64')}}]}],generationConfig:{maxOutputTokens:100}}),signal:AbortSignal.timeout(45000)});
-  if(r.ok){const j=await r.json();const ans=((((j.candidates||[])[0]||{}).content||{}).parts||[]).map(x=>x.text||'').join('');const m=/\{[\s\S]*\}/.exec(ans);const b=m?JSON.parse(m[0]):null;
-   if(b&&b.w>.25&&b.h>.15&&b.x>=0&&b.y>=0&&b.x+b.w<=1.02&&b.y+b.h<=1.02){const ow=Math.round(b.w*img0.width),oh=Math.round(b.h*img0.height);const o=createCanvas(ow,oh);o.getContext('2d').drawImage(img0,b.x*img0.width,b.y*img0.height,ow,oh,0,0,ow,oh);log('📜 Aadhaar card auto-cropped (Gemini)');return {buf:o.toBuffer('image/jpeg',88),mime:'image/jpeg'};}} } }catch(e){log('⚠️ Gemini crop failed, local crop: '+e.message);}
- try{const {createCanvas,loadImage}=require('@napi-rs/canvas');const img=await loadImage(buf);
- const W=Math.min(800,img.width),H=Math.max(1,Math.round(img.height*W/img.width));const c=createCanvas(W,H),x=c.getContext('2d');x.drawImage(img,0,0,W,H);
- const d=x.getImageData(0,0,W,H).data;const corner=(cx,cy)=>{const i=(cy*W+cx)*4;return[d[i],d[i+1],d[i+2]];};
- const cs=[corner(2,2),corner(W-3,2),corner(2,H-3),corner(W-3,H-3)];
- let minX=W,minY=H,maxX=0,maxY=0,cnt=0;
- for(let yy=0;yy<H;yy+=2)for(let xx=0;xx<W;xx+=2){const i=(yy*W+xx)*4;const dist=Math.min(...cs.map(k=>Math.abs(d[i]-k[0])+Math.abs(d[i+1]-k[1])+Math.abs(d[i+2]-k[2])));
-  if(dist>70){cnt++;if(xx<minX)minX=xx;if(xx>maxX)maxX=xx;if(yy<minY)minY=yy;if(yy>maxY)maxY=yy;}}
- if(!cnt||maxX-minX<W*.3||maxY-minY<H*.2) return {buf,mime};
- const pad=8;minX=Math.max(0,minX-pad);minY=Math.max(0,minY-pad);maxX=Math.min(W-1,maxX+pad);maxY=Math.min(H-1,maxY+pad);
- // enforce card aspect 85.6/53.98 by expanding shorter side
- let bw=maxX-minX,bh=maxY-minY;const R=85.6/53.98;
- if(bw/bh<R){const nw=bh*R;minX=Math.max(0,minX-(nw-bw)/2);bw=Math.min(W-minX,nw);}else{const nh=bw/R;minY=Math.max(0,minY-(nh-bh)/2);bh=Math.min(H-minY,nh);}
- const sx=img.width/W,sy=img.height/H;const ow=Math.round(bw*sx),oh=Math.round(bh*sy);
- const o=createCanvas(ow,oh);o.getContext('2d').drawImage(img,minX*sx,minY*sy,bw*sx,bh*sy,0,0,ow,oh);
- return {buf:o.toBuffer('image/jpeg',88),mime:'image/jpeg'};}catch{return {buf,mime};}}
-async function combineAadhaarPdf(images) {
-  const imgs = (images || []).filter((i) => i && i.buf && i.buf.length).slice(0, 2);   // front, back
-  if (!imgs.length) return null;
+async function cropWithBox(buf, b) {
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const img = await loadImage(buf);
+  const x0 = Math.max(0, Math.round(b.x * img.width)), y0 = Math.max(0, Math.round(b.y * img.height));
+  const ow = Math.max(1, Math.min(img.width - x0, Math.round(b.w * img.width)));
+  const oh = Math.max(1, Math.min(img.height - y0, Math.round(b.h * img.height)));
+  const o = createCanvas(ow, oh);
+  o.getContext('2d').drawImage(img, x0, y0, ow, oh, 0, 0, ow, oh);
+  return { buf: o.toBuffer('image/jpeg', 88), mime: 'image/jpeg' };
+}
+// Local (no-AI) card crop. Returns {buf,mime,bbox} or null when no tight card
+// rectangle is found; the caller validates tightness either way.
+async function localCropCard(buf, mime) {
+  try {
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(buf);
+    const W = Math.min(800, img.width), H = Math.max(1, Math.round(img.height * W / img.width));
+    const c = createCanvas(W, H), x = c.getContext('2d'); x.drawImage(img, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data;
+    const corner = (cx, cy) => { const i = (cy * W + cx) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+    const cs = [corner(2, 2), corner(W - 3, 2), corner(2, H - 3), corner(W - 3, H - 3)];
+    let minX = W, minY = H, maxX = 0, maxY = 0, cnt = 0;
+    for (let yy = 0; yy < H; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+      const i = (yy * W + xx) * 4;
+      const dist = Math.min(...cs.map((k) => Math.abs(d[i] - k[0]) + Math.abs(d[i + 1] - k[1]) + Math.abs(d[i + 2] - k[2])));
+      if (dist > 70) { cnt++; if (xx < minX) minX = xx; if (xx > maxX) maxX = xx; if (yy < minY) minY = yy; if (yy > maxY) maxY = yy; }
+    }
+    if (!cnt || maxX - minX < W * .3 || maxY - minY < H * .2) return null;
+    const pad = 8; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+    maxX = Math.min(W - 1, maxX + pad); maxY = Math.min(H - 1, maxY + pad);
+    let bw = maxX - minX, bh = maxY - minY; const R = 85.6 / 53.98;   // card aspect
+    if (bw / bh < R) { const nw = bh * R; minX = Math.max(0, minX - (nw - bw) / 2); bw = Math.min(W - minX, nw); }
+    else { const nh = bw / R; minY = Math.max(0, minY - (nh - bh) / 2); bh = Math.min(H - minY, nh); }
+    const bbox = { x: minX / W, y: minY / H, w: bw / W, h: bh / H };
+    const cropped = await cropWithBox(buf, bbox);
+    return { ...cropped, bbox };
+  } catch { return null; }
+}
+// V2.74 crop: downscale before the Gemini bbox call (JSON mode), log
+// path+bbox, validate tightness. A near-full-frame/invalid Gemini box retries
+// the local crop (and vice versa); if neither is tight, the best available
+// crop is used but FLAGGED so the owner is alerted - never silently uncropped.
+async function cropCard(buf, mime, opts) {
+  opts = opts || {};
+  const label = opts.label || opts.path || 'card';
+  const geminiKey = opts.geminiKey != null ? opts.geminiKey : CFG.geminiKey;
+  const fetchImpl = opts.fetchImpl || fetch;
+  let geminiBest = null, geminiWhy = '';
+  if (geminiKey) {
+    const models = [...new Set([opts.model || CFG.geminiModel, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
+    const small = await shrinkImage(buf, mime, 1024, 80);   // downscale before bbox call
+    for (const mdl of models) {
+      try {
+        const r = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(mdl) + ':generateContent', {
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [
+            { text: 'Find the ID card rectangle in this photo. Reply ONLY JSON {"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height, tight around card edges only. If no card, {"x":0,"y":0,"w":0,"h":0}.' },
+            { inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } }] }],
+            generationConfig: { maxOutputTokens: 100, responseMimeType: 'application/json' } }),
+          signal: AbortSignal.timeout(45000) });
+        if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
+        const j = await r.json();
+        const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
+        const b = parseOcrJson(ans);
+        const v = validateCropBox(b);
+        log('📜 crop ' + label + ' gemini[' + mdl + '] bbox=' + JSON.stringify(b) + (v.ok ? '' : ' REJECTED: ' + v.reason));
+        if (v.ok) { const c = await cropWithBox(buf, b); return { ...c, bbox: b, source: 'gemini', flagged: false }; }
+        geminiWhy = v.reason;
+        if (b && b.w > 0 && b.h > 0 && !geminiBest) { try { geminiBest = { ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }; } catch {} }
+        break;   // a answered-but-untight box: retry local/other, not more models
+      } catch (e) { geminiWhy = e.message; log('⚠️ Gemini crop failed [' + mdl + '] ' + label + ': ' + e.message); }
+    }
+  }
+  const local = await localCropCard(buf, mime);
+  if (local) {
+    const v = validateCropBox(local.bbox);
+    log('📜 crop ' + label + ' local bbox=' + JSON.stringify(local.bbox) + (v.ok ? '' : ' REJECTED: ' + v.reason));
+    if (v.ok) return { ...local, source: 'local', flagged: false };
+    if (!geminiBest) geminiBest = { ...local, source: 'local' };
+    geminiWhy = geminiWhy || v.reason;
+  } else log('📜 crop ' + label + ' local: no tight card rectangle found');
+  const best = geminiBest || { buf, mime, bbox: { x: 0, y: 0, w: 1, h: 1 }, source: 'original' };
+  log('⚠️ crop ' + label + ' FLAGGED (' + (geminiWhy || 'no tight crop') + ') - best available (' + best.source + ') used, owner must check');
+  return { ...best, flagged: true, reason: geminiWhy || 'no tight crop found' };
+}
+// Exactly front+back (gate-checked by the caller) -> ONE A4 PDF, front top,
+// back bottom, hard-verified under 2 MB. Returns {buf, crops, flagged} or
+// null. Never slices a longer list down to the first two.
+async function combineAadhaarPdf(images, opts) {
+  opts = opts || {};
+  const imgs = (images || []).filter((i) => i && i.buf && i.buf.length);
+  if (imgs.length !== 2) { log('⚠️ Aadhaar PDF combine refused: need exactly front+back, got ' + imgs.length + ' image(s)'); return null; }
+  const labels = opts.labels || ['front', 'back'];
   const cropped = [];
-  for (const im of imgs) cropped.push(await cropCard(im.buf, im.mime));
+  for (let i = 0; i < 2; i++)
+    cropped.push(await cropCard(imgs[i].buf, imgs[i].mime, { ...opts, label: (imgs[i].path || imgs[i].name || labels[i]) + ' (' + labels[i] + ')' }));
   const { PDFDocument } = require('pdf-lib');
-  // Owner rule 2026-12-23: supporting document PDF must be UNDER 2 MB.
-  for (const [dim, q] of [[1600,82],[1400,78],[1200,72],[1000,66],[850,60],[700,54],[600,48]]) {
+  for (const [dim, q] of [[1600,82],[1400,78],[1200,72],[1000,66],[850,60],[700,54],[600,48],[500,42]]) {
     const pdf = await PDFDocument.create();
-    const [pw, ph] = [595.28, 841.89];                       // A4
+    const [pw, ph] = [595.28, 841.89];
     const page = pdf.addPage([pw, ph]);
-    const slots = cropped.length === 1 ? [[36, 36, pw - 72, ph - 72]]
-      : [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];   // front top, back bottom
-    for (let i = 0; i < cropped.length; i++) {
+    const slots = [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];
+    for (let i = 0; i < 2; i++) {
       const s = await shrinkImage(cropped[i].buf, cropped[i].mime, dim, q);
       const img = /png/i.test(s.mime) ? await pdf.embedPng(s.buf) : await pdf.embedJpg(s.buf);
       const [x, y, w, h] = slots[i];
@@ -1366,32 +1512,49 @@ async function combineAadhaarPdf(images) {
       page.drawImage(img, { x: x + (w - img.width * k) / 2, y: y + (h - img.height * k) / 2, width: img.width * k, height: img.height * k });
     }
     const out = Buffer.from(await pdf.save());
-    if (out.length < 1950 * 1024) return out;
+    if (out.length < 2 * 1024 * 1024)
+      return { buf: out, crops: cropped.map((c) => ({ bbox: c.bbox, source: c.source, flagged: !!c.flagged, reason: c.reason || '' })),
+               flagged: cropped.some((c) => c.flagged) };
   }
+  log('⚠️ Aadhaar PDF still >=2 MB after compression - not uploaded');
   return null;
 }
 
-// ---------- OCR via Gemini vision (optional; no key -> notes/mobile only) ----------
-async function ocrAadhaar(geminiKey, model, images, log) {
-  if (!geminiKey || !images.length) return {};
-  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front" (Aadhaar front: photo+name+DOB+number), "back" (Aadhaar back: address), "photo" (passport/person photo, no card), or "other". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images. Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
-  for (const im of images.slice(0, 4)) parts.push({ inlineData: { mimeType: im.mime, data: im.buf.toString('base64') } });
-  const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
+// ---------- OCR via Gemini vision (V2.74: ALL images, downscaled, JSON mode,
+// retry next model when the name is empty; log model+roles, never full number) ----------
+async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
+  opts = opts || {};
+  const lg = logFn || log;
+  if (!geminiKey || !images || !images.length) return {};
+  const fetchImpl = opts.fetchImpl || fetch;
+  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front" (Aadhaar front: photo+name+DOB+number), "back" (Aadhaar back: address), "photo" (passport/person photo, no card), or "other". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
+  for (const im of images) {   // ALL images - a 6-image duplicate bundle is classified whole
+    const small = await shrinkImage(im.buf, im.mime, 1024, 80);   // downscale for Gemini
+    parts.push({ inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } });
+  }
+  const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash'].filter(Boolean))];
+  let best = null;
   for (const mdl of models) {
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent`, {
+      const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
-        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { maxOutputTokens: 600 } }),
+        body: JSON.stringify({ contents: [{ role: 'user', parts }],
+          generationConfig: { maxOutputTokens: 800, responseMimeType: 'application/json' } }),
         signal: AbortSignal.timeout(60000),
       });
       if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
       const j = await r.json();
       const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
       const data = parseOcrJson(ans);
-      if (data.name || (data.roles&&data.roles.length)) { log('📜 Aadhaar OCR done: ' + (data.name||'') + ' roles=' + JSON.stringify(data.roles||[]) + ' ' + ' (****' + (data.aadhaar_last4 || '????') + ')'); return data; }
-    } catch (e) { log('⚠️ Aadhaar OCR failed [' + mdl + ']: ' + e.message); }
+      data._model = mdl;
+      const rolesOk = Array.isArray(data.roles) && data.roles.length === images.length;
+      lg('📜 Aadhaar OCR [' + mdl + '] name=' + (data.name ? 'read' : 'EMPTY') + ' roles=' + JSON.stringify(data.roles || []) + ' (****' + (data.aadhaar_last4 || '????') + ')');
+      if (data.name && rolesOk) return data;
+      if (!best || (data.name && !best.name) || (rolesOk && !(Array.isArray(best.roles) && best.roles.length === images.length))) best = data;
+      lg('⚠️ Aadhaar OCR [' + mdl + '] incomplete (' + (!data.name ? 'name empty' : 'roles mismatch') + ') - trying next model');
+    } catch (e) { lg('⚠️ Aadhaar OCR failed [' + mdl + ']: ' + e.message); }
   }
-  return {};
+  return best || {};
 }
 
 // ---------- CDP: drive the PC's own Chrome/Edge, fill as pages change ----------
@@ -1436,123 +1599,285 @@ function cdpCall(wsUrl,customer){return new Promise(res=>{let done=false;const f
  ws.onmessage=ev=>{try{const j=JSON.parse(String(ev.data));if(pending[j.id]){pending[j.id](j);delete pending[j.id];}}catch{}};
  ws.onerror=()=>fin(null);});}
 async function cdpUpload(wsUrl,customer){ const n=await cdpCall(wsUrl,customer);
- if(n)log('📜 Portal upload: '+n+' file field(s) set (photo <100KB, Aadhaar PDF <2MB)'); }
-// Opens the portal and keeps autofilling for up to 30 minutes (login/service/form
-// pages included). Calls onTracking(tracking) once if a success number appears.
-async function openPortalAndFill({ browser, profileDir, customer, log, onTracking }) {
-  if (!browser) { log('⚠️ Portal auto-fill: Chrome/Edge not found on this PC'); return false; }
-  fs.mkdirSync(profileDir, { recursive: true });
+ if(n)log('📜 Portal upload: '+n+' file field(s) set (photo <100KB, Aadhaar PDF <2MB)'); return n||0; }
+// Opens the portal and keeps autofilling (login/service/form pages included).
+// V2.74 truthfulness: events via onEvent - 'opened' (browser spawned),
+// 'cdp-ok' (portal target seen + eval answered), 'form-detected',
+// 'form-filled' {filled,total} ONLY when the form is detected and fields were
+// actually filled, 'otp', 'tracking', 'failed' {reason}. Returns false when
+// the browser is missing, spawn fails, or CDP never answers within cdpFailMs
+// (default 60 s) - it does not claim success after a silent 30-minute loop.
+// Captcha/OTP/Submit stay manual. opts are injectable for dummy tests.
+async function openPortalAndFill({ browser, profileDir, customer, log: logFn, onTracking, onEvent, deadlineMs, cdpFailMs, pollMs, spawnImpl, targetsImpl, evalImpl, uploadImpl }) {
+  const lg = logFn || log;
+  const ev = (type, extra) => { try { if (onEvent) onEvent({ type, ...(extra || {}) }); } catch {} };
+  if (!browser) { lg('⚠️ Portal auto-fill: Chrome/Edge not found on this PC'); ev('failed', { reason: 'Chrome/Edge not found on this PC' }); return false; }
+  try { fs.mkdirSync(profileDir, { recursive: true }); } catch {}
   const args = [`--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profileDir}`,
     '--no-first-run', '--no-default-browser-check', PORTAL_URL];
-  try { spawn(browser, args, { detached: true, stdio: 'ignore' }).unref(); }
-  catch (e) { log('⚠️ Portal auto-fill: browser did not start: ' + e.message); return false; }
-  log('📜 Portal opened on this PC (wbpms.in/citizen) — form will fill itself; captcha/OTP/Submit are yours');
+  let child = null, spawnError = '';
+  try {
+    child = (spawnImpl || spawn)(browser, args, { detached: true, stdio: 'ignore' });
+    if (child && child.on) child.on('error', (e) => { spawnError = e.message; });
+    if (child && child.unref) child.unref();
+  } catch (e) { lg('⚠️ Portal auto-fill: browser did not start: ' + e.message); ev('failed', { reason: 'browser did not start: ' + e.message }); return false; }
+  lg('📜 Portal browser opening (wbpms.in/citizen) - waiting for the page; login/captcha/OTP/Submit are yours');
+  ev('opened', {});
   const script = fillScript(customer);
-  const deadline = Date.now() + 30 * 60000;
-  let announced = false, trackingSent = false, otpAnnounced = false, formAnnounced = false, lastTotal = 0;
+  const start = Date.now();
+  const deadline = start + (deadlineMs != null ? deadlineMs : 30 * 60000);
+  const cdpDeadline = start + (cdpFailMs != null ? cdpFailMs : 60000);
+  let cdpOk = false, trackingSent = false, otpAnnounced = false, formAnnounced = false, filledAnnounced = false, lastTotal = 0;
   while (Date.now() < deadline) {
-    await sleep(2500);
+    await sleep(pollMs != null ? pollMs : 2500);
+    if (spawnError) { lg('⚠️ Portal auto-fill: browser failed to start: ' + spawnError); ev('failed', { reason: 'browser failed to start: ' + spawnError }); return false; }
     let targets = [];
-    try { targets = await cdpTargets(); } catch { continue; }
-    for (const t of targets) {
+    try { targets = await (targetsImpl ? targetsImpl() : cdpTargets()); } catch { targets = []; }
+    for (const t of targets || []) {
       if (t.type !== 'page' || !/wbpms\.in/i.test(t.url || '') || !t.webSocketDebuggerUrl) continue;
-      const raw = await cdpEval(t.webSocketDebuggerUrl, script);
+      const raw = evalImpl ? await evalImpl(t.webSocketDebuggerUrl, script) : await cdpEval(t.webSocketDebuggerUrl, script);
       let st = null; try { st = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch {}
-      if (raw === null && !announced) { announced = true; log('⚠️ Portal CDP eval failed (WebSocket?) — Node ' + process.version); }
-      if (st && st.otp && !otpAnnounced) { otpAnnounced = true; log('📜 Portal OTP screen reached — Rajesh, OTP নিজে বসান; form খুললেই বাকিটা নিজে ভরবে'); }
-      if (st && st.form) {
-        if (!formAnnounced) { formAnnounced = true; log('📜 Portal certificate form detected — auto-filling all fields'); }
-        if ((customer._pdf || customer._photo)) { try { await cdpUpload(t.webSocketDebuggerUrl, customer); } catch {} }
-        if (st.total > lastTotal) { lastTotal = st.total; log('📜 Portal form auto-filled: ' + st.total + ' field(s) so far, green marks — please check, then captcha/OTP/Submit yourself'); }
+      if (raw == null || !st) continue;
+      if (!cdpOk) { cdpOk = true; lg('📜 Portal page reached (CDP ok) - login করুন, certificate form খুললেই field ভরবে'); ev('cdp-ok', {}); }
+      if (st.otp && !otpAnnounced) { otpAnnounced = true; lg('📜 Portal OTP screen reached — Rajesh, OTP নিজে বসান; form খুললেই বাকিটা নিজে ভরবে'); ev('otp', {}); }
+      if (st.form) {
+        if (!formAnnounced) { formAnnounced = true; lg('📜 Portal certificate form detected — auto-filling'); ev('form-detected', {}); }
+        if (customer._pdf || customer._photo) {
+          try { if (uploadImpl) await uploadImpl(t.webSocketDebuggerUrl, customer); else await cdpUpload(t.webSocketDebuggerUrl, customer); } catch {}
+        }
+        if (st.total > lastTotal) {
+          lastTotal = st.total;
+          lg('📜 Portal form auto-filled: ' + st.total + ' field(s) so far, green marks — please check, then captcha/OTP/Submit yourself');
+          ev('form-filled', { filled: st.filled || 0, total: st.total });
+          filledAnnounced = true;
+        }
       }
       if (!trackingSent && onTracking) {
-        const txt = await cdpEval(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""');
+        const txt = evalImpl ? await evalImpl(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""')
+                             : await cdpEval(t.webSocketDebuggerUrl, 'document.body?document.body.innerText.slice(0,6000):""');
         const track = findTracking(txt);
-        if (track) { trackingSent = true; log('📜 Portal success — tracking number noted: ' + track); try { await onTracking(track); } catch (e) { log('⚠️ tracking save failed: ' + e.message); } }
+        if (track) { trackingSent = true; lg('📜 Portal success — tracking number noted: ' + track); ev('tracking', { tracking: track }); try { await onTracking(track); } catch (e) { lg('⚠️ tracking save failed: ' + e.message); } }
       }
     }
-    if (trackingSent) break;
+    if (trackingSent) return true;
+    if (!cdpOk && Date.now() >= cdpDeadline) {
+      lg('⚠️ Portal CDP never answered (browser/profile/port problem) - auto-fill NOT running, fill manually');
+      ev('failed', { reason: 'portal CDP did not answer - auto-fill not running' });
+      return false;
+    }
   }
-  return true;
+  if (!cdpOk) { ev('failed', { reason: 'portal CDP did not answer - auto-fill not running' }); return false; }
+  lg('📜 Portal auto-fill watch ended (form filled: ' + (filledAnnounced ? lastTotal + ' field(s)' : 'not seen') + ')');
+  return filledAnnounced || trackingSent;
 }
 
-return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, removeBgWhite, ocrAadhaar, openPortalAndFill };
-  })();
-  const dir = path.join(__dirname, 'cert-applications', String(d.id || 'DOC'));
-  fs.mkdirSync(dir, { recursive: true });
-  const images = files.filter((f) => /^image\//.test(f.mime));
-  for (const f of files) fs.writeFileSync(path.join(dir, f.name), f.buf);
-  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch(() => ({}));
-  // Unsorted customer images: order by Gemini classification front/back/photo; fallback = sent order
-  let ordered = images;
-  if (Array.isArray(ocr.roles) && ocr.roles.length === images.length) {
-    const pick = (r) => images.filter((_, i) => ocr.roles[i] === r);
-    const cand = [...pick('front').slice(0,1), ...pick('back').slice(0,1), ...pick('photo').slice(0,1)];
-    if (cand.length >= 2) { ordered = cand; log('📜 Images classified: ' + ocr.roles.join(',') + ' -> front/back/photo order fixed'); }
-  }
-  let pdfPath = '';
+return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, cleanChildEnv };
+}
+// V2.74 persistent Telegram bundle dedupe: delivered bundle ids survive a
+// restart, so a Worker redelivery never re-sends files to the owner. The ack
+// to the Worker is sent only AFTER this record is written.
+function ownerDocsDeliveredPath() {
+  return process.env.OWNER_DOCS_DELIVERED_PATH || path.join(__dirname, 'owner-docs-delivered.json');
+}
+function loadDeliveredIds(file) {
   try {
-    const pdf = await pa.combineAadhaarPdf(ordered.slice(0,2));
-    if (pdf) {
-      pdfPath = path.join(dir, 'aadhaar-front-back.pdf');
-      fs.writeFileSync(pdfPath, pdf);
-      log(`📜 Aadhaar front+back combined into one upload PDF: ${pdfPath} (${Math.round(pdf.length / 1024)} KB)`);
-      if (TG.running && TG.owner) await tgSendDocument(TG.owner, pdf, 'aadhaar-front-back.pdf', '📜 Aadhaar front+back — একটাই PDF, portal upload-এর জন্য তৈরি').catch(() => {});
+    const j = JSON.parse(fs.readFileSync(file || ownerDocsDeliveredPath(), 'utf8'));
+    const out = {};
+    for (const [id, v] of Object.entries(j || {})) if (v && Date.now() - (v.ts || 0) < 30 * 86400000) out[id] = v;
+    return out;
+  } catch { return {}; }
+}
+function recordDeliveredId(id, stage, file) {
+  const f = file || ownerDocsDeliveredPath();
+  const all = loadDeliveredIds(f);
+  all[String(id)] = { ts: Date.now(), stage: stage || 'delivered' };
+  const ids = Object.keys(all);
+  if (ids.length > 500) for (const k of ids.slice(0, ids.length - 500)) delete all[k];
+  fs.writeFileSync(f, JSON.stringify(all));
+  return all;
+}
+async function tgOwnerAlert(text) {
+  // -> true when the alert was delivered, or Telegram is off (local log/record
+  // is then the record); false only when Telegram is on but sending failed.
+  if (!(TG.running && TG.owner)) { log('📜 owner alert (Telegram off, logged only): ' + String(text).split('\n')[0]); return true; }
+  try { await tgSendText(TG.owner, text); return true; }
+  catch (e) { log('⚠️ owner Telegram alert failed: ' + e.message); return false; }
+}
+// V2.74 certificate bundle. Returns {recorded, ok, reason}: recorded=true only
+// when the outcome (gate stop / prepared files / portal step) is written down
+// AND the owner Telegram delivery (processed PDF+photo or alert) succeeded -
+// only then may deliverOwnerDocs ack the bundle to the Worker.
+async function portalAutoForBundle(d, files) {
+  if (d.kind !== 'cert') return { recorded: true, ok: true, reason: 'not-cert' };
+  if (portalAutoDone.has(d.id)) return { recorded: true, ok: true, reason: 'already-processed' };
+  portalAutoDone.add(d.id);
+  const dir = path.join(__dirname, 'cert-applications', String(d.id || 'DOC'));
+  const status = { id: d.id, ts: Date.now(), stage: 'started' };
+  const writeStatus = () => { try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify(status, null, 2)); } catch {} };
+  let pa;
+  try { pa = makePortalAuto(); }
+  catch (e) {
+    // Missing/broken portal-auto inline module: truthful owner alert, no claim.
+    status.stage = 'portal-module-failed'; status.reason = e.message; writeStatus();
+    const sent = await tgOwnerAlert('⚠️ *Certificate automatic হয়নি* (' + d.id + ')\nPortal auto-fill module পাওয়া যায়নি/ভাঙা: ' + e.message + '\nকাগজগুলো Agent folder-এ আছে — নিজে portal-এ তুলুন।');
+    return { recorded: sent, ok: false, reason: 'portal-module: ' + e.message };
+  }
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  const deduped = pa.dedupeBundleFiles(files, log);
+  const allFiles = deduped.files;
+  for (const f of allFiles) { f.path = path.join(dir, path.basename(f.name || 'file')); try { fs.writeFileSync(f.path, f.buf); } catch {} }
+  const images = allFiles.filter((f) => /^image\//.test(f.mime || ''));
+  const nonImages = allFiles.length - images.length;
+  status.files = allFiles.map((f) => f.name); status.duplicatesDropped = deduped.dropped;
+  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch((e) => { log('⚠️ OCR error: ' + e.message); return {}; });
+  const gate = pa.classifyGate(images, ocr);
+  if (nonImages) { gate.ok = false; gate.extra.push(nonImages + ' non-image file(s)'); }
+  status.roles = gate.roles; status.ocrModel = ocr._model || '';
+  if (!gate.ok) {
+    // STOP: incomplete/ambiguous bundle. No PDF, no portal, no first-two slice.
+    status.stage = 'gate-stopped'; status.missing = gate.missing; status.extra = gate.extra; writeStatus();
+    log('⚠️ cert bundle ' + d.id + ' STOPPED at classification gate: missing=' + gate.missing.join(',') + ' extra=' + gate.extra.join(',') + ' roles=' + gate.roles.join(','));
+    const sent = await tgOwnerAlert('⚠️ *Certificate কাগজ অসম্পূর্ণ* (' + d.id + ')\n' +
+      (gate.missing.length ? 'পাওয়া যায়নি: *' + gate.missing.join(', ') + '*\n' : '') +
+      (gate.extra.length ? 'বাড়তি/অস্পষ্ট: *' + gate.extra.join(', ') + '*\n' : '') +
+      'ছবি: ' + images.length + 'টা (roles: ' + (gate.roles.join(', ') || 'পড়া যায়নি') + ')\n' +
+      'Automatic বন্ধ রাখা হয়েছে — customer-এর কাছে ঠিক কাগজ (Aadhaar front + back + photo) আবার চান।');
+    if (!sent) portalAutoDone.delete(d.id);
+    return { recorded: sent, ok: false, reason: 'gate: missing ' + gate.missing.join(',') + ' extra ' + gate.extra.join(',') };
+  }
+  const { front, back, photo } = gate.ordered;
+  const warnings = [];
+  let pdfPath = '', pdfBuf = null;
+  try {
+    const combined = await pa.combineAadhaarPdf([front, back]);
+    if (combined && combined.buf) {
+      pdfBuf = combined.buf; pdfPath = path.join(dir, 'aadhaar-front-back.pdf');
+      fs.writeFileSync(pdfPath, pdfBuf);
+      status.crops = combined.crops;
+      log('📜 Aadhaar front+back combined into one upload PDF: ' + pdfPath + ' (' + Math.round(pdfBuf.length / 1024) + ' KB)');
+      if (combined.flagged) warnings.push('Aadhaar crop tight হয়নি (best crop ব্যবহার হয়েছে) — PDF-টা দেখে নিন');
+    } else warnings.push('Aadhaar front+back PDF তৈরি হয়নি / 2 MB-এর নিচে আসেনি — নিজে upload করুন');
+  } catch (e) { warnings.push('Aadhaar PDF combine failed: ' + e.message); }
+  // Photo: background removed to white FIRST (passport ensure_rembg route),
+  // then compressed <100 KB hard-verified. Failure = alert + NO photo upload
+  // (the original is never silently uploaded as processed).
+  let photoPath = '', photoBuf = null;
+  try {
+    const bg = await pa.removeBgWhite(photo.buf).catch(() => null);
+    if (!bg) warnings.push('Photo background remove হয়নি — original photo upload করা হয়নি, নিজে সাদা background করে তুলুন');
+    else {
+      const cp = await pa.compressPhotoUnder100KB(bg.buf, bg.mime);   // throws if >=100 KB
+      if (cp.buf.length >= 100 * 1024) throw new Error('photo still >=100 KB');
+      photoBuf = cp.buf; photoPath = path.join(dir, 'photo-under-100kb.jpg');
+      fs.writeFileSync(photoPath, photoBuf);
+      log('📜 Portal photo ready: white bg, ' + Math.round(photoBuf.length / 1024) + ' KB (limit 100 KB)');
     }
-  } catch (e) { log('⚠️ Aadhaar PDF combine failed: ' + e.message); }
-  if(!ocr.name) log('⚠️ Aadhaar OCR: name not read (Gemini key set? '+!!CFG.geminiKey+') — portal will open but name fields stay empty');
-  const customer = pa.sanitizeCustomer({ ...pa.parseNotes(d.text), ...ocr, mobile: (pa.parseNotes(d.text).mobile || String(d.number || '').replace(/\D/g, '').slice(-10)) });
-  customer._aadhaar=String(ocr.aadhaar||'').replace(/\D/g,'').slice(0,12);
-  if(customer._aadhaar.length!==12){customer._aadhaar='';log('⚠️ Aadhaar number OCR-এ পুরো পড়া যায়নি — Supporting Document 1+2 Aadhaar Card সিলেক্ট হবে, কিন্তু document number দুটো নিজে বসাতে হবে (****'+(customer.aadhaar_last4||'????')+')');}
-  customer._pdf=pdfPath; customer._photo='';
-  if(ordered[2]){try{const bg=await pa.removeBgWhite(ordered[2].buf).catch(()=>null);
-    if(!bg)log('⚠️ Photo background-remove হয়নি (rembg/python পাওয়া যায়নি) — original photo-ই <100KB করে upload হবে');
-    const srcPhoto=bg||ordered[2];
-    const cp=await pa.compressPhotoUnder100KB(srcPhoto.buf,srcPhoto.mime);
-    customer._photo=path.join(dir,'photo-under-100kb.jpg');fs.writeFileSync(customer._photo,cp.buf);
-    log('📜 Portal photo compressed: '+Math.round(ordered[2].buf.length/1024)+' KB -> '+Math.round(cp.buf.length/1024)+' KB (limit 100 KB)');
-    if(cp.buf.length>=100*1024)log('⚠️ Photo still >=100KB after compression');}catch(e){log('⚠️ photo compress failed: '+e.message);}}
-  fs.writeFileSync(path.join(dir, 'application.json'), JSON.stringify({ id: d.id, customer:{...customer,_aadhaar:undefined,_pdf:undefined,_photo:undefined}, aadhaar_pdf: pdfPath, ts: Date.now() }, null, 2));
-  if (TG.running && TG.owner) await tgSendText(TG.owner,
-    `🤖 *Automatic শুরু হয়েছে* (${d.id})\nনাম: ${customer.name || '(OCR হয়নি — নিজে দেখুন)'}${customer.aadhaar_last4 ? ' (Aadhaar ****' + customer.aadhaar_last4 + ')' : ''}\n` +
-    `Aadhaar front+back এক PDF তৈরি। এই PC-তে portal খুলছে, form নিজে ভরবে।\nশুধু login/captcha/OTP আর শেষ Submit আপনি করবেন।`).catch(() => {});
-  pa.openPortalAndFill({
-    browser: findBrowser(), profileDir: path.join(SESSION_ROOT, 'portal-profile'), customer, log,
-    onTracking: async (track) => {
-      fs.writeFileSync(path.join(dir, 'tracking.txt'), track + '\n');
-      const r = await api('POST', 'agent/owner-docs/tracking', { json: { id: d.id, tracking: track }, timeout: 20000 });
-      if (!r.ok) throw new Error('website HTTP ' + r.status);
-      log(`📜 Tracking saved, customer informed on WhatsApp: ${d.id} ${track}`);
-      if (TG.running && TG.owner) await tgSendText(TG.owner, `✅ *হয়ে গেছে* (${d.id})\nTracking: *${track}*\nCustomer-কে WhatsApp-এ জানিয়ে দেওয়া হয়েছে।`).catch(() => {});
-    },
-  }).catch((e) => log('⚠️ portal auto-fill failed: ' + e.message));
+  } catch (e) { warnings.push('Photo তৈরি হয়নি: ' + e.message + ' — নিজে তুলুন'); photoPath = ''; photoBuf = null; }
+  const notes = pa.parseNotes(d.text);
+  const customer = pa.sanitizeCustomer({ ...notes, ...ocr, mobile: notes.mobile || String(d.number || '').replace(/\D/g, '').slice(-10) });
+  customer._aadhaar = String(ocr.aadhaar || '').replace(/\D/g, '').slice(0, 12);
+  if (customer._aadhaar.length !== 12) { customer._aadhaar = ''; warnings.push('Aadhaar number পুরো পড়া যায়নি — Supporting Document 1+2-তে number দুটো নিজে বসান (****' + (customer.aadhaar_last4 || '????') + ')'); }
+  customer._pdf = pdfPath; customer._photo = photoPath;
+  status.stage = 'prepared'; status.customer = { ...customer, _aadhaar: undefined, _pdf: undefined, _photo: undefined };
+  status.aadhaar_pdf = pdfPath; status.photo = photoPath; status.warnings = warnings; writeStatus();
+  // Owner Telegram: processed PDF + processed photo + text summary only.
+  // Raw front/back/portrait are NOT sent.
+  let tgOk = true;
+  if (TG.running && TG.owner) {
+    try {
+      await tgSendText(TG.owner, '📜 *Certificate কাগজ তৈরি* (' + d.id + ')\nনাম: ' + customer.name +
+        (customer.aadhaar_last4 ? ' (Aadhaar ****' + customer.aadhaar_last4 + ')' : '') +
+        '\n' + (pdfBuf ? 'Aadhaar front+back এক PDF (' + Math.round(pdfBuf.length / 1024) + ' KB)' : '⚠️ PDF তৈরি হয়নি') +
+        '\n' + (photoBuf ? 'Photo: সাদা background, ' + Math.round(photoBuf.length / 1024) + ' KB' : '⚠️ Photo তৈরি হয়নি') +
+        (warnings.length ? '\n⚠️ ' + warnings.join('\n⚠️ ') : '') +
+        '\nPortal খুলছে — form ভরা শুরু হলেই জানাব। login/captcha/OTP আর Submit আপনার।');
+      if (pdfBuf) await tgSendDocument(TG.owner, pdfBuf, 'aadhaar-front-back.pdf', '📜 Aadhaar front+back — portal upload-এর জন্য তৈরি');
+      if (photoBuf) await tgSendDocument(TG.owner, photoBuf, 'photo-under-100kb.jpg', '📜 Photo — সাদা background, 100 KB-এর নিচে');
+    } catch (e) { tgOk = false; log('⚠️ owner Telegram processed-files delivery failed: ' + e.message); }
+  }
+  if (!tgOk) { portalAutoDone.delete(d.id); return { recorded: false, ok: false, reason: 'telegram delivery failed' }; }
+  // Portal: claim text ONLY after form detected + fields actually filled.
+  let stepRecorded = false, claimSent = false;
+  const stepDone = new Promise((resolve) => {
+    const finish = (stage, reason) => {
+      if (stepRecorded) return; stepRecorded = true;
+      status.stage = stage; if (reason) status.portalReason = reason; writeStatus(); resolve();
+    };
+    const browser = findBrowser();
+    if (!browser) {
+      tgOwnerAlert('⚠️ *Portal খোলা যায়নি* (' + d.id + ')\nএই PC-তে Chrome/Edge পাওয়া যায়নি — automatic form fill হবে না, নিজে portal খুলে ভরুন।')
+        .then(() => finish('portal-failed', 'browser not found'));
+      return;
+    }
+    pa.openPortalAndFill({
+      browser, profileDir: path.join(SESSION_ROOT, 'portal-profile'), customer, log,
+      onEvent: (e) => {
+        if (e.type === 'cdp-ok') finish('portal-opened', '');
+        else if (e.type === 'form-filled' && !claimSent) {
+          claimSent = true; status.filledTotal = e.total; status.stage = 'form-filled'; writeStatus();
+          tgOwnerAlert('🤖 *Automatic form ভরা শুরু হয়েছে* (' + d.id + ')\nনাম: ' + customer.name +
+            '\nPortal form-এ ' + e.total + 'টা field ভরা হয়েছে (সবুজ দাগ)। মিলিয়ে দেখুন — শুধু captcha/OTP আর শেষ Submit আপনি করবেন।');
+          finish('form-filled', '');
+        } else if (e.type === 'failed') {
+          tgOwnerAlert('⚠️ *Portal automatic হয়নি* (' + d.id + ')\n' + e.reason + '\nকাগজ তৈরি আছে (PDF/photo উপরে) — নিজে portal-এ ভরুন।')
+            .then(() => finish('portal-failed', e.reason));
+        }
+      },
+      onTracking: async (track) => {
+        fs.writeFileSync(path.join(dir, 'tracking.txt'), track + '\n');
+        const r = await api('POST', 'agent/owner-docs/tracking?agent=windows', { json: { id: d.id, tracking: track }, timeout: 20000 });
+        if (!r.ok) throw new Error('website HTTP ' + r.status);
+        log('📜 Tracking saved, customer informed on WhatsApp: ' + d.id + ' ' + track);
+        await tgOwnerAlert('✅ *হয়ে গেছে* (' + d.id + ')\nTracking: *' + track + '*\nCustomer-কে WhatsApp-এ জানিয়ে দেওয়া হয়েছে।');
+      },
+    }).then((ok) => { if (!ok && !stepRecorded) finish('portal-failed', 'openPortalAndFill returned false'); })
+      .catch((e) => { log('⚠️ portal auto-fill failed: ' + e.message); finish('portal-failed', e.message); });
+    setTimeout(() => finish('portal-step-timeout', 'portal step not confirmed in time'), 180000).unref();
+  });
+  await stepDone;   // ack only after the portal step is recorded
+  return { recorded: true, ok: status.stage !== 'portal-failed', reason: status.stage };
 }
 async function deliverOwnerDocs(docs) {
   if (ownerDocsBusy || !Array.isArray(docs) || !docs.length) return;
   ownerDocsBusy = true;
   try {
+    const delivered = loadDeliveredIds();
     const acked = [];
     for (const d of docs) {
+      if (delivered[String(d.id)]) {   // already delivered in a previous run: ack, never re-send
+        log('♻️ owner bundle ' + d.id + ' already delivered (persistent record) - acking without re-sending');
+        acked.push(d.id); continue;
+      }
       try {
         const files = [];
         for (const key of (d.files || [])) {
-          const r = await api('GET', 'agent/owner-docs/file?key=' + encodeURIComponent(key), { timeout: 60000 });
+          const r = await api('GET', 'agent/owner-docs/file?agent=windows&key=' + encodeURIComponent(key), { timeout: 60000 });
           if (!r.ok) throw new Error('download HTTP ' + r.status + ' for ' + key);
           files.push({ key, name: String(key).split('/').pop(), mime: r.headers.get('content-type') || 'application/octet-stream', buf: Buffer.from(await r.arrayBuffer()) });
         }
-        { const keep=[]; for(const f of files){ let dup=-1; if(/^image\//.test(f.mime)){ const ph=await phashOf(f.buf); f._ph=ph; dup=keep.findIndex(k=>k._ph&&ph&&ham(k._ph,ph)<=6); }
-            if(dup>=0){ if(f.buf.length>keep[dup].buf.length) keep[dup]=f; log('♻️ bundle duplicate photo dropped (perceptual, kept larger)'); } else keep.push(f); }
-          files.length=0; files.push(...keep); }
-        if (TG.running && TG.owner) {
-          await tgSendText(TG.owner, d.text || 'New documents received');
-          for (const f of files) { await tgSendDocument(TG.owner, f.buf, f.name, ''); await sleep(400); }
-          log(`📜 ${files.length} document file(s) sent to owner Telegram (${d.kind || ''} ${d.number || ''})`);
+        // identical-bytes/message-id dedupe only - perceptual dedupe removed (it dropped pages)
+        const deduped = makePortalAuto().dedupeBundleFiles(files, log);
+        let result;
+        if (d.kind === 'cert') {
+          result = await portalAutoForBundle(d, deduped.files);
+        } else {
+          if (TG.running && TG.owner) {
+            await tgSendText(TG.owner, d.text || 'New documents received');
+            for (const f of deduped.files) { await tgSendDocument(TG.owner, f.buf, f.name, ''); await sleep(400); }
+            log('📜 ' + deduped.files.length + ' document file(s) sent to owner Telegram (' + (d.kind || '') + ' ' + (d.number || '') + ')');
+          } else log('⚠️ owner documents received but Telegram is off - bundle ' + d.id + ' recorded locally only');
+          result = { recorded: true, ok: true, reason: 'delivered' };
         }
-        portalAutoForBundle(d, files).catch((e) => log('⚠️ portal auto failed: ' + e.message));
-        acked.push(d.id);
+        if (result && result.recorded) {
+          recordDeliveredId(d.id, result.reason || 'delivered');   // record BEFORE ack
+          acked.push(d.id);
+        } else log('⚠️ owner bundle ' + d.id + ' not recorded yet (' + ((result && result.reason) || '?') + ') - no ack, will retry on redelivery');
       } catch (e) { log('⚠️ owner documents not processed yet, will retry: ' + e.message); }
     }
-    if (acked.length) await api('POST', 'agent/owner-docs/ack', { json: { ids: acked }, timeout: 15000 }).catch(() => {});
+    if (acked.length) {
+      const r = await api('POST', 'agent/owner-docs/ack?agent=windows', { json: { ids: acked }, timeout: 15000 }).catch((e) => { log('⚠️ owner-docs ack failed (dedupe record prevents re-send): ' + e.message); return null; });
+      if (r && !r.ok) log('⚠️ owner-docs ack HTTP ' + r.status + ' (dedupe record prevents re-send)');
+    }
   } finally { ownerDocsBusy = false; }
 }
 async function tgSendReply(chat, r) {                              // a string, or { text, card, kb } (UPI payment card + inline keyboard)
@@ -1582,14 +1907,14 @@ async function forwardTgBatch(chatKey, batch) {
   if (WS.closed) return false;
   const chat = chatKey.slice(3), items = batch.items, first = items[0];
   const parts = items.flatMap((it) => it.parts || []);
-  try { await tgSendText(chat, batchCountText(items.length, batch.failed)); } catch (e) { log('⚠️  telegram count ack failed: ' + e.message); }
-  log('📥 telegram batch: ' + items.length + ' file(s) from one customer, one count ack, forwarding together');
+  // V2.74: no Agent count ack on success - Worker is sole count sender.
+  log('📥 telegram batch: ' + items.length + ' file(s) from one customer, forwarding together (Worker sends the count)');
   const caption = (items.find((it) => it.text) || {}).text || '';
-  const meta = { channel: 'telegram', from: first.number, chat: chatKey, name: safeName(first.name), text: caption, files: [],
+  const meta = { agent: 'windows', channel: 'telegram', from: first.number, chat: chatKey, name: safeName(first.name), text: caption, files: [],
     msg_id: first.msgId || '', msg_ids: items.map((it) => it.msgId || ''), batch_count: items.length };
   let j;
   try { j = await siteIncoming(meta, parts); }
-  catch (e) { log('⚠️ telegram batch order failed: ' + e.message); try { await tgSendText(chat, '⚠️ দুঃখিত, অর্ডারটি নেওয়া যায়নি। অনুগ্রহ করে ফাইলগুলো আবার পাঠান।\n_Sorry, the order could not be taken. Please send the files again._'); } catch {} return true; }
+  catch (e) { log('⚠️ telegram batch order failed: ' + e.message); try { await tgSendText(chat, batchFallbackText(items.length, batch.failed)); } catch {} return true; }
   for (const p of parts) if (p.sigNote) { try { await tgSendText(chat, p.sigNote); } catch {} }
   log(`💬 ✈️ ${first.label} [${items.length} file(s)] -> ${(j.replies || []).length} reply`);
   for (const l of j.logs || []) log('💳 ' + l);
@@ -1734,7 +2059,7 @@ async function tgOnUpdate(u) {
     await tgBatch.flushNow(chatKey, seq + 1).catch((e) => log('⚠️ telegram batch flush failed: ' + e.message));
     return;
   }
-  const meta = { channel: 'telegram', from: number, chat: chatKey, name: safeName(tname),
+  const meta = { agent: 'windows', channel: 'telegram', from: number, chat: chatKey, name: safeName(tname),
     text: u._fromButton ? (ppSizePending.delete(chatKey), text) : translatePassportSizeChoice(chatKey, text), files: [] };
   let j;
   try { j = await siteIncoming(meta, parts); }
@@ -1811,7 +2136,7 @@ async function outboxWatch() {
   for (;;) {
     if (waState !== 'ready' && !TG.running) { await sleep(5000); continue; }
     try {
-      const r = await api('GET', `agent/wait?watch=outbox&ob=${obKnown}`, { timeout: 35000 });
+      const r = await api('GET', `agent/wait?watch=outbox&agent=windows&ob=${obKnown}`, { timeout: 35000 });
       if (r.ok) { const j = await r.json(); outboxLive = Date.now(); obKnown = j.ob || 0; if (j.ready) pumpOutbox(); }
       else await sleep(15000);                                   // old website without /agent/wait -> the fallback timers still work
     } catch { await sleep(5000); }
@@ -1825,7 +2150,7 @@ async function pumpOutbox() {
 }
 async function pumpOutboxInner() {
   try {
-    const r = await api('GET', 'agent/wa/outbox', { timeout: 10000 });
+    const r = await api('GET', 'agent/wa/outbox?agent=windows', { timeout: 10000 });
     const data = await r.json().catch(() => ({}));
     await handleRestartCommand(data);
     const msgs = data.messages || [];
@@ -1844,7 +2169,7 @@ async function pumpOutboxInner() {
       catch (e) { log('⚠️  could not send to', m.to_id, e.message, '- kept in queue for retry'); }
       await sleep(600);
     }
-    if (done.length) await api('POST', 'agent/wa/ack', { json: { ids: done } });
+    if (done.length) await api('POST', 'agent/wa/ack?agent=windows', { json: { ids: done } });
   } catch {}
 }
 function startWhatsApp() {
@@ -1952,7 +2277,8 @@ if (require.main === module) (async () => {
   for (;;) { await poll(); await sleep(CFG.poll); }
 })();
 
-// v2.73: batch intake (one count, all files together) + passport 4x6 original-bg default
-module.exports = { BatchCollector, dedupeBatchItems, batchCountText, bnNum, rewritePassportSizeMenu,
+// v2.74: Worker sole count sender (fallback ack only on POST failure) + cert classification gate/crop/photo/Telegram/portal truthfulness
+// v2.73: batch intake (all files together) + passport 4x6 original-bg default
+module.exports = { BatchCollector, dedupeBatchItems, batchCountText, batchFallbackText, bnNum, makePortalAuto, ownerDocsDeliveredPath, loadDeliveredIds, recordDeliveredId, rewritePassportSizeMenu,
   noteOutgoingReplies, translatePassportSizeChoice, parsePpBgChoice, ppSizePending, ppBgPending,
   BATCH_QUIET_MS, BATCH_MAX_WAIT_MS, BATCH_MAX_FILES, LOCK_MAX_FILES, lockIntake, lockPending };

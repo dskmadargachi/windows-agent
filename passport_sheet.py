@@ -18,6 +18,7 @@ When the agent runs as a PyInstaller .exe, rembg is used through a system Python
 
 Command line (also used by the agent for step 1 from the .exe):
     python passport_sheet.py --rembg-filter < in.jpg > out.png
+    python passport_sheet.py --cert-photo-filter < in.jpg > out-white.jpg   (V2.74 certificate photo; exit 3 = no remover)
     python passport_sheet.py photo.jpg 6 outdir [--bg white|blue] [--size 35x45|2x2|25x35|30x35|4x6] [--remove-bg|--keep-bg]
 """
 import io, os, re, subprocess, sys, shutil, json, urllib.request, uuid
@@ -450,7 +451,24 @@ def build_passport_sheets(src_path, copies, outdir, bg="white", log=_noop, remov
 
 
 if __name__ == "__main__":
-    if "--rembg-filter" in sys.argv:                          # stdin: image bytes -> stdout: PNG with transparent background
+    if "--cert-photo-filter" in sys.argv:
+        # V2.74 certificate photo: stdin image -> stdout JPEG on WHITE background,
+        # through the same ensure_rembg route as passport photos (clean env,
+        # system-Python discovery, one-time install, remove.bg fallback).
+        # Exit 3 when no background remover worked - the caller must alert the
+        # owner and must not upload the original as processed.
+        from PIL import Image
+        _log = lambda *a: print(*a, file=sys.stderr)
+        _img = Image.open(io.BytesIO(sys.stdin.buffer.read()))
+        _rgba, _method = remove_background(_img, _log, os.environ.get("REMOVEBG_API_KEY", ""))
+        if _method == "none":
+            print("cert-photo: no background remover available", file=sys.stderr)
+            sys.exit(3)
+        _white = Image.new("RGB", _rgba.size, (255, 255, 255))
+        _white.paste(_rgba, mask=_rgba.split()[3] if _rgba.mode == "RGBA" else None)
+        _buf = io.BytesIO(); _white.save(_buf, "JPEG", quality=92)
+        sys.stdout.buffer.write(_buf.getvalue())
+    elif "--rembg-filter" in sys.argv:                          # stdin: image bytes -> stdout: PNG with transparent background
         from rembg import remove, new_session
         sys.stdout.buffer.write(remove(sys.stdin.buffer.read(), session=new_session(os.environ.get("REMBG_MODEL", "u2net"))))
     elif len(sys.argv) >= 4:

@@ -1,3 +1,5 @@
+Windows Agent v2.74 - certificate gate (front+back+photo+name or stop+owner alert), Worker sole count sender (fallback ack only on POST failure), tight-crop validation, photo white-bg via passport ensure_rembg then <100KB hard-verified, persistent Telegram bundle dedupe (ack after delivery recorded), portal claim only after form detected + fields filled. Menu 4/5 unchanged, captcha/OTP/Submit manual. See CHANGES.md.
+
 Windows Agent v2.10 - real Live Queue previews: WhatsApp/Telegram/web image + PDF first-page thumbnails (PyMuPDF bundled), multi-file grouped box with stacked effect, mini-thumb grid and +N badge.
 
 Windows Agent v2.8 - Counter redesigned like the website (today stat cards, statement, bot status, suggestion read/delete, no top header), Update button beside Settings, faster WhatsApp intake + Live Queue (instant ack fire-and-forget, parallel download, 2s queue refresh).

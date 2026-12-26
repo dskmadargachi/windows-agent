@@ -63,6 +63,10 @@ Plain limits, stated honestly:
 
 ---
 
+## v2.74
+
+Certificate bundles are gate-checked (exactly Aadhaar front + back + photo, name read) before any PDF/portal step; the Worker alone sends the file-count message (Agent fallback ack only if the Worker POST fails); owner Telegram gets the processed PDF + white-background photo; portal fill is claimed only after the form is detected and fields are filled. See `CHANGES.md`.
+
 ## Install / update on the shop PC
 
 1. In the Agent, use **Check for Update** — or download `WindowsAgent.zip` from the [latest release](https://github.com/dskmadargachi/windows-agent/releases/latest) and unzip it.
