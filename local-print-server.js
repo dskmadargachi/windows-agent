@@ -51,6 +51,7 @@ const CFG = {
   geminiKey: (E.GEMINI_API_KEY || '').trim(),   // v2.25 optional AI help; empty = old behaviour
   geminiModel: (E.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),   // free tier Dec 2026: Flash-Lite ~500/day vs Flash ~20/day
   removebgKey: (E.REMOVEBG_API_KEY || '').trim(),   // V2.76: cert-photo white-bg fallback key, passed to passport_sheet.py
+  ocrMode: ['auto','gemini','local'].includes((E.OCR_MODE || 'auto').trim().toLowerCase()) ? (E.OCR_MODE || 'auto').trim().toLowerCase() : 'auto', // V2.79 Settings OCR mode
 };
 // Uses the Chrome or Edge already installed on the PC (no separate browser download needed)
 function findBrowser() {           // CHROME_PATH first; when it is empty/wrong: auto-detect chrome.exe / msedge.exe
@@ -2456,12 +2457,173 @@ async function combineAadhaarPdf(images, opts) {
   return invalid('Aadhaar PDF 2 MB-এর নিচে আসেনি — নিজে upload করুন');
 }
 
+// ---------- V2.79 local OCR fallback (Gemini primary in Auto mode) ----------
+// Rajesh 2026-12-26: OCR mode setting Auto / Gemini only / Local only.
+// Local engine, nothing leaves the PC: Tesseract if installed on the PC
+// (eng+ben when available), else Windows' built-in offline OCR
+// (Windows.Media.Ocr via PowerShell, language packs already on the PC).
+// No extra download is bundled - the release zip pack list is fixed, and
+// Windows OCR is part of Windows 10/11. English card text is enough for
+// name/DOB/number/address; Bengali depends on installed language packs.
+function classifyOcrText(text) {
+  const t = String(text || '');
+  const low = t.toLowerCase();
+  const digits = t.replace(/\D/g, '');
+  let front = 0, back = 0;
+  if (/date of birth|dob|year of birth|জন্ম/.test(low)) front += 3;
+  if (/\b(male|female)\b|পুরুষ|মহিলা/.test(low)) front += 2;
+  if (/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/.test(t)) front += 2;
+  if (/address|ঠিকানা/.test(low)) back += 3;
+  if (/\b[sdwc]\s*\/\s*o\b/.test(low)) back += 2;
+  if (/uidai|unique identification/.test(low)) back += 1;
+  if (/\b\d{6}\b/.test(t) && /address|pin|post|dist/.test(low)) back += 2;
+  if (front >= 3 && front > back) return 'front';
+  if (back >= 3 && back >= front) return 'back';
+  if (t.replace(/[^a-zA-Z\u0980-\u09FF]/g, '').length < 25 && digits.length < 10) return 'photo';
+  return 'other';
+}
+function parseLocalOcrTexts(texts) {
+  const roles = (texts || []).map(classifyOcrText);
+  const out = { roles, name:'', father:'', mother:'', dob:'', gender:'', address:'', village:'',
+    post_office:'', pin:'', district:'', block:'', gram_panchayat:'', aadhaar:'', aadhaar_last4:'', _engine:'local' };
+  const all = (texts || []).join('\n');
+  const num = /\b(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})\b/.exec(all);
+  if (num) { out.aadhaar = num[1] + num[2] + num[3]; out.aadhaar_last4 = num[3]; }
+  const dob = /\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})\b/.exec(all);
+  if (dob) out.dob = ('0'+dob[1]).slice(-2) + '/' + ('0'+dob[2]).slice(-2) + '/' + dob[3];
+  else { const y = /year of birth\D{0,12}(\d{4})/i.exec(all); if (y) out.dob = '01/01/' + y[1]; }
+  if (/\bfemale\b|মহিলা/i.test(all)) out.gender = 'Female';
+  else if (/\bmale\b|পুরুষ/i.test(all)) out.gender = 'Male';
+  const rel = /\b([SDWC])\s*\/\s*O\b[:\s]*([A-Za-z][A-Za-z .]{2,40})/i.exec(all);
+  if (rel) { const nm = rel[2].split(/[,:\n]/)[0].trim(); if (/^[SDC]$/i.test(rel[1])) out.father = nm; else out.mother = nm; }
+  const pin = /\b(\d{6})\b/.exec(all); if (pin) out.pin = pin[1];
+  const po = /(?:p\.?\s*o\.?|post office)[:\s-]*([A-Za-z][A-Za-z .]{2,30})/i.exec(all);
+  if (po) out.post_office = po[1].split(/[,:\n]/)[0].trim();
+  // Name: front-side line just above the DOB line, else first clean name-like line.
+  const frontText = (texts || [])[roles.indexOf('front')] || all;
+  const lines = frontText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const skip = /government|india|unique|identification|aadhaar|authority|भारत|সরকার|date of birth|dob|male|female|\d{4}/i;
+  const nameLike = (s) => /^[A-Za-z][A-Za-z .]{3,45}$/.test(s) && s.split(/\s+/).length >= 2 && !skip.test(s);
+  const dobAt = lines.findIndex((s) => /date of birth|dob|year of birth/i.test(s));
+  for (let i = (dobAt > 0 ? dobAt - 1 : lines.length - 1); i >= 0; i--) {
+    if (nameLike(lines[i])) { out.name = lines[i].replace(/\s+/g, ' '); break; }
+  }
+  if (!out.name) { const c = lines.find(nameLike); if (c) out.name = c; }
+  // Village: line after Address label, first comma part, letters only.
+  const backText = (texts || [])[roles.indexOf('back')] || '';
+  const addrAt = backText.search(/address/i);
+  if (addrAt >= 0) {
+    const seg = backText.slice(addrAt).split(/\r?\n/).slice(0, 4).join(' ');
+    out.address = seg.replace(/address[:\s]*/i, '').slice(0, 140).trim();
+    const vm = /(?:village|vill\.?|gram)[:\s-]*([A-Za-z][A-Za-z .]{2,30})/i.exec(seg);
+    if (vm) out.village = vm[1].split(/[,:\n]/)[0].trim();
+  }
+  if (!roles.includes('photo')) {
+    const spare = roles.indexOf('other');
+    if (spare >= 0 && roles.filter((r) => r === 'other').length === 1) roles[spare] = 'photo';
+  }
+  return out;
+}
+const WIN_OCR_PS = [
+  'param([string]$Path)',
+  'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+  '$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+  'function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }',
+  '[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null',
+  '[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null',
+  '[Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime] | Out-Null',
+  '$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])',
+  '$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])',
+  '$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])',
+  '$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])',
+  '$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()',
+  'if ($null -eq $engine) { exit 3 }',
+  '$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])',
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  '$result.Lines | ForEach-Object { $_.Text }',
+].join('\n');
+function runOcrCmd(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let out = '', err = '', done = false;
+    let child;
+    try { child = spawn(cmd, args, { windowsHide: true }); } catch { return resolve(null); }
+    const timer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs || 60000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', () => { clearTimeout(timer); if (!done) { done = true; resolve(null); } });
+    child.on('close', (rc) => { clearTimeout(timer); if (!done) { done = true; resolve(rc === 0 && out.trim() ? out : null); } });
+  });
+}
+async function ocrLocal(images, logFn, opts) {
+  opts = opts || {};
+  const lg = logFn || log;
+  if (!images || !images.length) return {};
+  const os = require('os');
+  const texts = [];
+  let engine = '';
+  for (let i = 0; i < images.length; i++) {
+    let text = null;
+    if (opts.runner) { text = await opts.runner(images[i], i); engine = engine || 'local-stub'; }
+    else {
+      const tmp = path.join(os.tmpdir(), 'rajesh-ocr-' + process.pid + '-' + i + '.jpg');
+      try {
+        const small = await shrinkImage(images[i].buf, images[i].mime, 1600, 88);
+        fs.writeFileSync(tmp, small.buf);
+        // 1) Tesseract on the PC (eng+ben if the language data is installed)
+        text = await runOcrCmd('tesseract', [tmp, 'stdout', '-l', 'eng+ben'], 60000);
+        if (text) engine = 'tesseract eng+ben';
+        if (!text) { text = await runOcrCmd('tesseract', [tmp, 'stdout', '-l', 'eng'], 60000); if (text) engine = 'tesseract eng'; }
+        // 2) Windows built-in offline OCR
+        if (!text && process.platform === 'win32') {
+          const psFile = path.join(os.tmpdir(), 'rajesh-win-ocr.ps1');
+          try { fs.writeFileSync(psFile, WIN_OCR_PS, 'utf8'); } catch {}
+          text = await runOcrCmd('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psFile, '-Path', tmp], 90000);
+          if (text) engine = 'Windows OCR (offline)';
+        }
+      } catch (e) { lg('⚠️ local OCR error: ' + e.message); }
+      finally { try { fs.unlinkSync(tmp); } catch {} }
+    }
+    texts.push(text || '');
+  }
+  if (!texts.some((t) => t.trim())) { lg('⚠️ Local OCR: no text read (Tesseract/Windows OCR unavailable or unreadable)'); return {}; }
+  const data = parseLocalOcrTexts(texts);
+  data._engine = 'local: ' + (engine || 'local');
+  lg('📜 Local OCR [' + data._engine + '] name=' + (data.name ? 'read' : 'EMPTY') +
+     ' roles=' + JSON.stringify(data.roles) + ' (****' + (data.aadhaar_last4 || '????') + ')');
+  return data;
+}
+function mergeOcr(primary, fallback) {
+  if (!primary || !Object.keys(primary).length) return fallback || {};
+  if (!fallback || !Object.keys(fallback).length) return primary;
+  const out = { ...primary };
+  for (const k of Object.keys(fallback)) {
+    if (k === 'roles') continue;
+    if (!out[k] && fallback[k]) out[k] = fallback[k];
+  }
+  const rolesOk = Array.isArray(out.roles) && out.roles.length === (fallback.roles || []).length &&
+    ['front','back','photo'].every((r) => out.roles.includes(r));
+  if (!rolesOk && Array.isArray(fallback.roles) && fallback.roles.length) out.roles = fallback.roles;
+  out._engine = (primary._model ? 'gemini:' + primary._model : primary._engine || 'gemini') +
+    ' + local fallback fields';
+  return out;
+}
+
 // ---------- OCR via Gemini vision (V2.74: ALL images, downscaled, JSON mode,
 // retry next model when the name is empty; log model+roles, never full number) ----------
 async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
   opts = opts || {};
   const lg = logFn || log;
-  if (!geminiKey || !images || !images.length) return {};
+  if (!images || !images.length) return {};
+  // V2.79 OCR mode (Settings): auto = Gemini primary, local fallback when
+  // Gemini is unavailable/incomplete; gemini = Gemini only; local = local
+  // only, nothing leaves the PC.
+  const mode = String(opts.mode || (typeof CFG !== 'undefined' && CFG.ocrMode) || 'auto').toLowerCase();
+  if (mode === 'local') { lg('📜 OCR mode: Local only (nothing leaves this PC)'); return ocrLocal(images, lg, opts); }
+  if (!geminiKey) {
+    if (mode === 'gemini') { lg('⚠️ OCR mode Gemini only but no Gemini key set'); return {}; }
+    lg('📜 OCR: no Gemini key - local OCR taking over');
+    return ocrLocal(images, lg, opts);
+  }
   const fetchImpl = opts.fetchImpl || fetch;
   const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front", "back", "photo" or "other". FRONT = Aadhaar front: printed card, SMALL photo, name, DOB, 12-digit number. BACK = Aadhaar back: printed card with address text, large QR code, UIDAI text, NO large face - it may be photographed small on a table/floor, still call it "back", never "photo". PHOTO = passport/person photo: a LARGE human face filling much of the frame, no card, no QR code, no printed address. A card lying on a table is never a photo. The same portrait may be sent more than once; classify each copy "photo". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
   { // V2.77 parallel shrink at 768px: classification/OCR stays readable, upload+Gemini faster
@@ -2490,7 +2652,11 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
       lg('⚠️ Aadhaar OCR [' + mdl + '] incomplete (' + (!data.name ? 'name empty' : 'roles mismatch') + ') - trying next model');
     } catch (e) { lg('⚠️ Aadhaar OCR failed [' + mdl + ']: ' + e.message); }
   }
-  return best || {};
+  if (best && best.name && Array.isArray(best.roles) && best.roles.length === images.length) return best;
+  if (mode === 'gemini') return best || {};
+  lg('📜 OCR: Gemini unavailable/incomplete - local OCR taking over');
+  const localData = await ocrLocal(images, lg, opts).catch(() => ({}));
+  return mergeOcr(best || {}, localData);
 }
 
 // ---------- CDP: drive the PC's own Chrome/Edge, fill as pages change ----------
@@ -2608,7 +2774,7 @@ async function openPortalAndFill({ browser, profileDir, customer, log: logFn, on
   return filledAnnounced || trackingSent;
 }
 
-return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, resolveCertRoles, dedupePerceptual, missingBn, reclassifyCandidates, validateCropBox, cropCard, localCropCard, localCropCandidates, analyzeCardFrame, verifyWhiteBg, floodFillWhiteBg, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };
+return { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, ocrLocal, parseLocalOcrTexts, classifyOcrText, mergeOcr, openPortalAndFill, dedupeBundleFiles, classifyGate, resolveCertRoles, dedupePerceptual, missingBn, reclassifyCandidates, validateCropBox, cropCard, localCropCard, localCropCandidates, analyzeCardFrame, verifyWhiteBg, floodFillWhiteBg, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };
 }
 // V2.74 persistent Telegram bundle dedupe: delivered bundle ids survive a
 // restart, so a Worker redelivery never re-sends files to the owner. The ack
@@ -2675,11 +2841,11 @@ async function portalAutoForBundle(d, files) {
   const images = allFiles.filter((f) => /^image\//.test(f.mime || ''));
   const nonImages = allFiles.length - images.length;
   status.files = allFiles.map((f) => f.name); status.duplicatesDropped = deduped.dropped;
-  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log).catch((e) => { log('⚠️ OCR error: ' + e.message); return {}; });
+  const ocr = await pa.ocrAadhaar(CFG.geminiKey, CFG.geminiModel, images, log, { mode: CFG.ocrMode }).catch((e) => { log('⚠️ OCR error: ' + e.message); return {}; });
   tMark('OCR/classify done');
   // V2.77: duplicate portraits dedupe + missing-side re-classification
   // (back-on-table misread as photo) before the gate may stop the bundle.
-  const resolved = await pa.resolveCertRoles(images, ocr, { geminiKey: CFG.geminiKey, model: CFG.geminiModel, logFn: log })
+  const resolved = await pa.resolveCertRoles(images, ocr, { geminiKey: CFG.ocrMode === 'local' ? '' : CFG.geminiKey, model: CFG.geminiModel, logFn: log })
     .catch((e) => { log('⚠️ cert role resolve failed: ' + e.message); return { gate: pa.classifyGate(images, ocr), warnings: [], droppedDuplicates: 0, reclassified: [] }; });
   const gate = resolved.gate;
   if (nonImages) { gate.ok = false; gate.extra.push(nonImages + ' non-image file(s)'); }

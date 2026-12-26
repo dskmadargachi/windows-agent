@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.78  -  rajeshshop.in
+Windows Agent (GUI) v2.79  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.78"
+APP_VERSION = "2.79"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -2559,7 +2559,7 @@ class WaBridge:
         threading.Thread(target=self.start, daemon=True).start()
 
     def _launch(self):
-        env = dict(os.environ, SITE_URL=self.cfg["site"], AGENT_KEY=self.cfg["key"], WHATSAPP="on", DUPLEX_BW=self.cfg.get("duplex_bw", "single"), DUPLEX_COLOR=self.cfg.get("duplex_color", "single"), DUPLEX_A3=self.cfg.get("duplex_a3", "single"), PUPPETEER_SKIP_DOWNLOAD="true", PYTHONIOENCODING="utf-8", NODE_OPTIONS="--max-old-space-size=192", GEMINI_API_KEY=read_config_env("GEMINI_API_KEY"))
+        env = dict(os.environ, SITE_URL=self.cfg["site"], AGENT_KEY=self.cfg["key"], WHATSAPP="on", DUPLEX_BW=self.cfg.get("duplex_bw", "single"), DUPLEX_COLOR=self.cfg.get("duplex_color", "single"), DUPLEX_A3=self.cfg.get("duplex_a3", "single"), PUPPETEER_SKIP_DOWNLOAD="true", PYTHONIOENCODING="utf-8", NODE_OPTIONS="--max-old-space-size=192", GEMINI_API_KEY=read_config_env("GEMINI_API_KEY"), OCR_MODE=(read_config_env("OCR_MODE") or "auto"))
         try:
             self.proc = subprocess.Popen([node_exe(), self.script(), "--wa-only"], cwd=app_dir(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, creationflags=CNW, text=True, encoding="utf-8", errors="replace", bufsize=1)   # V2.61 normal priority: BELOW_NORMAL + minimized EcoQoS starved the heartbeat -> offline
@@ -7446,7 +7446,7 @@ class Api:
         with st.lock:
             log = list(st.lines)[-100:]
         return {"conn": st.conn, "sync_text": ago(a.last_ok), "syncing": self._syncing, "sync_err": self._sync_err, "shop": a.shop, "site": c["site"].replace("https://", "").replace("http://", "").rstrip("/"),
-                "site_full": c["site"], "key": c["key"], "gemini_key": read_config_env("GEMINI_API_KEY"), "startup": bool(c["startup"]), "open_counter": bool(c.get("open_counter")),
+                "site_full": c["site"], "key": c["key"], "gemini_key": read_config_env("GEMINI_API_KEY"), "ocr_mode": (read_config_env("OCR_MODE") or "auto").lower(), "startup": bool(c["startup"]), "open_counter": bool(c.get("open_counter")),
                 "has_key": bool(c["key"]), "paused": a.paused, "photo_fit": c.get("photo_fit") or PHOTO_FIT,
                 "counter_url": counter_url(c), "printers": a.printers, "roles": c["roles"], "profiles_auto": c.get("profiles_auto") or {}, "log": log,
                 "update": self.nc_update_status(), "tray_error": getattr(st, "tray_error", ""), "queue": self._queue(), "flags": m.flags, "stats": m.stats if (m.stats or {}).get("_day") == ist_day_start_ms() else {}, "server_ok": m.ok, "server_err": m.err,
@@ -7515,12 +7515,17 @@ class Api:
             c["startup"] = want
             try: apply_startup(c, self._st.log)
             except Exception as e: self._st.log(f"Start-with-Windows failed: {e}")
+        ocr_old = (read_config_env("OCR_MODE") or "auto").lower(); ocr_new = (d.get("ocr_mode") or "auto").strip().lower()
+        if ocr_new not in ("auto", "gemini", "local"): ocr_new = "auto"
+        if ocr_new != ocr_old:
+            try: write_config_env("OCR_MODE", ocr_new); self._st.log("Certificate OCR mode: " + {"auto": "Auto (Gemini first, local fallback)", "gemini": "Gemini only", "local": "Local only (nothing leaves this PC)"}[ocr_new])
+            except Exception as e: self._st.log(f"Could not save OCR mode: {e}")
         gem_old = read_config_env("GEMINI_API_KEY"); gem_new = (d.get("gemini_key") or "").strip()
         if gem_new != gem_old:
             try: write_config_env("GEMINI_API_KEY", gem_new); self._st.log("Gemini AI help key " + ("saved." if gem_new else "removed - AI help off."))
             except Exception as e: self._st.log(f"Could not save Gemini key: {e}")
         save_cfg(c); self._agent.shop = ""; self._agent.wake.set(); self._mirror.wake.set(); self._st.log("Connection saved.")
-        if ((c["site"], c["key"]) != old or gem_new != gem_old) and self._wa.running():
+        if ((c["site"], c["key"]) != old or gem_new != gem_old or ocr_new != ocr_old) and self._wa.running():
             threading.Thread(target=self._wa.reconnect, daemon=True).start()
         elif c["wa_auto"] and c["key"] and not self._wa.running() and self._wa.problem() is None:
             threading.Thread(target=self._wa.start, daemon=True).start()
@@ -9992,6 +9997,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <label class="l">Agent key</label><input type="password" id="fKey">
   <p class="set-note">The agent key must match AGENT_KEY in Cloudflare.</p>
   <label class="l">Gemini AI key (optional - WhatsApp/Telegram help answers; free from aistudio.google.com/apikey)</label><input type="password" id="fGemini" placeholder="Leave empty to keep AI help off">
+  <label class="l">Certificate OCR mode</label><select id="fOcrMode"><option value="auto">Auto - Gemini first, local OCR fallback</option><option value="gemini">Gemini only</option><option value="local">Local only - secure, nothing leaves this PC</option></select>
   <label class="chk"><input type="checkbox" id="fWa"> Start the WhatsApp bot automatically with this app</label>
   <label class="chk"><input type="checkbox" id="fOpen"> Show the Counter tab when the agent starts</label>
   <label class="chk"><input type="checkbox" id="fStart"> Start automatically with Windows (Auto-Startup)</label>
@@ -10406,7 +10412,7 @@ function renderRules(){
 /* ---------- header / theme / settings ---------- */
 $("bTheme").onclick=()=>call("set_pref","theme",S.prefs.theme==="dark"?"light":"dark");
 $("bSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
-$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;openSettings("conn")};
+$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOcrMode").value=S.ocr_mode||"auto";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;openSettings("conn")};
 /* ---------- Tools / Dependencies check (v2.1) ---------- */
 let toolsTimer=null,toolsPending=null;
 function renderTools(st){
@@ -10440,7 +10446,7 @@ $("toolsClose").onclick=()=>{$("ov").classList.add("hidden");if(toolsTimer){clea
 $("ov").onclick=e=>{if(e.target===$("ov"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
-$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
+$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
   const p=r&&r.pin;toast(p==="wrong"?"⚠ Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"✔ Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
 function render(){
   if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"☀️":"🌙";$("bSound").textContent=S.prefs.sound?"🔔":"🔕";

@@ -1,5 +1,22 @@
 # Windows Agent changes
 
+## v2.79 (2026-12-26) — OCR mode setting + local OCR fallback (includes v2.78 field fixes)
+- Settings > Connection: Certificate OCR mode - Auto (default, Gemini
+  primary, local OCR fallback when Gemini has no key / quota / error /
+  offline or returns incomplete), Gemini only, Local only (secure,
+  nothing leaves the PC). Persisted as OCR_MODE in config.env; changing
+  it restarts the WhatsApp bot like the Gemini key.
+- Local OCR engine: Tesseract if installed on the PC (eng+ben, else eng),
+  else Windows built-in offline OCR (Windows.Media.Ocr via PowerShell).
+  Classifies front/back/photo and reads name/DOB/gender/father/pin/
+  Aadhaar last4 from card text. Honest limit: no Tesseract binary is
+  bundled (release zip pack list is fixed in the workflow); Windows OCR
+  language depends on PC language packs - English card text is enough,
+  Bengali only if that pack is installed. Local-only also blocks the
+  Gemini re-classification retry.
+- Includes v2.78: round income, Email ID blank, Document 3 blank.
+- tests-v279.js 6/6 + tests-v278.js 7/7 (stubbed engines, dummy data).
+
 ## v2.78 (2026-12-26) — cert field fixes: round income, email blank, Document 3 blank
 - Rajesh test (v2.77 mostly working): Annual Family Income random ROUND
   numbers only (60000/70000/.../120000, step 10000; a stated odd income is
