@@ -1,10 +1,10 @@
 'use strict';
-/* GENERATED SYNC (V2.75): same body as makePortalAuto() inlined in
+/* GENERATED SYNC (V2.76): same body as makePortalAuto() inlined in
  * local-print-server.js (the runtime copy), plus CFG/log shims so this file
  * also works standalone / in dummy tests. Edit the inline body, re-sync. */
-const CFG = { geminiKey: (process.env.GEMINI_API_KEY || '').trim(), geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim() };
+const CFG = { geminiKey: (process.env.GEMINI_API_KEY || '').trim(), geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(), removebgKey: (process.env.REMOVEBG_API_KEY || '').trim() };
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-IN', { hour12: false }), ...a);
-/* Rajesh Shop Portal Auto (V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.76 tight card crop on table backgrounds + verified white-bg photo (passport_sheet.py shipped in zip, flood-fill fallback); V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -211,14 +211,33 @@ function classifyGate(images, ocr) {
   return { ok, missing, extra, roles, counts, name,
     ordered: ok ? { front: pick('front'), back: pick('back'), photo: pick('photo') } : null };
 }
-// Crop tightness: a near-full-frame box means the card was not really found
-// (uncropped photo would go into the PDF). Reject it and retry another route.
-function validateCropBox(b) {
-  if (!b || !(b.w > 0.25) || !(b.h > 0.15) || b.x < 0 || b.y < 0 || b.x + b.w > 1.02 || b.y + b.h > 1.02)
+// Crop tightness (V2.76): a box covering >85% of the frame area is NOT a
+// tight crop - the card was not really found on the table/background and the
+// near-full photo would go into the PDF (Rajesh's wood-table test). The only
+// exception is an already-tight photo: card-like (bright, low-saturation)
+// pixels fill >70% of the whole frame AND the frame has real card detail
+// (text/photo edges), so a solid pale wall can never pass as a card.
+// info = { cardFill, frameDetailOk, frameAspect } from analyzeCardFrame().
+// Aspect 1.2-1.9 is preferred (flagged outside it, rejected wildly outside).
+function validateCropBox(b, info) {
+  info = info || {};
+  if (!b || !(b.w > 0.22) || !(b.h > 0.12) || b.x < 0 || b.y < 0 || b.x + b.w > 1.02 || b.y + b.h > 1.02)
     return { ok: false, reason: 'invalid bbox' };
-  if (b.w >= 0.97 && b.h >= 0.92) return { ok: false, reason: 'near-full-frame bbox (card not tightly found)' };
-  if (b.w * b.h >= 0.95) return { ok: false, reason: 'near-full-frame bbox area' };
-  return { ok: true, reason: '' };
+  const area = b.w * b.h;
+  const alreadyTight = info.cardFill > 0.70 && info.frameDetailOk !== false;
+  if (area > 0.85 && !alreadyTight)
+    return { ok: false, reason: 'untight bbox area ' + area.toFixed(2) + ' (>0.85, card-like fill ' +
+      (info.cardFill == null ? 'unknown' : Math.round(info.cardFill * 100) + '%') + ' - card not tightly found)' };
+  if (b.w >= 0.97 && b.h >= 0.92 && !alreadyTight)
+    return { ok: false, reason: 'near-full-frame bbox (card not tightly found)' };
+  let aspect = null, aspectPreferred = true;
+  if (info.frameAspect) {
+    aspect = (b.w / b.h) * info.frameAspect;
+    aspectPreferred = aspect >= 1.2 && aspect <= 1.9;
+    if (aspect < 0.9 || aspect > 2.4)
+      return { ok: false, reason: 'crop aspect ' + aspect.toFixed(2) + ' is not card-like', aspect, aspectPreferred };
+  }
+  return { ok: true, reason: '', area, aspect, aspectPreferred, alreadyTight };
 }
 function cleanChildEnv(env) {
   // Same clean-env rule as passport_sheet.py _clean_env(): a frozen/PyInstaller
@@ -304,50 +323,222 @@ async function shrinkImage(buf, mime, maxDim, quality) {
   try { const r = await encodeJpeg(buf, maxDim, quality, false); return { buf: r.buf, mime: r.mime }; }
   catch { return { buf, mime }; }
 }
-// Owner rule 2026-12-23 17:06 + V2.74: certificate photo background removed
+// ---------- V2.76 white-background verification + flood-fill fallback ----------
+// Rajesh's PC test: the portrait background did NOT become white. Root cause:
+// the release zip pack list never included passport_sheet.py (it was only
+// inside the .exe), so Node's removeBgWhite() could not find the script next
+// to local-print-server.js and silently fell back to the original photo.
+// Fixes: passport_sheet.py ships in the zip (+ the GUI extracts its bundled
+// copy next to the .exe), the exact failure reason is logged/reported, a
+// "white-bg" result is only claimed after a corner/border pixel check, and
+// when rembg truly cannot run a flood-fill from the edges whitens plain
+// backgrounds for real. Busy background + no rembg = original + owner alert.
+async function verifyWhiteBg(buf) {
+  try {
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(buf);
+    if (!img.width || !img.height) return { ok: false, reason: 'ছবি পড়া যায়নি' };
+    const k = Math.min(1, 512 / Math.max(img.width, img.height));
+    const W = Math.max(8, Math.round(img.width * k)), H = Math.max(8, Math.round(img.height * k));
+    const c = createCanvas(W, H), x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data;
+    const nearWhite = (i) => d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240;
+    const patch = Math.max(3, Math.round(Math.min(W, H) * 0.06));
+    const cornerMean = (cx, cy) => {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let yy = cy; yy < cy + patch; yy++) for (let xx = cx; xx < cx + patch; xx++) {
+        const i = (yy * W + xx) * 4; r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+      }
+      return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
+    };
+    const corners = [cornerMean(0, 0), cornerMean(W - patch, 0), cornerMean(0, H - patch), cornerMean(W - patch, H - patch)];
+    const cornerWhite = corners.map((m) => Math.min(m[0], m[1], m[2]) > 240);
+    const ring = Math.max(2, Math.round(Math.min(W, H) * 0.03));
+    let borderN = 0, borderWhite = 0, nonWhite = 0, centerN = 0, centerNonWhite = 0;
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+      const i = (yy * W + xx) * 4, wht = nearWhite(i);
+      if (!wht) nonWhite++;
+      if (xx < ring || yy < ring || xx >= W - ring || yy >= H - ring) { borderN++; if (wht) borderWhite++; }
+      if (xx >= W * 0.25 && xx < W * 0.75 && yy >= H * 0.2 && yy < H * 0.8) { centerN++; if (!wht) centerNonWhite++; }
+    }
+    const borderWhiteFrac = borderN ? borderWhite / borderN : 0;
+    const nonWhiteFrac = nonWhite / (W * H);
+    const centerNonWhiteFrac = centerN ? centerNonWhite / centerN : 0;
+    const stats = { corners, cornerWhite, borderWhiteFrac: Math.round(borderWhiteFrac * 100) / 100,
+      nonWhiteFrac: Math.round(nonWhiteFrac * 100) / 100, centerNonWhiteFrac: Math.round(centerNonWhiteFrac * 100) / 100 };
+    // Top corners must be white (shoulders may legitimately touch the bottom
+    // corners), most of the border white, and a real subject must remain.
+    if (!cornerWhite[0] || !cornerWhite[1])
+      return { ok: false, reason: 'উপরের কোণ সাদা নয় (corner ' + corners.slice(0, 2).map((m) => m.join(',')).join(' / ') + ')', stats };
+    if (borderWhiteFrac < 0.55)
+      return { ok: false, reason: 'background বেশিরভাগ সাদা নয় (border white ' + Math.round(borderWhiteFrac * 100) + '%)', stats };
+    if (nonWhiteFrac < 0.03 || centerNonWhiteFrac < 0.08)
+      return { ok: false, reason: 'subject পাওয়া যাচ্ছে না (blank সন্দেহ)', stats };
+    if (nonWhiteFrac > 0.9)
+      return { ok: false, reason: 'background সাদা হয়নি (non-white ' + Math.round(nonWhiteFrac * 100) + '%)', stats };
+    return { ok: true, reason: '', stats };
+  } catch (e) { return { ok: false, reason: 'white-bg check failed: ' + e.message }; }
+}
+// Flood-fill whitening for PLAIN backgrounds (studio wall / solid colour):
+// region-grow from every border pixel through similar colours, paint that
+// region white. Refuses busy backgrounds (border colour variance high) and
+// any result that would eat the subject (centre flooded / subject gone) -
+// the caller then keeps the original with a truthful warning.
+async function floodFillWhiteBg(buf, opts) {
+  opts = opts || {};
+  const fail = (reason) => { if (opts.onReason) { try { opts.onReason(reason); } catch {} } return null; };
+  try {
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(buf);
+    if (!img.width || !img.height) return fail('ছবি পড়া যায়নি');
+    const k = Math.min(1, 1000 / Math.max(img.width, img.height));
+    const W = Math.max(8, Math.round(img.width * k)), H = Math.max(8, Math.round(img.height * k));
+    const c = createCanvas(W, H), x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);
+    const id = x.getImageData(0, 0, W, H), d = id.data;
+    // Border colour model: median + spread. Busy border = not a plain wall.
+    const borderIdx = [];
+    for (let xx = 0; xx < W; xx++) { borderIdx.push(xx, (H - 1) * W + xx); }
+    for (let yy = 0; yy < H; yy++) { borderIdx.push(yy * W, yy * W + W - 1); }
+    const med = [0, 1, 2].map((ch) => {
+      const vals = borderIdx.map((p) => d[p * 4 + ch]).sort((a, b) => a - b);
+      return vals[Math.floor(vals.length / 2)];
+    });
+    let varSum = 0;
+    for (const p of borderIdx) for (let ch = 0; ch < 3; ch++) varSum += (d[p * 4 + ch] - med[ch]) ** 2;
+    const borderStd = Math.sqrt(varSum / (borderIdx.length * 3));
+    if (borderStd > 48) return fail('background plain নয় (border colour ছড়ানো, flood-fill নিরাপদ নয়)');
+    const bg = new Uint8Array(W * H);
+    const queue = new Int32Array(W * H); let qh = 0, qt = 0;
+    for (const p of borderIdx) if (!bg[p]) { bg[p] = 1; queue[qt++] = p; }
+    const dist2 = (p, q) => { const a = p * 4, b = q * 4;
+      return (d[a] - d[b]) ** 2 + (d[a + 1] - d[b + 1]) ** 2 + (d[a + 2] - d[b + 2]) ** 2; };
+    const medDist2 = (p) => { const a = p * 4;
+      return (d[a] - med[0]) ** 2 + (d[a + 1] - med[1]) ** 2 + (d[a + 2] - med[2]) ** 2; };
+    // Gradient barrier: a subject edge (hair/shirt outline) is a sharp colour
+    // step - flood must not creep through the anti-aliased edge into dark
+    // hair whose colour is merely near the background median.
+    const grad = new Float32Array(W * H);
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+      const p = yy * W + xx;
+      grad[p] = Math.max(xx < W - 1 ? Math.sqrt(dist2(p, p + 1)) : 0,
+                         yy < H - 1 ? Math.sqrt(dist2(p, p + W)) : 0);
+    }
+    while (qh < qt) {
+      const p = queue[qh++], px = p % W, py = (p / W) | 0;
+      const tryN = (q) => {
+        if (bg[q]) return;
+        // Grow through smooth background (small step from the flooded pixel,
+        // still plausibly background-coloured); a subject edge is a big step.
+        if (dist2(p, q) < 24 * 24 && medDist2(q) < 78 * 78 && (grad[q] < 50 || medDist2(q) < 35 * 35)) { bg[q] = 1; queue[qt++] = q; }
+      };
+      if (px > 0) tryN(p - 1);
+      if (px < W - 1) tryN(p + 1);
+      if (py > 0) tryN(p - W);
+      if (py < H - 1) tryN(p + W);
+    }
+    let bgN = 0, centerN = 0, centerBg = 0;
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+      const p = yy * W + xx;
+      if (bg[p]) bgN++;
+      if (xx >= W * 0.38 && xx < W * 0.62 && yy >= H * 0.28 && yy < H * 0.62) { centerN++; if (bg[p]) centerBg++; }   // face core: flooded = subject eaten
+    }
+    const bgFrac = bgN / (W * H), centerBgFrac = centerN ? centerBg / centerN : 1;
+    if (bgFrac < 0.12 || bgFrac > 0.88) return fail('flood-fill background অংশ ঠিক নয় (' + Math.round(bgFrac * 100) + '%)');
+    if (centerBgFrac > 0.35) return fail('flood-fill subject-এ ঢুকে যাচ্ছে - বন্ধ করা হলো');
+    for (let p = 0; p < W * H; p++) {
+      const i = p * 4;
+      if (bg[p]) { d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255; continue; }
+      // Halo removal: a subject-edge pixel still background-coloured -> white.
+      const px = p % W, py = (p / W) | 0;
+      const touchesBg = (px > 0 && bg[p - 1]) || (px < W - 1 && bg[p + 1]) || (py > 0 && bg[p - W]) || (py < H - 1 && bg[p + W]);
+      if (touchesBg && medDist2(p) < 80 * 80) { d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255; }
+    }
+    x.putImageData(id, 0, 0);
+    const out = { buf: c.toBuffer('image/jpeg', 92), mime: 'image/jpeg', method: 'flood-fill',
+      bgFrac: Math.round(bgFrac * 100) / 100, borderStd: Math.round(borderStd) };
+    const v = await verifyWhiteBg(out.buf);
+    if (!v.ok) return fail('flood-fill result white check fail: ' + v.reason);
+    out.whiteStats = v.stats;
+    log('📜 Certificate photo background whitened by flood-fill (plain background, ' + Math.round(bgFrac * 100) + '% background, corners white verified)');
+    return out;
+  } catch (e) { return fail('flood-fill failed: ' + e.message); }
+}
+// Owner rule 2026-12-23 + V2.74/V2.76: certificate photo background removed
 // (white bg) FIRST, through the SAME passport_sheet.py ensure_rembg route as
 // the passport flow (clean env, system-Python discovery, one-time install,
-// remove.bg fallback) via its --cert-photo-filter mode. Returns null on any
-// failure - the caller must alert the owner and must NOT silently upload the
-// original photo as if it were processed.
+// remove.bg fallback) via its --cert-photo-filter mode. V2.76: the script is
+// looked for next to the Agent (the release zip now ships passport_sheet.py
+// and the GUI extracts its bundled copy there), every failure reason is
+// reported via opts.onReason (never a silent fallback), and the output must
+// pass verifyWhiteBg() (corners/border white, subject present) before it may
+// be called white-bg. Returns null on any failure.
 function removeBgWhite(buf, opts) {
   opts = opts || {};
+  const fail = (reason) => {
+    log('⚠️ photo background-remove (rembg route) failed: ' + reason);
+    if (opts.onReason) { try { opts.onReason(reason); } catch {} }
+    return null;
+  };
   return new Promise((resolve) => {
     const { spawn } = require('child_process');
-    const scriptCands = [opts.scriptPath, process.env.PASSPORT_SHEET_PATH,
-      path.join(__dirname, 'passport_sheet.py'), path.join(process.cwd(), 'passport_sheet.py')].filter(Boolean);
+    // An explicit scriptPath is authoritative (tests / owner override);
+    // otherwise search the Agent folder and neighbours.
+    const scriptCands = (opts.scriptPath ? [opts.scriptPath]
+      : [process.env.PASSPORT_SHEET_PATH,
+        path.join(__dirname, 'passport_sheet.py'),
+        path.join(process.cwd(), 'passport_sheet.py'),
+        path.join(__dirname, '..', 'passport_sheet.py')]).filter(Boolean);
     const script = scriptCands.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
-    if (!script) { log('⚠️ photo background-remove: passport_sheet.py not found next to the Agent - cannot use the ensure_rembg route'); return resolve(null); }
+    if (!script) return resolve(fail('passport_sheet.py Agent folder-এ পাওয়া যায়নি (খোঁজা হয়েছে: ' +
+      scriptCands.join(', ') + ') - rembg route চলেনি'));
     const tries = opts.pythonTries || (process.platform === 'win32'
       ? [['py', ['-3.12']], ['py', ['-3.11']], ['py', ['-3.10']], ['py', ['-3.13']], ['py', ['-3']], ['python', []], ['python3', []]]
       : [['python3', []], ['python', []]]);
-    let i = 0;
+    const childEnv = cleanChildEnv();
+    const removebgKey = opts.removebgKey || (typeof CFG !== 'undefined' && CFG.removebgKey) || '';
+    if (removebgKey) childEnv.REMOVEBG_API_KEY = removebgKey;
+    let i = 0, lastWhy = 'no Python tried';
     const attempt = () => {
-      if (i >= tries.length) { log('⚠️ photo background-remove unavailable (no Python/rembg route worked) - caller will use the ORIGINAL photo with a warning, never as white-bg'); return resolve(null); }
+      if (i >= tries.length) return resolve(fail('কোনো Python/rembg route কাজ করেনি (' + lastWhy + ')'));
       const [cmd, pre] = tries[i++];
-      let out = [], err = '', done = false, child;
-      try { child = spawn(cmd, [...pre, script, '--cert-photo-filter'], { windowsHide: true, env: cleanChildEnv() }); }
-      catch { return attempt(); }
-      const timer = setTimeout(() => { try { child.kill(); } catch {} if (!done) { done = true; attempt(); } }, opts.timeoutMs || 300000);
+      let out = [], err = '', done = false, timedOut = false, child;
+      try { child = spawn(cmd, [...pre, script, '--cert-photo-filter'], { windowsHide: true, env: childEnv }); }
+      catch (e) { lastWhy = cmd + ' spawn: ' + e.message; return attempt(); }
+      const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch {} }, opts.timeoutMs || 300000);
       child.stdout.on('data', (d) => out.push(d));
       child.stderr.on('data', (d) => { err += d; });
-      child.on('error', () => { clearTimeout(timer); if (!done) { done = true; attempt(); } });
+      child.on('error', (e) => { clearTimeout(timer); if (!done) { done = true; lastWhy = cmd + ': ' + e.message; attempt(); } });
       child.on('close', async (rc) => {
         clearTimeout(timer); if (done) return; done = true;
         const jpg = Buffer.concat(out);
+        if (timedOut)   // a first-time rembg install may still be running; do not restart it per Python
+          return resolve(fail(cmd + ' ' + pre.join(' ') + ' timeout (' + Math.round((opts.timeoutMs || 300000) / 1000) +
+            's, rembg install/model download চলতে পারে) - পরেরবার আবার চেষ্টা হবে'));
         if (rc !== 0 || jpg.length < 500 || !(jpg[0] === 0xff && jpg[1] === 0xd8)) {
-          log('⚠️ photo background-remove via passport_sheet.py failed (' + cmd + ' rc=' + rc + ')' + (err ? ': ' + err.trim().slice(-200) : ''));
+          lastWhy = cmd + ' ' + pre.join(' ') + ' rc=' + rc + (err ? ': ' + err.trim().slice(-200) : '');
+          log('⚠️ photo background-remove via passport_sheet.py failed (' + lastWhy + ')');
           return attempt();
         }
-        // V2.75: a blank/black "white bg" result (rembg alpha all-zero ->
-        // blank white ~1 KB) is a FAILURE, never a success claim.
+        // V2.75+V2.76: blank/black OR not-actually-white output is a FAILURE,
+        // never a white-bg success claim.
         const chk = await checkImage(jpg, 'cert photo bg-removed');
         if (!chk.ok || (jpg.length < 8 * 1024 && chk.stats && chk.stats.pctWhite > 80)) {
-          log('⚠️ photo background-remove output REJECTED (' + (chk.reason || 'খুব ছোট সাদা file ' + Math.round(jpg.length / 1024) + ' KB') + ') - blank/black photo ব্যবহার হবে না');
+          lastWhy = 'output rejected: ' + (chk.reason || 'খুব ছোট সাদা file');
+          log('⚠️ photo background-remove output REJECTED (' + lastWhy + ') - blank/black photo ব্যবহার হবে না');
           return attempt();
         }
-        log('📜 Certificate photo background removed (white bg, passport_sheet ensure_rembg route, ' + Math.round(jpg.length / 1024) + ' KB, pixel-check ok)');
-        resolve({ buf: jpg, mime: 'image/jpeg', method: 'passport_sheet', stats: chk.stats });
+        const wv = await verifyWhiteBg(jpg);
+        if (!wv.ok) {
+          lastWhy = 'output white নয়: ' + wv.reason;
+          log('⚠️ photo background-remove output REJECTED (' + lastWhy + ') - সাদা background দাবি করা হবে না');
+          return attempt();
+        }
+        log('📜 Certificate photo background removed (white bg verified: corners ' +
+          wv.stats.corners.map((m) => m.join(',')).join(' / ') + ', passport_sheet ensure_rembg via ' +
+          cmd + ' ' + pre.join(' ') + ', ' + Math.round(jpg.length / 1024) + ' KB)');
+        resolve({ buf: jpg, mime: 'image/jpeg', method: 'passport_sheet', stats: chk.stats, whiteStats: wv.stats });
       });
       child.stdin.on('error', () => {});
       child.stdin.end(buf);
@@ -387,11 +578,14 @@ async function compressPhotoUnder100KB(buf, mime) {
   return { buf: chosen.buf, mime: 'image/jpeg', stats: chk.stats,
     warning: chosen.buf.length < 15 * 1024 ? 'photo file ছোট (' + Math.round(chosen.buf.length / 1024) + ' KB) — নিজে দেখে নিন' : '' };
 }
-// V2.75 certificate photo, truthful end to end: white-bg only when the
-// bg-removed output pixel-checks as a real photo; otherwise the ORIGINAL
-// portrait (resized/compressed, pixel-checked) with an explicit warning -
-// never a blank/black file, never a false white-bg claim. Returns
-// {buf, method:'white-bg'|'original', sizeKB, warning} or {buf:null,...}.
+// V2.75+V2.76 certificate photo, truthful end to end: white bg ONLY when the
+// result pixel-checks as white corners/border with the subject preserved
+// (rembg route first, flood-fill for plain backgrounds when rembg cannot
+// run); otherwise the ORIGINAL portrait (resized/compressed, pixel-checked)
+// with an explicit warning naming the reason - never a blank/black file,
+// never a false white-bg claim. Output is compressed to 15-95 KB.
+// Returns {buf, method:'white-bg'|'original', bgMethod, sizeKB, warning,
+// whiteStats} or {buf:null,...}.
 async function prepareCertPhoto(photo, opts) {
   opts = opts || {};
   const buf = photo && photo.buf, mime = photo && photo.mime;
@@ -399,29 +593,56 @@ async function prepareCertPhoto(photo, opts) {
   if (!origChk.ok)
     return { buf: null, method: 'invalid', reason: origChk.reason,
       warning: 'Photo ছবিটাই blank/black এসেছে (' + origChk.reason + ') — customer-এর কাছে আবার photo চান' };
+  const reasons = [];
+  const acceptWhite = async (bg, bgMethod) => {
+    if (!bg || !bg.buf) return null;
+    const chk = await checkImage(bg.buf, 'cert photo bg-removed');
+    if (!chk.ok || (bg.buf.length < 8 * 1024 && chk.stats && chk.stats.pctWhite > 80)) {
+      reasons.push('bg-removed output বাদ (' + (chk.reason || 'খুব ছোট সাদা file') + ')');
+      log('⚠️ bg-removed photo REJECTED (' + reasons[reasons.length - 1] + ')');
+      return null;
+    }
+    const wv = await verifyWhiteBg(bg.buf);
+    if (!wv.ok) {
+      reasons.push('background সাদা হয়নি (' + wv.reason + ')');
+      log('⚠️ bg-removed photo REJECTED - white check: ' + wv.reason);
+      return null;
+    }
+    try {
+      const cp = await compressPhotoUnder100KB(bg.buf, bg.mime);
+      const fv = await verifyWhiteBg(cp.buf);   // final file, after compression
+      if (!fv.ok) { reasons.push('compress-এর পর সাদা থাকেনি (' + fv.reason + ')'); return null; }
+      return { buf: cp.buf, mime: 'image/jpeg', method: 'white-bg', bgMethod: bgMethod || bg.method || 'rembg',
+        sizeKB: Math.round(cp.buf.length / 1024), stats: cp.stats, whiteStats: fv.stats, warning: cp.warning || '' };
+    } catch (e) { reasons.push('white-bg photo compress fail: ' + e.message); return null; }
+  };
   const removeImpl = opts.removeBgImpl || removeBgWhite;
   let bg = null;
-  try { bg = await removeImpl(buf, opts.removeBgOpts || {}); } catch { bg = null; }
-  if (bg && bg.buf) {
-    const chk = await checkImage(bg.buf, 'cert photo bg-removed');
-    if (chk.ok && !(bg.buf.length < 8 * 1024 && chk.stats && chk.stats.pctWhite > 80)) {
-      try {
-        const cp = await compressPhotoUnder100KB(bg.buf, bg.mime);
-        return { buf: cp.buf, mime: 'image/jpeg', method: 'white-bg',
-          sizeKB: Math.round(cp.buf.length / 1024), stats: cp.stats, warning: cp.warning || '' };
-      } catch (e) { log('⚠️ white-bg photo compress failed: ' + e.message + ' - original photo fallback'); }
-    } else log('⚠️ bg-removed photo REJECTED (' + (chk.reason || 'খুব ছোট সাদা file') + ') - original photo fallback');
+  try {
+    bg = await removeImpl(buf, { ...(opts.removeBgOpts || {}),
+      onReason: (r) => reasons.push(r) });
+  } catch (e) { reasons.push(e.message); bg = null; }
+  const white = await acceptWhite(bg, bg && bg.method === 'passport_sheet' ? 'rembg' : (bg && bg.method));
+  if (white) return white;
+  if (!opts.noFlood) {
+    const floodImpl = opts.floodImpl || floodFillWhiteBg;
+    let fl = null;
+    try { fl = await floodImpl(buf, { onReason: (r) => reasons.push(r) }); }
+    catch (e) { reasons.push('flood-fill: ' + e.message); }
+    const floodWhite = await acceptWhite(fl, 'flood-fill');
+    if (floodWhite) return floodWhite;
   }
   try {
     const cp = await compressPhotoUnder100KB(buf, mime);
-    return { buf: cp.buf, mime: 'image/jpeg', method: 'original',
+    const why = [...new Set(reasons)].join('; ').slice(0, 300);
+    return { buf: cp.buf, mime: 'image/jpeg', method: 'original', bgMethod: 'none',
       sizeKB: Math.round(cp.buf.length / 1024), stats: cp.stats,
-      warning: 'background remove হয়নি, original photo দেওয়া হয়েছে নিজে দেখুন' + (cp.warning ? ' (' + cp.warning + ')' : '') };
+      warning: 'background remove হয়নি, original photo দেওয়া হয়েছে নিজে দেখুন' +
+        (why ? ' (কারণ: ' + why + ')' : '') + (cp.warning ? ' (' + cp.warning + ')' : '') };
   } catch (e) {
     return { buf: null, method: 'invalid', reason: e.message, warning: 'Photo তৈরি হয়নি: ' + e.message + ' — নিজে তুলুন' };
   }
 }
-
 async function cropWithBox(buf, b) {
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
   const img = await loadImage(buf);
@@ -437,45 +658,312 @@ async function cropWithBox(buf, b) {
   x.drawImage(img, x0, y0, ow, oh, 0, 0, ow, oh);
   return { buf: o.toBuffer('image/jpeg', 88), mime: 'image/jpeg' };
 }
-// Local (no-AI) card crop. Returns {buf,mime,bbox} or null when no tight card
-// rectangle is found; the caller validates tightness either way.
-async function localCropCard(buf, mime) {
-  try {
-    const { createCanvas, loadImage } = require('@napi-rs/canvas');
-    const img = await loadImage(buf);
-    const W = Math.min(800, img.width), H = Math.max(1, Math.round(img.height * W / img.width));
-    const c = createCanvas(W, H), x = c.getContext('2d');
-    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);   // alpha -> white
-    const d = x.getImageData(0, 0, W, H).data;
-    const corner = (cx, cy) => { const i = (cy * W + cx) * 4; return [d[i], d[i + 1], d[i + 2]]; };
-    const cs = [corner(2, 2), corner(W - 3, 2), corner(2, H - 3), corner(W - 3, H - 3)];
-    let minX = W, minY = H, maxX = 0, maxY = 0, cnt = 0;
-    for (let yy = 0; yy < H; yy += 2) for (let xx = 0; xx < W; xx += 2) {
-      const i = (yy * W + xx) * 4;
-      const dist = Math.min(...cs.map((k) => Math.abs(d[i] - k[0]) + Math.abs(d[i + 1] - k[1]) + Math.abs(d[i + 2] - k[2])));
-      if (dist > 70) { cnt++; if (xx < minX) minX = xx; if (xx > maxX) maxX = xx; if (yy < minY) minY = yy; if (yy > maxY) maxY = yy; }
-    }
-    if (!cnt || maxX - minX < W * .3 || maxY - minY < H * .2) return null;
-    const pad = 8; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
-    maxX = Math.min(W - 1, maxX + pad); maxY = Math.min(H - 1, maxY + pad);
-    let bw = maxX - minX, bh = maxY - minY; const R = 85.6 / 53.98;   // card aspect
-    if (bw / bh < R) { const nw = bh * R; minX = Math.max(0, minX - (nw - bw) / 2); bw = Math.min(W - minX, nw); }
-    else { const nh = bw / R; minY = Math.max(0, minY - (nh - bh) / 2); bh = Math.min(H - minY, nh); }
-    minX = Math.max(0, Math.min(W - 1, minX)); minY = Math.max(0, Math.min(H - 1, minY));
-    bw = Math.min(W - minX, bw); bh = Math.min(H - minY, bh);
-    const bbox = { x: minX / W, y: minY / H, w: bw / W, h: bh / H };
-    const cropped = await cropWithBox(buf, bbox);
-    return { ...cropped, bbox };
-  } catch { return null; }
+// ---------- V2.76 strong local card detector ----------
+// Rajesh's wood-table test: the old localCropCard compared every pixel with
+// the four corner colours - on textured wood the whole frame "differs", the
+// box became the full frame, validation rejected it, and then that same
+// untight box was still used as the "best crop", so the PDF showed the full
+// table with a small card. Now two independent local methods run on a
+// downscaled copy:
+//   (1) card-like projection: per-pixel score for a bright, low-saturation
+//       white card (wood is darker and saturated), row/column density
+//       projection -> dense rectangle, refined inside the current range;
+//   (2) edge-density projection: Sobel edges (text/photo/QR/card outline)
+//       projected the same way.
+// Each core box is then expanded side-by-side only while the band just
+// outside still looks like card interior (white, or the saturated header /
+// dark text - not wood), which recovers the orange header the white mask
+// misses, and stops at the table. Candidates carry metrics (area, aspect,
+// card-like fill inside, coverage of all card-like pixels, wood fraction,
+// perimeter edge) and must pass tightness validation; an untight/full-frame
+// candidate is never used as a "best crop" unless the photo is already
+// card-filled. Works for a landscape card in a portrait photo and for the
+// card at any position/scale.
+function cardMasks(d, W, H) {
+  const cardlike = new Uint8Array(W * H), combined = new Uint8Array(W * H),
+    wood = new Uint8Array(W * H), gray = new Float32Array(W * H);
+  let cardN = 0;
+  for (let p = 0, i = 0; p < W * H; p++, i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const sat = mx ? (mx - mn) / mx : 0;
+    gray[p] = lum;
+    // White/light card body: bright + low saturation. Wood (brown, saturated,
+    // darker) and skin/shirt colours score 0.
+    const isCard = (lum > 138 && sat < 0.32 && mx - mn < 78) || (lum > 185 && sat < 0.45);
+    // Wood-like: brown hue, mid saturation (the orange header is far more
+    // saturated, the green strip is green-dominant - neither is wood).
+    const isWood = r > b + 24 && r >= g - 6 && g >= b - 12 && sat > 0.2 && sat < 0.68 && lum < 215;
+    // Card interior also includes dark text, the photo box and the saturated
+    // header/strip - anything that is not wood and not a mid plain tone.
+    const interior = isCard || (!isWood && ((lum > 18 && lum < 115) || sat > 0.62 || (lum > 120 && sat < 0.2)));   // near-black table is not card interior
+    cardlike[p] = isCard ? 1 : 0;
+    wood[p] = isWood ? 1 : 0;
+    combined[p] = interior ? 1 : 0;
+    if (isCard) cardN++;
+  }
+  const edge = new Uint8Array(W * H);
+  let edgeN = 0;
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const p = y * W + x;
+    const gx = -gray[p - W - 1] - 2 * gray[p - 1] - gray[p + W - 1]
+               + gray[p - W + 1] + 2 * gray[p + 1] + gray[p + W + 1];
+    const gy = -gray[p - W - 1] - 2 * gray[p - W] - gray[p - W + 1]
+               + gray[p + W - 1] + 2 * gray[p + W] + gray[p + W + 1];
+    if (Math.abs(gx) + Math.abs(gy) > 150) { edge[p] = 1; edgeN++; }
+  }
+  return { cardlike, combined, wood, edge, cardFill: cardN / (W * H), edgeFrac: edgeN / (W * H) };
 }
-// V2.74 crop: downscale before the Gemini bbox call (JSON mode), log
-// path+bbox, validate tightness. V2.75: EVERY candidate crop is pixel-checked
-// (imageStats) - a black/blank crop is rejected and the next route is tried
-// (Gemini tight -> local tight -> best untight -> original full frame,
-// white-flattened). The original full frame is the safe fallback: flagged,
-// but NEVER black. If even the original is black/blank, buf=null/invalid and
-// the caller must alert - no PDF success claim. Card aspect 1.2-1.9 is
-// preferred: outside it a tight crop is flagged (wildly outside = rejected).
+function maskDensity(mask, W, x0, x1, y0, y1) {
+  let n = 0, hit = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { n++; if (mask[y * W + x]) hit++; }
+  return n ? hit / n : 0;
+}
+// Longest run above thresh that contains the peak (small gaps allowed).
+function projectionRun(dens, thresh) {
+  let peak = 0, peakV = -1;
+  for (let i = 0; i < dens.length; i++) if (dens[i] > peakV) { peakV = dens[i]; peak = i; }
+  if (peakV <= 0) return null;
+  const gapMax = Math.max(2, Math.round(dens.length * 0.02));
+  let lo = peak, gap = 0;
+  while (lo > 0) { if (dens[lo - 1] >= thresh) { lo--; gap = 0; } else if (++gap <= gapMax) lo--; else break; }
+  lo += gap;
+  let hi = peak; gap = 0;
+  while (hi < dens.length - 1) { if (dens[hi + 1] >= thresh) { hi++; gap = 0; } else if (++gap <= gapMax) hi++; else break; }
+  hi -= gap;
+  return { lo, hi, peak, peakV };
+}
+function projectionBox(mask, W, H, minThresh, refineFactor, initialFactor) {
+  // Smooth a density profile (moving average) so blank bands inside the card
+  // do not break the run - edge density dips between text lines.
+  const smooth = (dens) => {
+    const win = Math.max(3, Math.round(dens.length * 0.04)), out = new Float32Array(dens.length);
+    let sum = 0;
+    for (let i = 0; i < dens.length + win; i++) {
+      if (i < dens.length) sum += dens[i];
+      if (i - win >= 0) sum -= dens[i - win];
+      const idx = i - Math.floor(win / 2);
+      if (idx >= 0 && idx < dens.length) out[idx] = sum / win;
+    }
+    return out;
+  };
+  const rowD0 = new Float32Array(H), colD0 = new Float32Array(W);
+  for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) s += mask[y * W + x]; rowD0[y] = s / W; }
+  for (let x = 0; x < W; x++) { let s = 0; for (let y = 0; y < H; y++) s += mask[y * W + x]; colD0[x] = s / H; }
+  const rowD = smooth(rowD0), colD = smooth(colD0);
+  const rPeak = Math.max(...rowD), cPeak = Math.max(...colD);
+  if (rPeak < minThresh || cPeak < minThresh) return null;
+  let yr = projectionRun(rowD, Math.max(minThresh, rPeak * (initialFactor || 0.35)));
+  let xr = projectionRun(colD, Math.max(minThresh, cPeak * (initialFactor || 0.35)));
+  if (!yr || !xr) return null;
+  let box = { x0: xr.lo, x1: xr.hi, y0: yr.lo, y1: yr.hi };
+  // Refine: density inside the current perpendicular range only, so a card
+  // occupying part of the frame still gives a sharp row/column profile.
+  for (let iter = 0; iter < 4; iter++) {
+    const bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
+    if (bw < 20 || bh < 14) return null;
+    const rd0 = new Float32Array(H), cd0 = new Float32Array(W);
+    for (let y = 0; y < H; y++) { let s = 0; for (let x = box.x0; x <= box.x1; x++) s += mask[y * W + x]; rd0[y] = s / bw; }
+    for (let x = 0; x < W; x++) { let s = 0; for (let y = box.y0; y <= box.y1; y++) s += mask[y * W + x]; cd0[x] = s / bh; }
+    const rd = smooth(rd0), cd = smooth(cd0);
+    const rp = Math.max(...rd), cp = Math.max(...cd);
+    const nyr = projectionRun(rd, Math.max(minThresh, rp * (refineFactor || 0.42)));
+    const nxr = projectionRun(cd, Math.max(minThresh, cp * (refineFactor || 0.42)));
+    if (!nyr || !nxr) return null;
+    const next = { x0: nxr.lo, x1: nxr.hi, y0: nyr.lo, y1: nyr.hi };
+    // Refinement must not collapse onto the densest sub-region (edge outline
+    // / one text block): keep the wider box instead.
+    if (next.x1 - next.x0 + 1 < bw * 0.55 || next.y1 - next.y0 + 1 < bh * 0.55) break;
+    const same = next.x0 === box.x0 && next.x1 === box.x1 && next.y0 === box.y0 && next.y1 === box.y1;
+    box = next;
+    if (same) break;
+  }
+  return box;
+}
+// Expand a core box over card interior (header/text/white) until the band
+// outside looks like table; trim sides that are clearly not card. Aspect and
+// area guards stop a white table from swallowing the whole frame.
+function expandBoxToCard(box, masks, W, H) {
+  let { x0, x1, y0, y1 } = box;
+  const aspect = () => (x1 - x0 + 1) / (y1 - y0 + 1);
+  const stepX = Math.max(2, Math.round(W * 0.012)), stepY = Math.max(2, Math.round(H * 0.012));
+  const maxGrowX = (x1 - x0 + 1) * 0.5, maxGrowY = (y1 - y0 + 1) * 0.6;
+  let grewX = 0, grewY = 0;
+  for (let iter = 0; iter < 80; iter++) {
+    const sides = [];
+    const band = (side, bx0, bx1, by0, by1) => {
+      const dens = maskDensity(masks.combined, W, bx0, bx1, by0, by1);
+      // Plain white band (white table) with a card-like aspect already:
+      // expanding there only swallows table - the card edge is here.
+      const plainWhite = maskDensity(masks.cardlike, W, bx0, bx1, by0, by1) > 0.9 &&
+        maskDensity(masks.edge, W, bx0, bx1, by0, by1) < 0.01;
+      const aspNow = (x1 - x0 + 1) / (y1 - y0 + 1);
+      if (plainWhite && aspNow >= 1.3 && aspNow <= 1.85) return;
+      sides.push([side, dens]);
+    };
+    if (y0 > 0 && grewY < maxGrowY) band('top', x0, x1, Math.max(0, y0 - stepY), y0 - 1);
+    if (y1 < H - 1 && grewY < maxGrowY) band('bottom', x0, x1, y1 + 1, Math.min(H - 1, y1 + stepY));
+    if (x0 > 0 && grewX < maxGrowX) band('left', Math.max(0, x0 - stepX), x0 - 1, y0, y1);
+    if (x1 < W - 1 && grewX < maxGrowX) band('right', x1 + 1, Math.min(W - 1, x1 + stepX), y0, y1);
+    sides.sort((a, b) => b[1] - a[1]);
+    let moved = false;
+    for (const [side, dens] of sides) {
+      if (dens < 0.38) continue;
+      const nx0 = side === 'left' ? Math.max(0, x0 - stepX) : x0;
+      const nx1 = side === 'right' ? Math.min(W - 1, x1 + stepX) : x1;
+      const ny0 = side === 'top' ? Math.max(0, y0 - stepY) : y0;
+      const ny1 = side === 'bottom' ? Math.min(H - 1, y1 + stepY) : y1;
+      const nAsp = (nx1 - nx0 + 1) / (ny1 - ny0 + 1);
+      const nArea = ((nx1 - nx0 + 1) * (ny1 - ny0 + 1)) / (W * H);
+      const curAsp = (x1 - x0 + 1) / (y1 - y0 + 1);
+      const improves = Math.abs(nAsp - 1.586) < Math.abs(curAsp - 1.586);
+      if (((nAsp > 2.05 || nAsp < 1.02) && !improves) || nArea > 0.9) continue;
+      if (side === 'left' || side === 'right') grewX += stepX; else grewY += stepY;
+      x0 = nx0; x1 = nx1; y0 = ny0; y1 = ny1; moved = true;
+      break;   // one side per round, densest first
+    }
+    if (!moved) break;
+  }
+  // Trim an edge band that is clearly table (combined density near zero).
+  for (let iter = 0; iter < 40; iter++) {
+    let moved = false;
+    if (y1 - y0 > H * 0.12 && maskDensity(masks.combined, W, x0, x1, y0, Math.min(y1, y0 + stepY - 1)) < 0.1) { y0 += stepY; moved = true; }
+    else if (y1 - y0 > H * 0.12 && maskDensity(masks.combined, W, x0, x1, Math.max(y0, y1 - stepY + 1), y1) < 0.1) { y1 -= stepY; moved = true; }
+    else if (x1 - x0 > W * 0.18 && maskDensity(masks.combined, W, x0, Math.min(x1, x0 + stepX - 1), y0, y1) < 0.1) { x0 += stepX; moved = true; }
+    else if (x1 - x0 > W * 0.18 && maskDensity(masks.combined, W, Math.max(x0, x1 - stepX + 1), x1, y0, y1) < 0.1) { x1 -= stepX; moved = true; }
+    if (!moved) break;
+  }
+  void aspect;
+  return { x0, x1, y0, y1 };
+}
+function boxMetrics(box, masks, W, H) {
+  const bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
+  let cardIn = 0, woodIn = 0, edgeIn = 0;
+  for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+    const p = y * W + x;
+    if (masks.cardlike[p]) cardIn++;
+    if (masks.wood[p]) woodIn++;
+    if (masks.edge[p]) edgeIn++;
+  }
+  const totalCard = masks.cardFill * W * H;
+  // Perimeter edge: a real card outline on a plain/white table lights up the
+  // box border; an inner text block does not.
+  let perN = 0, perEdge = 0;
+  const band = 2;
+  for (let y = Math.max(0, box.y0 - band); y <= Math.min(H - 1, box.y1 + band); y++)
+    for (let x = Math.max(0, box.x0 - band); x <= Math.min(W - 1, box.x1 + band); x++) {
+      const onPer = x < box.x0 + band || x > box.x1 - band || y < box.y0 + band || y > box.y1 - band;
+      if (!onPer) continue;
+      perN++; if (masks.edge[y * W + x]) perEdge++;
+    }
+  const r2 = (v) => Math.round(v * 100) / 100;
+  return { area: r2((bw * bh) / (W * H)), aspect: r2(bw / bh),
+    fillInBox: r2(cardIn / (bw * bh)), coverage: totalCard ? r2(cardIn / totalCard) : 0,
+    woodInBox: r2(woodIn / (bw * bh)), edgeInBox: r2(edgeIn / (bw * bh)),
+    perimeterEdge: perN ? r2(perEdge / perN) : 0 };
+}
+// Decode + downscale once; returns frame info and scored local candidates
+// (bbox fractions + metrics, best first). Candidate acceptance is decided
+// here; cropCard still re-validates tightness + pixels before using one.
+async function analyzeCardFrame(buf) {
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const img = await loadImage(buf);
+  if (!img.width || !img.height) return null;
+  const k = Math.min(1, 640 / Math.max(img.width, img.height));
+  const W = Math.max(8, Math.round(img.width * k)), H = Math.max(8, Math.round(img.height * k));
+  const c = createCanvas(W, H), x = c.getContext('2d');
+  x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);   // alpha -> white
+  const masks = cardMasks(x.getImageData(0, 0, W, H).data, W, H);
+  const frameAspect = img.width / img.height;
+  // Real card detail: text/photo edges + a non-white interior share. A solid
+  // pale wall has neither, so it can never pass as an already-tight card.
+  const frameDetailOk = masks.edgeFrac > 0.004 && masks.cardFill < 0.97;
+  const candidates = [];
+  const consider = (method, core) => {
+    if (!core) return;
+    const grown = expandBoxToCard(core, masks, W, H);
+    // Small pad so the card border itself is inside the crop.
+    const padX = Math.round(W * 0.006), padY = Math.round(H * 0.006);
+    const box = { x0: Math.max(0, grown.x0 - padX), x1: Math.min(W - 1, grown.x1 + padX),
+      y0: Math.max(0, grown.y0 - padY), y1: Math.min(H - 1, grown.y1 + padY) };
+    const m = boxMetrics(box, masks, W, H);
+    const bbox = { x: box.x0 / W, y: box.y0 / H, w: (box.x1 - box.x0 + 1) / W, h: (box.y1 - box.y0 + 1) / H };
+    const v = validateCropBox(bbox, { cardFill: masks.cardFill, frameDetailOk, frameAspect });
+    let ok = v.ok && m.aspect >= 1.15 && m.aspect <= 2.0 && m.woodInBox <= 0.4;
+    if (method === 'cardlike') ok = ok && m.fillInBox >= 0.34 && m.coverage >= 0.68;
+    else ok = ok && m.fillInBox >= 0.28 &&
+      (m.coverage >= 0.6 || m.perimeterEdge >= 0.3 || masks.cardFill <= 0.5 ||
+       // White card on a white/plain table: card-like coverage is meaningless
+       // (the table is card-like too), but a dense-edge tight rectangle on an
+       // otherwise plain frame is the card.
+       (m.edgeInBox >= 0.1 && m.area <= 0.6 && masks.edgeFrac < 0.07));
+    // Score: tight + card-aspect + filled + covering, wood penalised.
+    const score = (ok ? 100 : 0) + m.coverage * 30 + m.fillInBox * 25 + m.perimeterEdge * 10
+      - Math.abs(m.aspect - 1.586) * 18 - m.woodInBox * 35 - m.area * 45;   // tighter beats full-frame
+    candidates.push({ method, bbox, metrics: m, ok, score: Math.round(score * 10) / 10,
+      rejectReason: ok ? '' : (v.ok ? 'local metrics fail ' + JSON.stringify(m) : v.reason) });
+  };
+  consider('cardlike', projectionBox(masks.cardlike, W, H, 0.05));
+  // Edge-density: smooth the binary edge mask (9x9 mean via integral image)
+  // so text/photo/QR regions project as a dense block instead of single
+  // outline rows collapsing the refinement.
+  const edgeDensity = (() => {
+    const integ = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) { let rowSum = 0;
+      for (let x = 0; x < W; x++) { rowSum += masks.edge[y * W + x]; integ[(y + 1) * (W + 1) + x + 1] = integ[y * (W + 1) + x + 1] + rowSum; } }
+    const out = new Float32Array(W * H), R = 4;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - R), x1 = Math.min(W - 1, x + R), y0 = Math.max(0, y - R), y1 = Math.min(H - 1, y + R);
+      const s = integ[(y1 + 1) * (W + 1) + x1 + 1] - integ[y0 * (W + 1) + x1 + 1]
+              - integ[(y1 + 1) * (W + 1) + x0] + integ[y0 * (W + 1) + x0];
+      out[y * W + x] = s / ((x1 - x0 + 1) * (y1 - y0 + 1));
+    }
+    return out;
+  })();
+  consider('edge', projectionBox(edgeDensity, W, H, 0.008, 0.15, 0.12));
+  // Already-tight photo: card-like pixels fill the frame with real detail.
+  if (masks.cardFill > 0.7 && frameDetailOk) {
+    const bbox = { x: 0, y: 0, w: 1, h: 1 };
+    const m = boxMetrics({ x0: 0, x1: W - 1, y0: 0, y1: H - 1 }, masks, W, H);
+    const v = validateCropBox(bbox, { cardFill: masks.cardFill, frameDetailOk, frameAspect });
+    if (v.ok && m.aspect >= 1.1 && m.aspect <= 2.1)
+      candidates.push({ method: 'already-tight', bbox, metrics: m, ok: true, score: 40, rejectReason: '' });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return { width: img.width, height: img.height, frameAspect,
+    cardFill: Math.round(masks.cardFill * 1000) / 1000,
+    edgeFrac: Math.round(masks.edgeFrac * 1000) / 1000, frameDetailOk, candidates };
+}
+// Local (no-AI) card crop candidates, best first: [{buf,mime,bbox,method,
+// metrics}]. Only tight, validated candidates are returned.
+async function localCropCandidates(buf, mime) {
+  try {
+    const frame = await analyzeCardFrame(buf);
+    if (!frame) return [];
+    const out = [];
+    for (const cand of frame.candidates) {
+      if (!cand.ok) continue;
+      try {
+        const cropped = await cropWithBox(buf, cand.bbox);
+        out.push({ ...cropped, bbox: cand.bbox, method: cand.method, metrics: cand.metrics, cardFill: frame.cardFill });
+      } catch {}
+    }
+    return out;
+  } catch { return []; }
+}
+// Local (no-AI) card crop. Returns {buf,mime,bbox,method,metrics} or null
+// when no tight card rectangle is found.
+async function localCropCard(buf, mime) {
+  const cands = await localCropCandidates(buf, mime);
+  return cands.length ? cands[0] : null;
+}
+// V2.76 crop order: Gemini tight -> local card-like -> local edge -> Gemini
+// retry (second model, stricter prompt) -> flagged original full frame.
+// Every candidate is tightness-validated (area <=0.85 unless the photo is
+// already card-filled) and pixel-checked (black/blank rejected). An untight
+// near-full-frame box is NEVER used as a "best crop" - that is how the full
+// wood table reached the PDF. Aspect 1.2-1.9 preferred (flagged outside).
 async function cropCard(buf, mime, opts) {
   opts = opts || {};
   const label = opts.label || opts.path || 'card';
@@ -485,8 +973,20 @@ async function cropCard(buf, mime, opts) {
   if (!origChk.ok)
     return { buf: null, mime: null, bbox: null, source: 'invalid-original', flagged: true, invalid: true,
       reason: 'original ছবিটাই ঠিক নয়: ' + origChk.reason, stats: origChk.stats };
+  let frame = null;
+  try { frame = await analyzeCardFrame(buf); } catch { frame = null; }
+  const frameInfo = frame ? { cardFill: frame.cardFill, frameDetailOk: frame.frameDetailOk, frameAspect: frame.frameAspect } : {};
+  if (frame) log('📜 crop ' + label + ' frame card-like fill=' + Math.round(frame.cardFill * 100) +
+    '% local candidates=' + frame.candidates.map((c) => c.method + (c.ok ? ':ok' : ':no') +
+      ' area=' + c.metrics.area + ' aspect=' + c.metrics.aspect + ' fill=' + c.metrics.fillInBox +
+      ' cov=' + c.metrics.coverage + ' wood=' + c.metrics.woodInBox).join(' | '));
   const tryCandidate = async (cand, hardAspect) => {
     if (!cand || !cand.buf) return null;
+    const v = validateCropBox(cand.bbox, frameInfo);
+    if (!v.ok) {
+      log('⚠️ crop ' + label + ' [' + cand.source + '] REJECTED tightness: ' + v.reason + ' - অন্য route চেষ্টা হবে');
+      return null;
+    }
     const chk = await checkImage(cand.buf, label + ' crop[' + cand.source + ']');
     cand.stats = chk.stats;
     if (!chk.ok) {
@@ -495,7 +995,7 @@ async function cropCard(buf, mime, opts) {
     }
     const asp = chk.stats.aspect;
     cand.aspectFlag = asp < 1.2 || asp > 1.9;
-    if (hardAspect && (asp < 0.75 || asp > 2.6)) {
+    if (hardAspect && (asp < 0.9 || asp > 2.4)) {
       log('⚠️ crop ' + label + ' [' + cand.source + '] REJECTED aspect ' + asp + ' (card-এর মতো নয়) - অন্য route চেষ্টা হবে');
       return null;
     }
@@ -504,68 +1004,103 @@ async function cropCard(buf, mime, opts) {
   const finish = (cand, flagged, reason) => ({ ...cand, flagged: !!flagged || !!cand.aspectFlag,
     reason: [reason || '', cand.aspectFlag ? 'crop-এর আকার card-এর মতো নয় (aspect ' + (cand.stats && cand.stats.aspect) + ') — PDF দেখে নিন' : '']
       .filter(Boolean).join('; ') });
-  let geminiWhy = '';
-  const untight = [];
-  if (geminiKey) {
-    const models = [...new Set([opts.model || CFG.geminiModel, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
+  const reasons = [];
+  const geminiBox = async (mdl, prompt, source) => {
     const small = await shrinkImage(buf, mime, 1024, 80);   // downscale before bbox call
+    const r = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(mdl) + ':generateContent', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [
+        { text: prompt },
+        { inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } }] }],
+        generationConfig: { maxOutputTokens: 100, responseMimeType: 'application/json' } }),
+      signal: AbortSignal.timeout(45000) });
+    if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
+    const j = await r.json();
+    const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
+    const b = parseOcrJson(ans);
+    const v = validateCropBox(b, frameInfo);
+    log('📜 crop ' + label + ' ' + source + '[' + mdl + '] bbox=' + JSON.stringify(b) + (v.ok ? '' : ' REJECTED: ' + v.reason));
+    if (!v.ok) { reasons.push(source + ': ' + v.reason); return null; }
+    try {
+      const cand = await tryCandidate({ ...(await cropWithBox(buf, b)), bbox: b, source }, true);
+      if (!cand) reasons.push(source + ': crop pixel-check/aspect fail');
+      return cand;
+    } catch (e) {
+      reasons.push(source + ': ' + e.message);
+      log('⚠️ crop ' + label + ' [' + source + '] ' + e.message + ' - অন্য route চেষ্টা হবে');
+      return null;
+    }
+  };
+  const models = geminiKey
+    ? [...new Set([opts.model || CFG.geminiModel, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))]
+    : [];
+  let answeredModel = '';
+  if (geminiKey) {
     for (const mdl of models) {
       try {
-        const r = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(mdl) + ':generateContent', {
-          method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
-          body: JSON.stringify({ contents: [{ role: 'user', parts: [
-            { text: 'Find the ID card rectangle in this photo. Reply ONLY JSON {"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height, tight around card edges only. If no card, {"x":0,"y":0,"w":0,"h":0}.' },
-            { inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } }] }],
-            generationConfig: { maxOutputTokens: 100, responseMimeType: 'application/json' } }),
-          signal: AbortSignal.timeout(45000) });
-        if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
-        const j = await r.json();
-        const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
-        const b = parseOcrJson(ans);
-        const v = validateCropBox(b);
-        log('📜 crop ' + label + ' gemini[' + mdl + '] bbox=' + JSON.stringify(b) + (v.ok ? '' : ' REJECTED: ' + v.reason));
-        if (v.ok) {
-          let cand = null;
-          try { cand = await tryCandidate({ ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }, true); }
-          catch (e) { log('⚠️ crop ' + label + ' [gemini] ' + e.message + ' - অন্য route চেষ্টা হবে'); }
-          if (cand) return finish(cand, false, '');
-          geminiWhy = geminiWhy || 'gemini crop pixel-check/aspect fail';
-        } else {
-          geminiWhy = v.reason;
-          if (b && b.w > 0 && b.h > 0) { try { untight.push({ ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }); } catch {} }
-        }
-        break;   // a answered box: retry local/other, not more models
-      } catch (e) { geminiWhy = e.message; log('⚠️ Gemini crop failed [' + mdl + '] ' + label + ': ' + e.message); }
+        const cand = await geminiBox(mdl,
+          'Find the ID card rectangle in this photo. The card may be small on a table or other background - ' +
+          'the box must be tight around the card edges ONLY, excluding table/background. Reply ONLY JSON ' +
+          '{"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height. If no card, {"x":0,"y":0,"w":0,"h":0}.',
+          'gemini');
+        answeredModel = mdl;
+        if (cand) return finish(cand, false, '');
+        break;   // an answered box: try local routes, then the stricter retry
+      } catch (e) { reasons.push('gemini[' + mdl + ']: ' + e.message); log('⚠️ Gemini crop failed [' + mdl + '] ' + label + ': ' + e.message); }
     }
   }
-  const local = await localCropCard(buf, mime);
-  if (local) {
-    const v = validateCropBox(local.bbox);
-    log('📜 crop ' + label + ' local bbox=' + JSON.stringify(local.bbox) + (v.ok ? '' : ' REJECTED: ' + v.reason));
-    if (v.ok) {
-      const cand = await tryCandidate({ ...local, source: 'local' }, true);
+  // Both local methods (card-like projection, then edge-density projection).
+  if (frame) {
+    for (const lc of frame.candidates) {
+      if (!lc.ok) { reasons.push('local-' + lc.method + ': ' + lc.rejectReason); continue; }
+      let cand = null;
+      try {
+        cand = await tryCandidate({ ...(await cropWithBox(buf, lc.bbox)), bbox: lc.bbox,
+          source: 'local', method: lc.method, metrics: lc.metrics }, true);
+      } catch (e) { reasons.push('local-' + lc.method + ': ' + e.message); }
+      if (cand) {
+        log('📜 crop ' + label + ' local-' + lc.method + ' bbox=' + JSON.stringify(lc.bbox) + ' metrics=' + JSON.stringify(lc.metrics));
+        return finish(cand, false, '');
+      }
+      reasons.push('local-' + lc.method + ': pixel-check/aspect fail');
+    }
+  } else reasons.push('local: frame analysis failed');
+  // Gemini retry: a second model with a stricter prompt, only after the
+  // first Gemini box and both local methods have failed.
+  if (geminiKey) {
+    const retryModel = models.find((m) => m !== answeredModel) || models[0];
+    try {
+      const cand = await geminiBox(retryModel,
+        'RETRY - the previous attempt failed to find a tight card box. Look again carefully: there is an ID card ' +
+        'somewhere in this photo, possibly small, on a table/background that must be EXCLUDED. Return the tight ' +
+        'rectangle around the card edges only - do NOT return the whole photo or the table. The card is landscape ' +
+        '(wider than tall, aspect about 1.59) even if the photo is portrait. Reply ONLY JSON ' +
+        '{"x":0,"y":0,"w":0,"h":0} as fractions 0-1 of image width/height.',
+        'gemini-retry');
       if (cand) return finish(cand, false, '');
-      geminiWhy = geminiWhy || 'local crop pixel-check/aspect fail';
-    } else { untight.push({ ...local, source: 'local' }); geminiWhy = geminiWhy || v.reason; }
-  } else log('📜 crop ' + label + ' local: no tight card rectangle found');
-  for (const u of untight) {
-    const cand = await tryCandidate(u, false);
-    if (cand) {
-      log('⚠️ crop ' + label + ' FLAGGED (tight হয়নি: ' + (geminiWhy || 'no tight crop') + ') - best crop (' + cand.source + ') used, owner must check PDF');
-      return finish(cand, true, 'Aadhaar crop tight হয়নি (best crop ব্যবহার হয়েছে) — PDF-টা দেখে নিন');
-    }
+    } catch (e) { reasons.push('gemini-retry[' + retryModel + ']: ' + e.message); log('⚠️ Gemini crop retry failed [' + retryModel + '] ' + label + ': ' + e.message); }
   }
-  // Safe fallback: the original full frame, white-flattened + pixel-checked.
+  // Flagged fallback ONLY now: the original full frame, white-flattened and
+  // pixel-checked, with a truthful warning. Never an untight "best crop",
+  // never black/blank. If even the original is bad, buf=null/invalid.
+  const why = [...new Set(reasons)].join('; ').slice(0, 300) || 'no tight crop found';
   try {
     const full = await encodeJpeg(buf, 1600, 88, false);
     const cand = await tryCandidate({ buf: full.buf, mime: 'image/jpeg', bbox: { x: 0, y: 0, w: 1, h: 1 }, source: 'original' }, false);
-    if (cand) {
-      log('⚠️ crop ' + label + ' FLAGGED - পুরো original ছবি ব্যবহার হয়েছে (black/blank crop বাদ), owner must check PDF');
-      return finish(cand, true, 'Aadhaar crop tight হয়নি — পুরো original ছবি PDF-এ দেওয়া হয়েছে, দেখে নিন');
+    // tryCandidate rejects the full frame on tightness unless already-tight;
+    // for the flagged fallback that rejection is expected - use the checked
+    // original directly, clearly flagged.
+    const fallback = cand || (await (async () => {
+      const chk = await checkImage(full.buf, label + ' crop[original-flagged]');
+      return chk.ok ? { buf: full.buf, mime: 'image/jpeg', bbox: { x: 0, y: 0, w: 1, h: 1 }, source: 'original', stats: chk.stats } : null;
+    })());
+    if (fallback) {
+      log('⚠️ crop ' + label + ' FLAGGED - tight crop পাওয়া যায়নি (' + why + '), পুরো original ছবি ব্যবহার হয়েছে, owner must check PDF');
+      return finish(fallback, true, 'Aadhaar crop tight হয়নি — পুরো original ছবি PDF-এ দেওয়া হয়েছে, দেখে নিন (কারণ: ' + why + ')');
     }
   } catch (e) { log('⚠️ crop ' + label + ' original fallback failed: ' + e.message); }
   return { buf: null, mime: null, bbox: null, source: 'invalid', flagged: true, invalid: true,
-    reason: 'কোনো route-এই ঠিক ছবি পাওয়া যায়নি (black/blank বাদ দেওয়া হয়েছে)', stats: origChk.stats };
+    reason: 'কোনো route-এই ঠিক ছবি পাওয়া যায়নি (black/blank বাদ দেওয়া হয়েছে; ' + why + ')', stats: origChk.stats };
 }
 // Exactly front+back (gate-checked by the caller) -> ONE A4 PDF, front top,
 // back bottom, hard-verified under 2 MB. Returns {buf, crops, flagged,
@@ -770,4 +1305,4 @@ async function openPortalAndFill({ browser, profileDir, customer, log: logFn, on
   return filledAnnounced || trackingSent;
 }
 
-module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };
+module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, localCropCandidates, analyzeCardFrame, verifyWhiteBg, floodFillWhiteBg, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };

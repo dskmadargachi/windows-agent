@@ -1,5 +1,41 @@
 # Windows Agent changes
 
+## v2.76 (2026-12-26) — tight Aadhaar crop on the table + photo background really white
+- **Crop root cause (Rajesh's test: card photo on a wood table, PDF showed the
+  full table, card small):** the old local crop compared pixels with the four
+  corner colours — on textured wood the whole frame "differs", the box became
+  the full frame, tightness validation rejected it, and that same untight box
+  was still used as the "best crop". A near-full-frame Gemini box took the
+  same path.
+- **Crop fix:** two local detectors on a downscaled copy — (1) card-like
+  projection (bright + low-saturation white card vs darker saturated wood,
+  row/column density → dense rectangle, refined in-range), (2) edge-density
+  (Sobel) projection — each expanded only over card interior (white/header/
+  text, not wood) so the header is included and the table is not. Candidates
+  carry area/aspect/fill/coverage/wood metrics. Tightness: bbox area ≤0.85
+  accepted; >0.85 only when card-like pixels fill >70% of the frame with real
+  card detail (already-tight photo); aspect 1.2–1.9 preferred. Order: Gemini
+  → local card-like → local edge → Gemini retry (second model, stricter
+  prompt) → flagged original full frame with a truthful warning. An untight
+  candidate is never a "best crop" again.
+- **Photo root cause (background did not become white on the PC):** the
+  release zip pack list in `.github/workflows/build-exe.yml` never included
+  `passport_sheet.py` — it existed only inside the .exe — so Node's
+  `removeBgWhite()` could not find the script next to `local-print-server.js`
+  and fell back to the original photo. Secondary gaps: no corner-white check
+  on the claimed white-bg output, the remove.bg key from `config.env` was
+  never passed to the script, and a system Python without Pillow crashed the
+  cert filter before the one-time rembg install could run.
+- **Photo fix:** `passport_sheet.py` ships in the zip (build fails if it is
+  missing from the package) and the GUI extracts its bundled copy next to the
+  .exe when missing/stale; the exact failure reason is logged and sent in the
+  owner warning; white-bg is claimed only after `verifyWhiteBg()` (top
+  corners >240, most of the border white, subject preserved) on the final
+  compressed 15–95 KB file; when rembg cannot run, a flood-fill from the
+  edges whitens plain backgrounds (busy background = original + alert, never
+  a false white claim). Telegram states the actual method
+  (rembg / flood-fill / original + reason).
+
 ## v2.75 (2026-12-26) — certificate image pipeline: black/blank can never pass
 - **Root cause (Rajesh's test: PDF front slot solid black, photo 1.1 KB blank
   white claimed as white-bg):** canvases were left transparent and encoded

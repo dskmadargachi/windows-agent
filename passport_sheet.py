@@ -18,7 +18,7 @@ When the agent runs as a PyInstaller .exe, rembg is used through a system Python
 
 Command line (also used by the agent for step 1 from the .exe):
     python passport_sheet.py --rembg-filter < in.jpg > out.png
-    python passport_sheet.py --cert-photo-filter < in.jpg > out-white.jpg   (V2.75 certificate photo; exit 3 = no remover / blank-black output)
+    python passport_sheet.py --cert-photo-filter < in.jpg > out-white.jpg   (V2.76 certificate photo; exit 3 = no remover / blank-black / not-white output)
     python passport_sheet.py photo.jpg 6 outdir [--bg white|blue] [--size 35x45|2x2|25x35|30x35|4x6] [--remove-bg|--keep-bg]
 """
 import io, os, re, subprocess, sys, shutil, json, urllib.request, uuid
@@ -463,7 +463,7 @@ def _alpha_coverage(rgba):
 
 
 def cert_photo_white(rgba):
-    """V2.75: RGBA cut-out -> (white-bg JPEG bytes, '') or (None, reason).
+    """V2.76: RGBA cut-out -> (white-bg JPEG bytes, '') or (None, reason).
     A blank/black result is a FAILURE (caller falls back to the original
     photo with a warning), never a white-bg success claim."""
     from PIL import Image, ImageStat
@@ -485,6 +485,26 @@ def cert_photo_white(rgba):
     if stddev < 5 or pct_white > 97 or pct_black > 85:
         return None, (f"cert-photo: output blank/black (stddev {stddev:.1f}, "
                       f"white {pct_white:.0f}%, black {pct_black:.0f}%)")
+    # V2.76: actually-white gate - top corners near-white (>240) and most of
+    # the border white (shoulders may touch the bottom corners), subject kept.
+    w, h = out.size
+    patch = max(3, int(min(w, h) * 0.06))
+    def _corner_white(cx, cy):
+        px = out.crop((cx, cy, cx + patch, cy + patch)).resize((1, 1)).getpixel((0, 0))
+        return min(px) > 240, px
+    tl_ok, tl = _corner_white(0, 0)
+    tr_ok, tr = _corner_white(w - patch, 0)
+    if not (tl_ok and tr_ok):
+        return None, f"cert-photo: top corners not white (TL {tl}, TR {tr}) - background not removed"
+    ring = max(2, int(min(w, h) * 0.03))
+    border = [out.crop((0, 0, w, ring)), out.crop((0, h - ring, w, h)),
+              out.crop((0, 0, ring, h)), out.crop((w - ring, 0, w, h))]
+    bw = bn = 0
+    for strip in border:
+        hist = strip.convert("L").histogram()
+        bw += sum(hist[241:]); bn += strip.size[0] * strip.size[1]
+    if bn and bw / bn < 0.55:
+        return None, f"cert-photo: border only {bw / bn:.0%} white - background not removed"
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=92)
     return buf.getvalue(), ""
@@ -492,14 +512,27 @@ def cert_photo_white(rgba):
 
 if __name__ == "__main__":
     if "--cert-photo-filter" in sys.argv:
-        # V2.75 certificate photo: stdin image -> stdout JPEG on WHITE background,
+        # V2.76 certificate photo: stdin image -> stdout JPEG on WHITE background,
         # through the same ensure_rembg route as passport photos (clean env,
         # system-Python discovery, one-time install, remove.bg fallback).
         # Exit 3 when no background remover worked OR the result is blank/black
         # (alpha coverage / variance gate in cert_photo_white) - the caller
         # then falls back to the original photo with a truthful warning.
-        from PIL import Image
         _log = lambda *a: print(*a, file=sys.stderr)
+        try:
+            from PIL import Image
+        except Exception:
+            # V2.76: a system Python without Pillow used to crash here before
+            # the one-time rembg install (which also installs pillow) could
+            # run. Install first, then retry the import once.
+            _log("cert-photo: Pillow missing in this Python - running one-time rembg/pillow install")
+            ensure_rembg(_log)
+            try:
+                import importlib; importlib.invalidate_caches()
+                from PIL import Image
+            except Exception as e:
+                print(f"cert-photo: Pillow unavailable in this Python ({e})", file=sys.stderr)
+                sys.exit(3)
         _img = Image.open(io.BytesIO(sys.stdin.buffer.read()))
         _rgba, _method = remove_background(_img, _log, os.environ.get("REMOVEBG_API_KEY", ""))
         if _method == "none":

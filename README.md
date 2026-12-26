@@ -63,6 +63,10 @@ Plain limits, stated honestly:
 
 ---
 
+## v2.76
+
+Tight Aadhaar crop on table backgrounds: a card-like (bright/low-saturation) projection detector plus an edge-density detector find the card on a wood table at any position/scale (landscape card in a portrait photo included); a crop covering >85% of the frame is rejected unless the photo is already card-filled, and an untight box is never used as a "best crop" - Gemini, both local methods and a stricter Gemini retry run before a flagged original fallback. Certificate photo white background is now corner/border pixel-verified, `passport_sheet.py` ships in the release zip (its absence was why the background did not become white on the PC; the GUI also extracts its bundled copy), and a flood-fill fallback whitens plain backgrounds when rembg cannot run - otherwise the original photo goes with a truthful warning naming the reason. See `CHANGES.md`.
+
 ## v2.75
 
 Certificate image pipeline is pixel-checked at every stage: a black/blank crop or photo is rejected and the next route is tried (other crop, then the original full frame); the photo is white-background only when the background-removed output is a real photo, otherwise the original photo is sent with a clear warning. See `CHANGES.md`.

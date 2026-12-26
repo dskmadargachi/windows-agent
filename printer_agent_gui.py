@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.75  -  rajeshshop.in
+Windows Agent (GUI) v2.76  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.75"
+APP_VERSION = "2.76"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -75,6 +75,25 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "settings.json")
 # ------------------------------------------------------------------ helpers
 def app_dir():
     return os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+
+
+def ensure_passport_sheet_file(log=None):
+    """v2.76: the Node certificate-photo route runs passport_sheet.py with a
+    system Python, so the file must exist NEXT TO the Agent. The release zip
+    now ships it; this also extracts the copy bundled inside the .exe when it
+    is missing/stale (the zip pack list omitted it before v2.76, which is why
+    the portrait background never became white on the PC)."""
+    try:
+        dst = os.path.join(app_dir(), "passport_sheet.py")
+        src = os.path.join(getattr(sys, "_MEIPASS", ""), "passport_sheet.py")
+        if getattr(sys, "frozen", False) and os.path.exists(src):
+            if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(src):
+                shutil.copyfile(src, dst)
+                if log: log("passport_sheet.py placed next to the Agent (certificate photo white-background route)")
+        return dst if os.path.exists(dst) else ""
+    except Exception as e:
+        if log: log(f"passport_sheet.py extract failed: {e}")
+        return ""
 
 
 def ext(name):
@@ -11905,6 +11924,9 @@ def run_webview_gui():
     PRINT_OPTS.update({k: cfg.get(k, "") for k in PRINT_KEYS})
     st = WebState(); agent = Agent(cfg, st); wa = WaBridge(cfg, st); mirror = Mirror(cfg)
     def _warm():                                           # find/install rembg + download/load its model in the background
+        try:
+            ensure_passport_sheet_file(st.log)             # v2.76: Node cert-photo route needs passport_sheet.py next to the Agent
+        except Exception: pass
         try:
             import passport_sheet; passport_sheet.prewarm(st.log)
         except Exception: pass
