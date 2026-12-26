@@ -1,10 +1,10 @@
 'use strict';
-/* GENERATED SYNC (V2.76): same body as makePortalAuto() inlined in
+/* GENERATED SYNC (V2.77): same body as makePortalAuto() inlined in
  * local-print-server.js (the runtime copy), plus CFG/log shims so this file
  * also works standalone / in dummy tests. Edit the inline body, re-sync. */
 const CFG = { geminiKey: (process.env.GEMINI_API_KEY || '').trim(), geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(), removebgKey: (process.env.REMOVEBG_API_KEY || '').trim() };
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-IN', { hour12: false }), ...a);
-/* Rajesh Shop Portal Auto (V2.76 tight card crop on table backgrounds + verified white-bg photo (passport_sheet.py shipped in zip, flood-fill fallback); V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.77 cert role resolution (back-on-table re-classify, duplicate portrait dedupe, fast parallel flow); V2.76 tight card crop on table backgrounds + verified white-bg photo (passport_sheet.py shipped in zip, flood-fill fallback); V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -219,6 +219,158 @@ function classifyGate(images, ocr) {
 // (text/photo edges), so a solid pale wall can never pass as a card.
 // info = { cardFill, frameDetailOk, frameAspect } from analyzeCardFrame().
 // Aspect 1.2-1.9 is preferred (flagged outside it, rejected wildly outside).
+
+// ---------- V2.77 cert role resolution ----------
+// Rajesh v2.76 test: Aadhaar BACK (small card on wood) was classified "photo"
+// and the same portrait sent repeatedly stayed as extra photo x3, so the gate
+// stopped a bundle that actually contained front+back+photo. Resolution:
+// (1) perceptual dedupe of duplicate portraits in the bundle, (2) when a side
+// is missing and extra photo/other images exist, re-examine those candidates
+// locally (card-rectangle score: a card on a table vs a face filling frame)
+// and, if still ambiguous, one focused Gemini re-classification, (3) extra
+// copies of a role never block: keep the largest, warn the owner.
+async function phashBits(buf) {
+  try {
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(buf);
+    const sc = Math.min(1, 256 / Math.max(img.width, img.height));
+    const W = Math.max(8, Math.round(img.width * sc)), H = Math.max(8, Math.round(img.height * sc));
+    const c = createCanvas(W, H), x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data, g = new Float64Array(64), n = new Float64Array(64);
+    for (let yy = 0; yy < H; yy++) { const r = Math.min(7, (yy * 8 / H) | 0);
+      for (let xx = 0; xx < W; xx++) { const col = Math.min(7, (xx * 8 / W) | 0), i = (yy * W + xx) * 4, k = r * 8 + col;
+        g[k] += d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11; n[k]++; } }
+    let mean = 0; for (let k = 0; k < 64; k++) { g[k] /= n[k]; mean += g[k]; } mean /= 64;
+    let bits = ''; for (let k = 0; k < 64; k++) bits += g[k] > mean ? '1' : '0';
+    return bits;
+  } catch { return ''; }
+}
+const hamDist = (a, b) => { let h = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) h++; return h; };
+// Perceptual dedupe within a list of images (identical portrait resends,
+// recompressed by WhatsApp): keep the largest copy of each near-identical set.
+async function dedupePerceptual(images, threshold, logFn) {
+  const hashes = await Promise.all((images || []).map((im) => phashBits(im.buf)));
+  const keep = [], keepHash = []; let dropped = 0;
+  (images || []).forEach((im, i) => {
+    const at = hashes[i] ? keepHash.findIndex((h) => h && hamDist(h, hashes[i]) <= (threshold == null ? 8 : threshold)) : -1;
+    if (at >= 0) {
+      dropped++;
+      if (im.buf.length > keep[at].buf.length) { keep[at] = im; keepHash[at] = hashes[i]; }
+      if (logFn) logFn('♻️ duplicate portrait dropped in cert bundle (same photo sent again, kept largest)');
+    } else { keep.push(im); keepHash.push(hashes[i]); }
+  });
+  return { files: keep, dropped };
+}
+const MISSING_BN = { front: 'আধার কার্ডের সামনের পিঠ (নাম/ছবির দিক)', back: 'আধার কার্ডের পিছনের পিঠ (ঠিকানার দিক)',
+  photo: 'পাসপোর্ট সাইজ রঙিন ছবি', 'name (OCR)': 'আধার কার্ডের পরিষ্কার ছবি (নাম পড়া যায়নি)' };
+function missingBn(missing) { return (missing || []).map((m) => MISSING_BN[m] || m).join(', '); }
+// Focused Gemini re-classification of candidate images only (gate retry).
+async function reclassifyCandidates(geminiKey, model, candidates, want, logFn, opts) {
+  opts = opts || {}; const lg = logFn || log;
+  if (!geminiKey || !candidates.length) return null;
+  const fetchImpl = opts.fetchImpl || fetch;
+  const parts = [{ text: 'These images were sent for a certificate. Exactly one of them may be the Aadhaar card ' + want +
+    ' side. Aadhaar BACK: a printed card (often photographed small on a table/floor) with address text, a large QR code, UIDAI logo/text, NO large face. ' +
+    'Aadhaar FRONT: printed card with a SMALL photo, name, date of birth, 12-digit number. ' +
+    'A person/passport PHOTO: a large human face filling much of the frame, no card, no QR code, no printed address block. ' +
+    'Do not call a card a photo just because it is small in the frame. Reply ONLY JSON: {"roles":["back","photo"]} with one role per image in order (' +
+    candidates.length + ' images), each "front", "back", "photo" or "other".' }];
+  for (const im of candidates) {
+    const small = await shrinkImage(im.buf, im.mime, 768, 80);
+    parts.push({ inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } });
+  }
+  const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
+  for (const mdl of models) {
+    try {
+      const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { maxOutputTokens: 200, responseMimeType: 'application/json' } }),
+        signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
+      const j = await r.json();
+      const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
+      const data = parseOcrJson(ans);
+      if (Array.isArray(data.roles) && data.roles.length === candidates.length) {
+        lg('📜 cert re-classify [' + mdl + '] roles=' + JSON.stringify(data.roles));
+        return data.roles.map((x) => String(x || '').toLowerCase().trim());
+      }
+    } catch (e) { lg('⚠️ cert re-classify failed [' + mdl + ']: ' + e.message); }
+  }
+  return null;
+}
+// Resolve roles into exactly front+back+photo when the evidence allows.
+// Returns { gate, warnings, droppedDuplicates, reclassified }.
+async function resolveCertRoles(images, ocr, opts) {
+  opts = opts || {}; const lg = opts.logFn || log;
+  const warnings = []; let droppedDuplicates = 0; const reclassified = [];
+  let roles = (ocr && Array.isArray(ocr.roles) ? ocr.roles : []).map((r) => String(r || '').toLowerCase().trim());
+  if (roles.length !== (images || []).length) roles = (images || []).map(() => 'other');
+  const idxOf = (r) => roles.map((x, i) => x === r ? i : -1).filter((i) => i >= 0);
+  // (1) duplicate portraits / extra copies of photo: perceptual dedupe first.
+  if (idxOf('photo').length > 1) {
+    const photoIdx = idxOf('photo');
+    const dd = await dedupePerceptual(photoIdx.map((i) => images[i]), 8, lg);
+    droppedDuplicates += dd.dropped;
+    if (dd.dropped) warnings.push('একই ছবি বারবার পাঠানো হয়েছিল — duplicate ছবি বাদ দিয়ে একটা রাখা হয়েছে');
+    const keptSet = new Set(dd.files);
+    roles = roles.map((r, i) => (r === 'photo' && !keptSet.has(images[i])) ? 'duplicate' : r);
+  }
+  // (2) missing side + spare candidates: local card score, then Gemini retry.
+  for (const want of ['back', 'front']) {
+    if (idxOf(want).length) continue;
+    const spare = roles.map((r, i) => (r === 'photo' || r === 'other') ? i : -1)
+      .filter((i) => i >= 0 && !(want === 'back' && idxOf('photo').length === 1 && roles[i] === 'photo' && idxOf('other').length === 0 && images.length <= 3));
+    // candidates: every spare except we must keep one photo if possible
+    const candIdx = spare.filter((i) => roles[i] !== 'photo' || idxOf('photo').length > 1);
+    if (!candIdx.length) continue;
+    const scored = [];
+    for (const i of candIdx) {
+      let score = -999;
+      try {
+        const frame = await analyzeCardFrame(images[i].buf);
+        const best = frame && frame.candidates && frame.candidates[0];
+        if (best && best.ok) score = best.score;
+        else if (frame) score = Math.round((frame.cardFill || 0) * 40 + (frame.edgeFrac || 0) * 200);
+      } catch {}
+      scored.push({ i, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    let pick = null, how = '';
+    if (scored.length && scored[0].score >= 100 && (scored.length === 1 || scored[0].score - scored[1].score >= 12)) {
+      pick = scored[0].i; how = 'local card-rectangle score ' + scored[0].score;
+    } else if (opts.geminiKey || CFG.geminiKey) {
+      const rr = await reclassifyCandidates(opts.geminiKey || CFG.geminiKey, opts.model || CFG.geminiModel,
+        candIdx.map((i) => images[i]), want, lg, opts);
+      if (rr) {
+        const hits = rr.map((r, k) => r === want ? candIdx[k] : -1).filter((i) => i >= 0);
+        if (hits.length === 1) { pick = hits[0]; how = 'Gemini re-classification'; }
+      }
+    }
+    if (pick != null) {
+      lg('📜 cert role fixed: image ' + (pick + 1) + ' "' + roles[pick] + '" -> "' + want + '" (' + how + ')');
+      reclassified.push({ index: pick, from: roles[pick], to: want, how });
+      roles[pick] = want;
+    }
+  }
+  if (!idxOf('photo').length && idxOf('other').length === 1) { roles[idxOf('other')[0]] = 'photo'; reclassified.push({ index: idxOf('other')[0], from: 'other', to: 'photo', how: 'only spare image' }); }
+  // (3) extra copies of a role never block: keep largest, drop the rest.
+  for (const r of ['front', 'back', 'photo']) {
+    const idx = idxOf(r);
+    if (idx.length > 1) {
+      idx.sort((a, b) => images[b].buf.length - images[a].buf.length);
+      for (const i of idx.slice(1)) { roles[i] = 'duplicate'; droppedDuplicates++; }
+      warnings.push('বাড়তি ' + r + ' ছবি বাদ দিয়ে সবচেয়ে পরিষ্কারটা রাখা হয়েছে — মিলিয়ে দেখুন');
+    }
+  }
+  const selIdx = ['front', 'back', 'photo'].map((r) => idxOf(r)[0]).filter((i) => i != null);
+  const selImages = selIdx.map((i) => images[i]);
+  const selRoles = selIdx.map((i) => roles[i]);
+  const gate = classifyGate(selImages, { ...(ocr || {}), roles: selRoles });
+  gate.roles = roles; gate.selectedRoles = selRoles;
+  return { gate, warnings, droppedDuplicates, reclassified, roles };
+}
+
 function validateCropBox(b, info) {
   info = info || {};
   if (!b || !(b.w > 0.22) || !(b.h > 0.12) || b.x < 0 || b.y < 0 || b.x + b.w > 1.02 || b.y + b.h > 1.02)
@@ -1161,10 +1313,10 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
   const lg = logFn || log;
   if (!geminiKey || !images || !images.length) return {};
   const fetchImpl = opts.fetchImpl || fetch;
-  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front" (Aadhaar front: photo+name+DOB+number), "back" (Aadhaar back: address), "photo" (passport/person photo, no card), or "other". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
-  for (const im of images) {   // ALL images - a 6-image duplicate bundle is classified whole
-    const small = await shrinkImage(im.buf, im.mime, 1024, 80);   // downscale for Gemini
-    parts.push({ inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } });
+  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front", "back", "photo" or "other". FRONT = Aadhaar front: printed card, SMALL photo, name, DOB, 12-digit number. BACK = Aadhaar back: printed card with address text, large QR code, UIDAI text, NO large face - it may be photographed small on a table/floor, still call it "back", never "photo". PHOTO = passport/person photo: a LARGE human face filling much of the frame, no card, no QR code, no printed address. A card lying on a table is never a photo. The same portrait may be sent more than once; classify each copy "photo". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
+  { // V2.77 parallel shrink at 768px: classification/OCR stays readable, upload+Gemini faster
+    const smalls = await Promise.all(images.map((im) => shrinkImage(im.buf, im.mime, 768, 78)));
+    for (const small of smalls) parts.push({ inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } });
   }
   const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash'].filter(Boolean))];
   let best = null;
@@ -1173,8 +1325,8 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
       const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts }],
-          generationConfig: { maxOutputTokens: 800, responseMimeType: 'application/json' } }),
-        signal: AbortSignal.timeout(60000),
+          generationConfig: { maxOutputTokens: 500, responseMimeType: 'application/json' } }),
+        signal: AbortSignal.timeout(35000),
       });
       if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
       const j = await r.json();
@@ -1305,4 +1457,4 @@ async function openPortalAndFill({ browser, profileDir, customer, log: logFn, on
   return filledAnnounced || trackingSent;
 }
 
-module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, localCropCandidates, analyzeCardFrame, verifyWhiteBg, floodFillWhiteBg, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };
+module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, resolveCertRoles, dedupePerceptual, missingBn, reclassifyCandidates, validateCropBox, cropCard, localCropCard, localCropCandidates, analyzeCardFrame, verifyWhiteBg, floodFillWhiteBg, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };

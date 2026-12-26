@@ -1,5 +1,23 @@
 # Windows Agent changes
 
+## v2.77 (2026-12-26) — cert back re-classify, duplicate portrait dedupe, fast flow
+- Rajesh v2.76 test: Aadhaar back (small card on wood) classified "photo",
+  same portrait repeated = extra photo x3, gate stopped a complete bundle;
+  batches replied in 4-11s, Done->result ~35s with no interim message.
+- Role resolution before gate: perceptual dedupe of duplicate portraits
+  (keep largest); missing front/back + spare photo/other re-examined by
+  local card-rectangle score, then one focused Gemini re-classification
+  (back = address/QR/UIDAI, no large face; photo = large face, no card);
+  extra copies never block (keep largest, warn owner). OCR prompt now
+  states card-on-table is never a photo.
+- Gate stop: customer WhatsApp in Bengali naming exactly the missing
+  document; Worker V11.72 reopens the session keeping existing files so
+  only the missing one is resent, then done again.
+- Speed: intake quiet 8s -> 3s; immediate "কাগজ যাচাই হচ্ছে" ack on Done;
+  progress message if checking >10s; parallel bundle downloads, parallel
+  OCR shrink (768px), PDF crop and photo bg-remove in parallel; timing
+  log lines (⏱️) at each stage.
+
 ## v2.76 (2026-12-26) — tight Aadhaar crop on the table + photo background really white
 - **Crop root cause (Rajesh's test: card photo on a wood table, PDF showed the
   full table, card small):** the old local crop compared pixels with the four
