@@ -1,5 +1,28 @@
 # Windows Agent changes
 
+## v2.80 (2026-12-26) — Local OCR actually reads + Local-only zero network + PVC-size PDF
+- Rajesh v2.79 log: Local only read NO text, and Gemini re-classify ran
+  despite Local only. Root causes fixed: (1) explicit geminiKey:'' fell
+  back to the env key (`opts.geminiKey || CFG.geminiKey`) - empty is now
+  respected and OCR mode is a hard guard in re-classify, crop bbox and
+  remove.bg routes; Local only = zero network calls, tested.
+  (2) Windows OCR used TryCreateFromUserProfileLanguages only (null when
+  the profile language has no OCR pack) on a 1600px whole photo (card
+  text tiny on a table), with stderr swallowed. Now en-US/en-IN/bn-IN/
+  hi-IN tried explicitly, the locally cropped card is upscaled to ~2000px
+  grayscale contrast-stretched first (full frame second), Tesseract
+  --psm 6 when installed, and failures log the real reason.
+- Multi-layout Aadhaar parser (PVC card, paper letter/e-Aadhaar, masked,
+  old card): classify by cues not position; name from Name: label, line
+  above DOB, letter To-block, or printed name line - wherever it is.
+- Local role completion: two card-rectangle images + least card-like
+  spare resolve front/back/photo without Gemini.
+- Aadhaar PDF: A4 page, each cropped side placed at actual PVC card size
+  85.6 x 54 mm (fitted, never stretched/full-page; exact when crop
+  aspect is card-like).
+- tests-v280.js 10/10 (layouts, zero-network, PDF size) + v277/v278/v279
+  suites still pass. Real Windows OCR on Rajesh's PC = his retest proof.
+
 ## v2.79 (2026-12-26) — OCR mode setting + local OCR fallback (includes v2.78 field fixes)
 - Settings > Connection: Certificate OCR mode - Auto (default, Gemini
   primary, local OCR fallback when Gemini has no key / quota / error /
