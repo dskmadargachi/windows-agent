@@ -1,5 +1,20 @@
 # Windows Agent changes
 
+## v2.78 (2026-12-26) — cert field fixes: round income, email blank, Document 3 blank
+- Rajesh test (v2.77 mostly working): Annual Family Income random ROUND
+  numbers only (60000/70000/.../120000, step 10000; a stated odd income is
+  rounded to nearest 10000, clamped 60000-120000).
+- Email ID stays BLANK. Root cause: label "Email Address" matched the
+  /address/ pattern and was filled with the village (Madargachi). Email
+  fields are now skipped outright and email words are stripped from the
+  label before field matching, so village/address cannot leak there.
+  WhatsApp number field still gets the WhatsApp number.
+- Supporting Document 3 completely blank: no document type, no document
+  number, no file upload (only first two doc selects/numbers/PDF inputs
+  are touched; CDP upload capped at 2 PDF fields as a second guard).
+  Documents 1+2 unchanged: Aadhaar Card, same number, Aadhaar PDF.
+- tests-v278.js fake-DOM harness 7/7.
+
 ## v2.77 (2026-12-26) — cert back re-classify, duplicate portrait dedupe, fast flow
 - Rajesh v2.76 test: Aadhaar back (small card on wood) classified "photo",
   same portrait repeated = extra photo x3, gate stopped a complete bundle;

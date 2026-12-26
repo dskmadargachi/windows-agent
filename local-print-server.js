@@ -1178,7 +1178,10 @@ function sanitizeCustomer(c) {
   let age=null; const dm=/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/.exec(out.dob||''); if(dm) age=(Date.now()-new Date(+dm[3],+dm[2]-1,+dm[1]))/31557600000;
   out.salutation = age!==null&&age<18 ? 'Miss' : (/female/i.test(out.gender)?'Mrs':'Mr');
   out.relation = out.father ? 'Father' : (out.mother ? 'Mother' : 'Father');
-  if(!out.annual_income) out.annual_income=String(80000+Math.floor(Math.random()*41)*500); // Rajesh: random 80,000-1,00,000 everyone
+  // Rajesh 2026-12-26: income random ROUND number only (60k/70k/.../120k),
+  // never an odd amount like 87342 - also round a stated income to nearest 10k.
+  const _inc=parseInt(String(out.annual_income||'').replace(/\D/g,''),10);
+  out.annual_income=String(_inc>0?Math.min(120000,Math.max(60000,Math.round(_inc/10000)*10000)):60000+Math.floor(Math.random()*7)*10000);
   if(!out.income_source) out.income_source='Agriculture';
   out.guardian = out.father || out.mother || '';
   return out;
@@ -1249,30 +1252,42 @@ function isPlaceholder(el){var v=String(el.value||'').trim().toLowerCase();
 // custom (non-native) dropdown already opened by us: pick Aadhaar Card option
 if(window.__rajeshDocPending){var opts=document.querySelectorAll('[role=option],li[role=option]');
  for(var oi=0;oi<opts.length;oi++){if(/aadhaar/i.test(opts[oi].textContent)){opts[oi].click();window.__rajeshDocPending=false;filled++;break;}}}
+var __docSelN=0,__docNumN=0,__pdfFileN=0; // V2.78: Supporting Document 1+2 only, 3rd stays blank
 document.querySelectorAll('input,select,textarea,[role=combobox]').forEach(function(el){
  var type=(el.type||'').toLowerCase(); var L=lab(el);
  var own=[el.name,el.id,el.placeholder,el.getAttribute&&el.getAttribute('aria-label')].filter(Boolean).join(' '); if(/captcha|otp|password|security code/i.test(own))return;
- // tag file inputs for CDP upload: photo (<100KB) vs supporting PDF (<2MB)
+ // V2.78: Email ID stays BLANK (Rajesh). Root cause: label "Email Address"
+ // matched the /address/ pattern and got the village (Madargachi).
+ if(type==='email'||/e-?mail/i.test(own))return;
+ // tag file inputs for CDP upload: photo (<100KB) vs supporting PDF (<2MB).
+ // Only the FIRST TWO supporting-PDF inputs are tagged; a 3rd supporting
+ // document upload stays blank (Rajesh 2026-12-26).
  if(type==='file'){if(!__form)return;var acc=(el.getAttribute('accept')||'').toLowerCase();
-  el.setAttribute('data-rajesh-kind',(/pdf/.test(acc)||/supporting|document|aadhaar|doc/i.test(L))?'pdf':'photo');return;}
+  var __isPdf=(/pdf/.test(acc)||/supporting|document|aadhaar|doc/i.test(L));
+  if(__isPdf){__pdfFileN++;el.setAttribute('data-rajesh-kind',__pdfFileN<=2?'pdf':'skip');}
+  else el.setAttribute('data-rajesh-kind','photo');return;}
  if(['submit','button','password','hidden'].indexOf(type)>=0)return;
  // (1) Supporting Document 1 AND 2 -> Aadhaar Card (owner rule 2026-12-23)
  var isDocSelect=(el.tagName==='SELECT'&&(/supporting|document type|id proof|document/i.test(L)));
- if(isDocSelect){if(el.dataset.rajeshDoc)return;
+ if(isDocSelect){__docSelN++;if(__docSelN>2)return; // Document 3: blank, no type
+  if(el.dataset.rajeshDoc)return;
   for(var j=0;j<el.options.length;j++){if(/aadhaar/i.test(el.options[j].textContent)){
    if(el.value!==el.options[j].value){setVal(el,el.options[j].value);filled++;}
    el.dataset.rajeshDoc='1';break;}} return;}
  if(el.getAttribute&&el.getAttribute('role')==='combobox'&&/supporting|document/i.test(L)){
+  __docSelN++;if(__docSelN>2)return; // Document 3: blank, no type
   if(!el.dataset.rajeshDoc&&!/aadhaar/i.test(el.textContent)){el.dataset.rajeshDoc='1';window.__rajeshDocPending=true;el.click();} return;}
  // (2) Document Number 1 AND 2 -> same Aadhaar number (portal field only)
  if(el.tagName==='INPUT'&&/document.*(no|number)|doc.*(no|number)|aadhaar.*(no|number)|id.*(no|number)/i.test(L)){
+  __docNumN++;if(__docNumN>2)return; // Document 3: blank, no number
   if(C._aadhaar&&C._aadhaar.length===12&&isPlaceholder(el)){setVal(el,C._aadhaar);filled++;} return;}
  if(type==='radio'||type==='checkbox'){var rv=(el.value||'')+' '+L;
   if(type==='checkbox'&&/income certificate/i.test(rv)&&!el.checked&&!el.disabled){el.click();filled++;return;}
   if(type==='checkbox'&&/documents? (are )?ready|i confirm|ready to apply|সব কাগজ/i.test(rv)&&!el.checked){el.click();return;}
   if(C.gender&&new RegExp(C.gender,'i').test(rv)&&!el.checked){el.click();filled++;} return;}
  if(!isPlaceholder(el))return;               // never overwrite owner/customer typing
- for(var i=0;i<F.length;i++){if(F[i][0].test(L)&&C[F[i][1]]){
+ var Lm=L.replace(/e-?mail(\s*address)?/gi,' '); // never match via an Email label
+ for(var i=0;i<F.length;i++){if(F[i][0].test(Lm)&&C[F[i][1]]){
   if(el.tagName==='SELECT'){var v=String(C[F[i][1]]).toLowerCase().replace(/[^a-z0-9]/g,''),done=false,best=-1,bestScore=0;
    for(var j2=0;j2<el.options.length;j2++){var ot=el.options[j2].textContent.trim().toLowerCase().replace(/[^a-z0-9]/g,'');if(!ot||/^(select|choose)/.test(ot))continue;
     var score=ot===v?100:(ot.indexOf(v)>=0||v.indexOf(ot)>=0?80:0);
@@ -2513,6 +2528,7 @@ function cdpCall(wsUrl,customer){return new Promise(res=>{let done=false;const f
     q=await send('DOM.querySelectorAll',{nodeId:rootId,selector:'input[type=file]'});const all=(q&&q.result&&q.result.nodeIds)||[];nodes=[];
     for(const nid of all){const desc=await send('DOM.describeNode',{nodeId:nid});const attrs=((desc&&desc.result&&desc.result.node&&desc.result.node.attributes)||[]).join(' ');
      const isPdf=/pdf/i.test(attrs); if((kind==='pdf')===isPdf)nodes.push(nid);}}
+   if(kind==='pdf')nodes=nodes.slice(0,2); // V2.78: Supporting Document 3 upload stays blank
    const seenKey=kind==='pdf'?'_upPdf':'_upPhoto';
    if(nodes.length>(customer[seenKey]||0)){for(const nid of nodes)await send('DOM.setFileInputFiles',{nodeId:nid,files:[file]});
     customer[seenKey]=nodes.length;doneUp+=nodes.length;}}
