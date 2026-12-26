@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install builder
-        run: python -m pip install "pyinstaller>=6,<7" "pywebview>=5,<6" "pystray>=0.19,<1" "pillow>=10,<12" "pymupdf>=1.24,<2"
+        run: python -m pip install --upgrade "pyinstaller>=6.10,<7" "pywebview>=5,<6" "pystray>=0.19,<1" "pillow>=10,<12" "pymupdf>=1.24,<2"
       - name: Download SumatraPDF portable
         shell: pwsh
         run: |
@@ -28,17 +28,40 @@ jobs:
           if (-not (Test-Path assets\printer.ico)) {
             [IO.File]::WriteAllBytes("assets\printer.ico", [Convert]::FromBase64String((Get-Content assets\printer.ico.b64 -Raw)))
           }
+      - name: Bundle Visual C++ runtime DLLs
+        shell: pwsh
+        run: |
+          # python312.dll depends on the VC++ runtime; a clean Windows 10 PC
+          # without the redistributable fails with "Failed to load Python DLL
+          # ..._MEI...python312.dll. LoadLibrary: module could not be found".
+          # Bundle the three runtime DLLs inside the onefile EXE explicitly.
+          New-Item -ItemType Directory -Force vc-runtime | Out-Null
+          $pyDir = Split-Path (Get-Command python).Source
+          foreach ($dll in @("vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll")) {
+            $src = @("$pyDir\$dll", "$env:SystemRoot\System32\$dll") | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $src) { throw "Missing VC++ runtime DLL: $dll" }
+            Copy-Item $src "vc-runtime\$dll"
+            Write-Host "Bundling $dll from $src"
+          }
       - name: Build EXE
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name WindowsAgent --collect-all webview --collect-all pystray  --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." printer_agent_gui.py
+          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name WindowsAgent --collect-all webview --collect-all pystray  --collect-all fitz --hidden-import pystray._win32 --icon "assets\printer.ico" --add-data "assets\printer.ico;assets" --add-data "passport_sheet.py;." --hidden-import passport_sheet --hidden-import PIL.Image --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --add-binary "SumatraPDF.exe;." --add-binary "vc-runtime\vcruntime140.dll;." --add-binary "vc-runtime\vcruntime140_1.dll;." --add-binary "vc-runtime\msvcp140.dll;." printer_agent_gui.py
           if (-not (Test-Path dist\WindowsAgent.exe)) { throw "Build failed" }
+      - name: Verify bundled DLLs inside EXE
+        shell: pwsh
+        run: |
+          $listing = pyi-archive_viewer -l -b dist\WindowsAgent.exe | Out-String
+          foreach ($dll in @("python312.dll","vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll")) {
+            if ($listing -notmatch [regex]::Escape($dll)) { throw "$dll NOT bundled in WindowsAgent.exe" }
+            Write-Host "OK bundled: $dll"
+          }
       - name: Pack agent folder zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item dist\WindowsAgent.exe package\
-          Copy-Item local-print-server.js, wa-baileys.js, pay-card.js, sig-verify.js, pdf-verify-core.js, pdf-trust-store.js, package.json, README.txt package\
+          Copy-Item local-print-server.js, wa-baileys.js, pay-card.js, sig-verify.js, pdf-verify-core.js, pdf-trust-store.js, portal-auto.js, package.json, README.txt package\
           Compress-Archive -Path package\* -DestinationPath WindowsAgent-package.zip
       - uses: actions/upload-artifact@v4
         with:
