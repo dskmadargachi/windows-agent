@@ -63,6 +63,10 @@ Plain limits, stated honestly:
 
 ---
 
+## v2.75
+
+Certificate image pipeline is pixel-checked at every stage: a black/blank crop or photo is rejected and the next route is tried (other crop, then the original full frame); the photo is white-background only when the background-removed output is a real photo, otherwise the original photo is sent with a clear warning. See `CHANGES.md`.
+
 ## v2.74
 
 Certificate bundles are gate-checked (exactly Aadhaar front + back + photo, name read) before any PDF/portal step; the Worker alone sends the file-count message (Agent fallback ack only if the Worker POST fails); owner Telegram gets the processed PDF + white-background photo; portal fill is claimed only after the form is detected and fields are filled. See `CHANGES.md`.

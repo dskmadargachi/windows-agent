@@ -1,11 +1,10 @@
 'use strict';
-/* GENERATED SYNC (V2.74): same body as makePortalAuto() inlined in
+/* GENERATED SYNC (V2.75): same body as makePortalAuto() inlined in
  * local-print-server.js (the runtime copy), plus CFG/log shims so this file
  * also works standalone / in dummy tests. Edit the inline body, re-sync. */
 const CFG = { geminiKey: (process.env.GEMINI_API_KEY || '').trim(), geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim() };
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-IN', { hour12: false }), ...a);
-
-/* Rajesh Shop Portal Auto (V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -230,16 +229,80 @@ function cleanChildEnv(env) {
   return out;
 }
 
-// ---------- Aadhaar front+back -> ONE upload PDF (front top, back bottom, A4) ----------
-async function shrinkImage(buf, mime, maxDim, quality) {
+// ---------- V2.75 image sanity: black/blank can NEVER pass ----------
+// Root cause of Rajesh's 2026-12-26 test (PDF front slot solid BLACK, photo
+// 1.1 KB blank white claimed as white-bg success): every canvas was left
+// transparent and encoded straight to JPEG - transparent pixels become BLACK
+// in JPEG (alpha image, or a crop box landing outside the frame, draws
+// nothing -> solid black), and a rembg result with alpha all-zero pasted on
+// white became a blank white photo. Nothing pixel-checked any stage.
+// Now: (a) every canvas is WHITE-filled before drawing (alpha -> white,
+// never black), (b) every stage - original, crop, PDF embed, bg-removed
+// photo, compressed photo - is pixel-checked with imageStats(), and a
+// black/blank result is rejected so the next route is tried (other crop,
+// then the original full frame). A black/blank file is never claimed good.
+async function imageStats(buf) {
   try {
+    if (!buf || !buf.length) return null;
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
     const img = await loadImage(buf);
-    const k = Math.min(1, (maxDim || 1600) / Math.max(img.width, img.height));
-    const c = createCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k)));
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return { buf: c.toBuffer('image/jpeg', quality || 82), mime: 'image/jpeg' };
-  } catch { return { buf, mime }; }
+    if (!img.width || !img.height) return null;
+    const k = Math.min(1, 256 / Math.max(img.width, img.height));
+    const W = Math.max(1, Math.round(img.width * k)), H = Math.max(1, Math.round(img.height * k));
+    const ca = createCanvas(W, H); ca.getContext('2d').drawImage(img, 0, 0, W, H);   // alpha pass
+    const da = ca.getContext('2d').getImageData(0, 0, W, H).data;
+    const cw = createCanvas(W, H), xw = cw.getContext('2d');                          // on-white pass
+    xw.fillStyle = '#ffffff'; xw.fillRect(0, 0, W, H); xw.drawImage(img, 0, 0, W, H);
+    const d = xw.getImageData(0, 0, W, H).data;
+    let n = 0, sum = 0, sum2 = 0, black = 0, white = 0, transp = 0;
+    for (let i = 0; i < d.length; i += 16) {   // every 4th pixel
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      n++; sum += lum; sum2 += lum * lum;
+      if (lum < 16) black++;
+      if (lum > 245) white++;
+      if (da[i + 3] < 16) transp++;
+    }
+    const mean = sum / n;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    return { width: img.width, height: img.height, aspect: Math.round(100 * img.width / img.height) / 100,
+      mean: r1(mean), stddev: r1(Math.sqrt(Math.max(0, sum2 / n - mean * mean))),
+      pctBlack: r1(100 * black / n), pctWhite: r1(100 * white / n),
+      pctTransparent: r1(100 * transp / n), bytes: buf.length };
+  } catch { return null; }
+}
+function validateImageStats(st) {
+  if (!st) return { ok: false, reason: 'ছবি পড়া যায়নি (decode হয়নি)' };
+  if (st.width < 40 || st.height < 40) return { ok: false, reason: 'ছবি খুব ছোট (' + st.width + 'x' + st.height + ')' };
+  if (st.pctTransparent > 97) return { ok: false, reason: 'ছবি প্রায় পুরো transparent/ফাঁকা (' + st.pctTransparent + '%)' };
+  if (st.pctBlack > 85) return { ok: false, reason: 'ছবি প্রায় পুরো কালো (' + st.pctBlack + '% কালো)' };
+  if (st.pctWhite > 97) return { ok: false, reason: 'ছবি প্রায় পুরো সাদা/ফাঁকা (' + st.pctWhite + '% সাদা)' };
+  if (st.stddev < 5) return { ok: false, reason: 'ছবিতে কোনো detail নেই (blank, stddev ' + st.stddev + ')' };
+  return { ok: true, reason: '' };
+}
+async function checkImage(buf, label) {
+  const stats = await imageStats(buf);
+  const v = validateImageStats(stats);
+  if (!v.ok) log('⚠️ image sanity FAIL [' + (label || 'image') + ']: ' + v.reason + (stats ? ' stats=' + JSON.stringify(stats) : ''));
+  return { ok: v.ok, reason: v.reason, stats };
+}
+// White-flattened JPEG encode. upscale=true may enlarge (photo size target).
+async function encodeJpeg(buf, maxDim, quality, upscale) {
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const img = await loadImage(buf);
+  let k = (maxDim || 1600) / Math.max(img.width, img.height);
+  if (!upscale) k = Math.min(1, k);
+  k = Math.min(k, 3);
+  const c = createCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k)));
+  const x = c.getContext('2d');
+  x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height);   // alpha -> white, NEVER black
+  x.drawImage(img, 0, 0, c.width, c.height);
+  return { buf: c.toBuffer('image/jpeg', quality || 82), mime: 'image/jpeg', width: c.width, height: c.height };
+}
+
+// ---------- Aadhaar front+back -> ONE upload PDF (front top, back bottom, A4) ----------
+async function shrinkImage(buf, mime, maxDim, quality) {
+  try { const r = await encodeJpeg(buf, maxDim, quality, false); return { buf: r.buf, mime: r.mime }; }
+  catch { return { buf, mime }; }
 }
 // Owner rule 2026-12-23 17:06 + V2.74: certificate photo background removed
 // (white bg) FIRST, through the SAME passport_sheet.py ensure_rembg route as
@@ -260,7 +323,7 @@ function removeBgWhite(buf, opts) {
       : [['python3', []], ['python', []]]);
     let i = 0;
     const attempt = () => {
-      if (i >= tries.length) { log('⚠️ photo background-remove unavailable (no Python/rembg route worked) - original photo NOT used as processed'); return resolve(null); }
+      if (i >= tries.length) { log('⚠️ photo background-remove unavailable (no Python/rembg route worked) - caller will use the ORIGINAL photo with a warning, never as white-bg'); return resolve(null); }
       const [cmd, pre] = tries[i++];
       let out = [], err = '', done = false, child;
       try { child = spawn(cmd, [...pre, script, '--cert-photo-filter'], { windowsHide: true, env: cleanChildEnv() }); }
@@ -269,15 +332,22 @@ function removeBgWhite(buf, opts) {
       child.stdout.on('data', (d) => out.push(d));
       child.stderr.on('data', (d) => { err += d; });
       child.on('error', () => { clearTimeout(timer); if (!done) { done = true; attempt(); } });
-      child.on('close', (rc) => {
+      child.on('close', async (rc) => {
         clearTimeout(timer); if (done) return; done = true;
         const jpg = Buffer.concat(out);
-        if (rc !== 0 || jpg.length < 500) {
+        if (rc !== 0 || jpg.length < 500 || !(jpg[0] === 0xff && jpg[1] === 0xd8)) {
           log('⚠️ photo background-remove via passport_sheet.py failed (' + cmd + ' rc=' + rc + ')' + (err ? ': ' + err.trim().slice(-200) : ''));
           return attempt();
         }
-        log('📜 Certificate photo background removed (white bg, passport_sheet ensure_rembg route)');
-        resolve({ buf: jpg, mime: 'image/jpeg', method: 'passport_sheet' });
+        // V2.75: a blank/black "white bg" result (rembg alpha all-zero ->
+        // blank white ~1 KB) is a FAILURE, never a success claim.
+        const chk = await checkImage(jpg, 'cert photo bg-removed');
+        if (!chk.ok || (jpg.length < 8 * 1024 && chk.stats && chk.stats.pctWhite > 80)) {
+          log('⚠️ photo background-remove output REJECTED (' + (chk.reason || 'খুব ছোট সাদা file ' + Math.round(jpg.length / 1024) + ' KB') + ') - blank/black photo ব্যবহার হবে না');
+          return attempt();
+        }
+        log('📜 Certificate photo background removed (white bg, passport_sheet ensure_rembg route, ' + Math.round(jpg.length / 1024) + ' KB, pixel-check ok)');
+        resolve({ buf: jpg, mime: 'image/jpeg', method: 'passport_sheet', stats: chk.stats });
       });
       child.stdin.on('error', () => {});
       child.stdin.end(buf);
@@ -286,25 +356,85 @@ function removeBgWhite(buf, opts) {
   });
 }
 // Owner rule 2026-12-23: portal photo must be UNDER 100 KB. V2.74: hard-verify
-// - if no step gets under the limit this THROWS instead of returning an
-// oversize photo that the portal would reject.
+// (throws instead of returning oversize). V2.75: also a healthy SIZE target -
+// a 1-5 KB result is a blank-photo symptom, so re-encode bigger (larger dims
+// / higher quality, upscaling if needed) aiming 25-95 KB; pixel-check in and
+// out; hard-reject a <5 KB / blank / black result. No early return: the photo
+// is always white-flattened and checked, even when already under the limit.
 async function compressPhotoUnder100KB(buf, mime) {
-  if (buf && buf.length < 100 * 1024 && /jpe?g/i.test(mime || '')) return { buf, mime: 'image/jpeg' };
-  for (const [dim, q] of [[900,86],[760,82],[640,78],[540,74],[460,70],[400,64],[340,58],[300,52],[260,46],[220,42],[180,38],[150,34]]) {
-    const r = await shrinkImage(buf, mime, dim, q);
-    if (r.buf.length < 100 * 1024 && /jpe?g/i.test(r.mime || '')) return r;
+  const srcChk = await checkImage(buf, 'cert photo compress input');
+  if (!srcChk.ok) throw new Error('photo blank/black: ' + srcChk.reason);
+  const LIMIT = 100 * 1024;
+  let chosen = null;
+  for (const [dim, q] of [[1200,92],[1000,90],[900,88],[800,86],[700,84],[620,82],[540,80],[470,76],[410,72],[360,68],[320,62],[280,56],[240,50],[200,44],[170,38],[150,34]]) {
+    let r = null;
+    try { r = await encodeJpeg(buf, dim, q, false); } catch { r = null; }
+    if (r && r.buf.length < LIMIT) { chosen = r; break; }   // largest dims that fit
   }
-  throw new Error('photo could not be compressed under 100 KB');
+  if (!chosen) throw new Error('photo could not be compressed under 100 KB');
+  if (chosen.buf.length < 15 * 1024) {   // too small = suspicious; grow it
+    for (const [dim, q] of [[1600,96],[1400,95],[1200,94]]) {
+      let r = null;
+      try { r = await encodeJpeg(buf, dim, q, true); } catch { r = null; }
+      if (r && r.buf.length < LIMIT && r.buf.length > chosen.buf.length) chosen = r;
+      if (chosen.buf.length >= 25 * 1024) break;
+    }
+  }
+  const chk = await checkImage(chosen.buf, 'cert photo compressed');
+  if (!chk.ok) throw new Error('compressed photo blank/black: ' + chk.reason);
+  if (chosen.buf.length < 5 * 1024)
+    throw new Error('compressed photo too small (' + Math.round(chosen.buf.length / 1024) + ' KB) - blank সন্দেহ, ব্যবহার হবে না');
+  return { buf: chosen.buf, mime: 'image/jpeg', stats: chk.stats,
+    warning: chosen.buf.length < 15 * 1024 ? 'photo file ছোট (' + Math.round(chosen.buf.length / 1024) + ' KB) — নিজে দেখে নিন' : '' };
+}
+// V2.75 certificate photo, truthful end to end: white-bg only when the
+// bg-removed output pixel-checks as a real photo; otherwise the ORIGINAL
+// portrait (resized/compressed, pixel-checked) with an explicit warning -
+// never a blank/black file, never a false white-bg claim. Returns
+// {buf, method:'white-bg'|'original', sizeKB, warning} or {buf:null,...}.
+async function prepareCertPhoto(photo, opts) {
+  opts = opts || {};
+  const buf = photo && photo.buf, mime = photo && photo.mime;
+  const origChk = await checkImage(buf, 'cert photo original');
+  if (!origChk.ok)
+    return { buf: null, method: 'invalid', reason: origChk.reason,
+      warning: 'Photo ছবিটাই blank/black এসেছে (' + origChk.reason + ') — customer-এর কাছে আবার photo চান' };
+  const removeImpl = opts.removeBgImpl || removeBgWhite;
+  let bg = null;
+  try { bg = await removeImpl(buf, opts.removeBgOpts || {}); } catch { bg = null; }
+  if (bg && bg.buf) {
+    const chk = await checkImage(bg.buf, 'cert photo bg-removed');
+    if (chk.ok && !(bg.buf.length < 8 * 1024 && chk.stats && chk.stats.pctWhite > 80)) {
+      try {
+        const cp = await compressPhotoUnder100KB(bg.buf, bg.mime);
+        return { buf: cp.buf, mime: 'image/jpeg', method: 'white-bg',
+          sizeKB: Math.round(cp.buf.length / 1024), stats: cp.stats, warning: cp.warning || '' };
+      } catch (e) { log('⚠️ white-bg photo compress failed: ' + e.message + ' - original photo fallback'); }
+    } else log('⚠️ bg-removed photo REJECTED (' + (chk.reason || 'খুব ছোট সাদা file') + ') - original photo fallback');
+  }
+  try {
+    const cp = await compressPhotoUnder100KB(buf, mime);
+    return { buf: cp.buf, mime: 'image/jpeg', method: 'original',
+      sizeKB: Math.round(cp.buf.length / 1024), stats: cp.stats,
+      warning: 'background remove হয়নি, original photo দেওয়া হয়েছে নিজে দেখুন' + (cp.warning ? ' (' + cp.warning + ')' : '') };
+  } catch (e) {
+    return { buf: null, method: 'invalid', reason: e.message, warning: 'Photo তৈরি হয়নি: ' + e.message + ' — নিজে তুলুন' };
+  }
 }
 
 async function cropWithBox(buf, b) {
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
   const img = await loadImage(buf);
-  const x0 = Math.max(0, Math.round(b.x * img.width)), y0 = Math.max(0, Math.round(b.y * img.height));
-  const ow = Math.max(1, Math.min(img.width - x0, Math.round(b.w * img.width)));
-  const oh = Math.max(1, Math.min(img.height - y0, Math.round(b.h * img.height)));
-  const o = createCanvas(ow, oh);
-  o.getContext('2d').drawImage(img, x0, y0, ow, oh, 0, 0, ow, oh);
+  const x0 = Math.max(0, Math.min(img.width - 1, Math.round(b.x * img.width)));
+  const y0 = Math.max(0, Math.min(img.height - 1, Math.round(b.y * img.height)));
+  const ow = Math.max(0, Math.min(img.width - x0, Math.round(b.w * img.width)));
+  const oh = Math.max(0, Math.min(img.height - y0, Math.round(b.h * img.height)));
+  // A box landing outside the frame used to draw nothing on a transparent
+  // canvas -> solid BLACK JPEG. Refuse it; the caller tries another route.
+  if (ow < 40 || oh < 40) throw new Error('crop box too small/outside frame (' + ow + 'x' + oh + ')');
+  const o = createCanvas(ow, oh), x = o.getContext('2d');
+  x.fillStyle = '#ffffff'; x.fillRect(0, 0, ow, oh);   // alpha -> white, NEVER black
+  x.drawImage(img, x0, y0, ow, oh, 0, 0, ow, oh);
   return { buf: o.toBuffer('image/jpeg', 88), mime: 'image/jpeg' };
 }
 // Local (no-AI) card crop. Returns {buf,mime,bbox} or null when no tight card
@@ -314,7 +444,8 @@ async function localCropCard(buf, mime) {
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
     const img = await loadImage(buf);
     const W = Math.min(800, img.width), H = Math.max(1, Math.round(img.height * W / img.width));
-    const c = createCanvas(W, H), x = c.getContext('2d'); x.drawImage(img, 0, 0, W, H);
+    const c = createCanvas(W, H), x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H); x.drawImage(img, 0, 0, W, H);   // alpha -> white
     const d = x.getImageData(0, 0, W, H).data;
     const corner = (cx, cy) => { const i = (cy * W + cx) * 4; return [d[i], d[i + 1], d[i + 2]]; };
     const cs = [corner(2, 2), corner(W - 3, 2), corner(2, H - 3), corner(W - 3, H - 3)];
@@ -330,21 +461,51 @@ async function localCropCard(buf, mime) {
     let bw = maxX - minX, bh = maxY - minY; const R = 85.6 / 53.98;   // card aspect
     if (bw / bh < R) { const nw = bh * R; minX = Math.max(0, minX - (nw - bw) / 2); bw = Math.min(W - minX, nw); }
     else { const nh = bw / R; minY = Math.max(0, minY - (nh - bh) / 2); bh = Math.min(H - minY, nh); }
+    minX = Math.max(0, Math.min(W - 1, minX)); minY = Math.max(0, Math.min(H - 1, minY));
+    bw = Math.min(W - minX, bw); bh = Math.min(H - minY, bh);
     const bbox = { x: minX / W, y: minY / H, w: bw / W, h: bh / H };
     const cropped = await cropWithBox(buf, bbox);
     return { ...cropped, bbox };
   } catch { return null; }
 }
 // V2.74 crop: downscale before the Gemini bbox call (JSON mode), log
-// path+bbox, validate tightness. A near-full-frame/invalid Gemini box retries
-// the local crop (and vice versa); if neither is tight, the best available
-// crop is used but FLAGGED so the owner is alerted - never silently uncropped.
+// path+bbox, validate tightness. V2.75: EVERY candidate crop is pixel-checked
+// (imageStats) - a black/blank crop is rejected and the next route is tried
+// (Gemini tight -> local tight -> best untight -> original full frame,
+// white-flattened). The original full frame is the safe fallback: flagged,
+// but NEVER black. If even the original is black/blank, buf=null/invalid and
+// the caller must alert - no PDF success claim. Card aspect 1.2-1.9 is
+// preferred: outside it a tight crop is flagged (wildly outside = rejected).
 async function cropCard(buf, mime, opts) {
   opts = opts || {};
   const label = opts.label || opts.path || 'card';
   const geminiKey = opts.geminiKey != null ? opts.geminiKey : CFG.geminiKey;
   const fetchImpl = opts.fetchImpl || fetch;
-  let geminiBest = null, geminiWhy = '';
+  const origChk = await checkImage(buf, label + ' original');
+  if (!origChk.ok)
+    return { buf: null, mime: null, bbox: null, source: 'invalid-original', flagged: true, invalid: true,
+      reason: 'original ছবিটাই ঠিক নয়: ' + origChk.reason, stats: origChk.stats };
+  const tryCandidate = async (cand, hardAspect) => {
+    if (!cand || !cand.buf) return null;
+    const chk = await checkImage(cand.buf, label + ' crop[' + cand.source + ']');
+    cand.stats = chk.stats;
+    if (!chk.ok) {
+      log('⚠️ crop ' + label + ' [' + cand.source + '] REJECTED pixel-check: ' + chk.reason + ' - অন্য route চেষ্টা হবে');
+      return null;
+    }
+    const asp = chk.stats.aspect;
+    cand.aspectFlag = asp < 1.2 || asp > 1.9;
+    if (hardAspect && (asp < 0.75 || asp > 2.6)) {
+      log('⚠️ crop ' + label + ' [' + cand.source + '] REJECTED aspect ' + asp + ' (card-এর মতো নয়) - অন্য route চেষ্টা হবে');
+      return null;
+    }
+    return cand;
+  };
+  const finish = (cand, flagged, reason) => ({ ...cand, flagged: !!flagged || !!cand.aspectFlag,
+    reason: [reason || '', cand.aspectFlag ? 'crop-এর আকার card-এর মতো নয় (aspect ' + (cand.stats && cand.stats.aspect) + ') — PDF দেখে নিন' : '']
+      .filter(Boolean).join('; ') });
+  let geminiWhy = '';
+  const untight = [];
   if (geminiKey) {
     const models = [...new Set([opts.model || CFG.geminiModel, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean))];
     const small = await shrinkImage(buf, mime, 1024, 80);   // downscale before bbox call
@@ -363,10 +524,17 @@ async function cropCard(buf, mime, opts) {
         const b = parseOcrJson(ans);
         const v = validateCropBox(b);
         log('📜 crop ' + label + ' gemini[' + mdl + '] bbox=' + JSON.stringify(b) + (v.ok ? '' : ' REJECTED: ' + v.reason));
-        if (v.ok) { const c = await cropWithBox(buf, b); return { ...c, bbox: b, source: 'gemini', flagged: false }; }
-        geminiWhy = v.reason;
-        if (b && b.w > 0 && b.h > 0 && !geminiBest) { try { geminiBest = { ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }; } catch {} }
-        break;   // a answered-but-untight box: retry local/other, not more models
+        if (v.ok) {
+          let cand = null;
+          try { cand = await tryCandidate({ ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }, true); }
+          catch (e) { log('⚠️ crop ' + label + ' [gemini] ' + e.message + ' - অন্য route চেষ্টা হবে'); }
+          if (cand) return finish(cand, false, '');
+          geminiWhy = geminiWhy || 'gemini crop pixel-check/aspect fail';
+        } else {
+          geminiWhy = v.reason;
+          if (b && b.w > 0 && b.h > 0) { try { untight.push({ ...(await cropWithBox(buf, b)), bbox: b, source: 'gemini' }); } catch {} }
+        }
+        break;   // a answered box: retry local/other, not more models
       } catch (e) { geminiWhy = e.message; log('⚠️ Gemini crop failed [' + mdl + '] ' + label + ': ' + e.message); }
     }
   }
@@ -374,25 +542,55 @@ async function cropCard(buf, mime, opts) {
   if (local) {
     const v = validateCropBox(local.bbox);
     log('📜 crop ' + label + ' local bbox=' + JSON.stringify(local.bbox) + (v.ok ? '' : ' REJECTED: ' + v.reason));
-    if (v.ok) return { ...local, source: 'local', flagged: false };
-    if (!geminiBest) geminiBest = { ...local, source: 'local' };
-    geminiWhy = geminiWhy || v.reason;
+    if (v.ok) {
+      const cand = await tryCandidate({ ...local, source: 'local' }, true);
+      if (cand) return finish(cand, false, '');
+      geminiWhy = geminiWhy || 'local crop pixel-check/aspect fail';
+    } else { untight.push({ ...local, source: 'local' }); geminiWhy = geminiWhy || v.reason; }
   } else log('📜 crop ' + label + ' local: no tight card rectangle found');
-  const best = geminiBest || { buf, mime, bbox: { x: 0, y: 0, w: 1, h: 1 }, source: 'original' };
-  log('⚠️ crop ' + label + ' FLAGGED (' + (geminiWhy || 'no tight crop') + ') - best available (' + best.source + ') used, owner must check');
-  return { ...best, flagged: true, reason: geminiWhy || 'no tight crop found' };
+  for (const u of untight) {
+    const cand = await tryCandidate(u, false);
+    if (cand) {
+      log('⚠️ crop ' + label + ' FLAGGED (tight হয়নি: ' + (geminiWhy || 'no tight crop') + ') - best crop (' + cand.source + ') used, owner must check PDF');
+      return finish(cand, true, 'Aadhaar crop tight হয়নি (best crop ব্যবহার হয়েছে) — PDF-টা দেখে নিন');
+    }
+  }
+  // Safe fallback: the original full frame, white-flattened + pixel-checked.
+  try {
+    const full = await encodeJpeg(buf, 1600, 88, false);
+    const cand = await tryCandidate({ buf: full.buf, mime: 'image/jpeg', bbox: { x: 0, y: 0, w: 1, h: 1 }, source: 'original' }, false);
+    if (cand) {
+      log('⚠️ crop ' + label + ' FLAGGED - পুরো original ছবি ব্যবহার হয়েছে (black/blank crop বাদ), owner must check PDF');
+      return finish(cand, true, 'Aadhaar crop tight হয়নি — পুরো original ছবি PDF-এ দেওয়া হয়েছে, দেখে নিন');
+    }
+  } catch (e) { log('⚠️ crop ' + label + ' original fallback failed: ' + e.message); }
+  return { buf: null, mime: null, bbox: null, source: 'invalid', flagged: true, invalid: true,
+    reason: 'কোনো route-এই ঠিক ছবি পাওয়া যায়নি (black/blank বাদ দেওয়া হয়েছে)', stats: origChk.stats };
 }
 // Exactly front+back (gate-checked by the caller) -> ONE A4 PDF, front top,
-// back bottom, hard-verified under 2 MB. Returns {buf, crops, flagged} or
-// null. Never slices a longer list down to the first two.
+// back bottom, hard-verified under 2 MB. Returns {buf, crops, flagged,
+// warnings} or null (opts.onInvalid(reason) fires for the owner alert).
+// Never slices a longer list down to the first two. V2.75: a side whose
+// every route is black/blank makes the whole combine null - no PDF with a
+// black slot is ever produced or claimed; each embedded image is
+// pixel-checked again after shrinking.
 async function combineAadhaarPdf(images, opts) {
   opts = opts || {};
   const imgs = (images || []).filter((i) => i && i.buf && i.buf.length);
   if (imgs.length !== 2) { log('⚠️ Aadhaar PDF combine refused: need exactly front+back, got ' + imgs.length + ' image(s)'); return null; }
   const labels = opts.labels || ['front', 'back'];
+  const invalid = (reason) => {
+    log('⚠️ Aadhaar PDF combine refused: ' + reason);
+    if (opts.onInvalid) { try { opts.onInvalid(reason); } catch {} }
+    return null;
+  };
   const cropped = [];
-  for (let i = 0; i < 2; i++)
-    cropped.push(await cropCard(imgs[i].buf, imgs[i].mime, { ...opts, label: (imgs[i].path || imgs[i].name || labels[i]) + ' (' + labels[i] + ')' }));
+  for (let i = 0; i < 2; i++) {
+    const c = await cropCard(imgs[i].buf, imgs[i].mime, { ...opts, label: (imgs[i].path || imgs[i].name || labels[i]) + ' (' + labels[i] + ')' });
+    if (!c || !c.buf || c.invalid)
+      return invalid(labels[i] + ' ছবি ঠিক পাওয়া যায়নি: ' + ((c && c.reason) || 'unknown') + ' — PDF তৈরি হয়নি, নিজে upload করুন');
+    cropped.push(c);
+  }
   const { PDFDocument } = require('pdf-lib');
   for (const [dim, q] of [[1600,82],[1400,78],[1200,72],[1000,66],[850,60],[700,54],[600,48],[500,42]]) {
     const pdf = await PDFDocument.create();
@@ -400,19 +598,25 @@ async function combineAadhaarPdf(images, opts) {
     const page = pdf.addPage([pw, ph]);
     const slots = [[36, ph / 2 + 12, pw - 72, ph / 2 - 48], [36, 36, pw - 72, ph / 2 - 48]];
     for (let i = 0; i < 2; i++) {
-      const s = await shrinkImage(cropped[i].buf, cropped[i].mime, dim, q);
-      const img = /png/i.test(s.mime) ? await pdf.embedPng(s.buf) : await pdf.embedJpg(s.buf);
+      let sh = await shrinkImage(cropped[i].buf, cropped[i].mime, dim, q);
+      let chk = await checkImage(sh.buf, labels[i] + ' pdf-embed');
+      if (!chk.ok) {   // shrink produced black/blank: re-encode the checked crop directly
+        try { const f = await encodeJpeg(cropped[i].buf, dim, q, false); sh = { buf: f.buf, mime: f.mime }; chk = await checkImage(sh.buf, labels[i] + ' pdf-embed retry'); } catch {}
+      }
+      if (!chk.ok) return invalid(labels[i] + ' PDF-এ বসানোর ছবি blank/black: ' + chk.reason + ' — PDF তৈরি হয়নি, নিজে upload করুন');
+      const img = /png/i.test(sh.mime) ? await pdf.embedPng(sh.buf) : await pdf.embedJpg(sh.buf);
       const [x, y, w, h] = slots[i];
       const k = Math.min(w / img.width, h / img.height);
       page.drawImage(img, { x: x + (w - img.width * k) / 2, y: y + (h - img.height * k) / 2, width: img.width * k, height: img.height * k });
     }
     const out = Buffer.from(await pdf.save());
-    if (out.length < 2 * 1024 * 1024)
-      return { buf: out, crops: cropped.map((c) => ({ bbox: c.bbox, source: c.source, flagged: !!c.flagged, reason: c.reason || '' })),
-               flagged: cropped.some((c) => c.flagged) };
+    if (out.length < 2 * 1024 * 1024 && out.slice(0, 4).toString() === '%PDF')
+      return { buf: out,
+        crops: cropped.map((c) => ({ bbox: c.bbox, source: c.source, flagged: !!c.flagged, reason: c.reason || '', stats: c.stats || null })),
+        flagged: cropped.some((c) => c.flagged),
+        warnings: cropped.filter((c) => c.flagged && c.reason).map((c) => c.reason) };
   }
-  log('⚠️ Aadhaar PDF still >=2 MB after compression - not uploaded');
-  return null;
+  return invalid('Aadhaar PDF 2 MB-এর নিচে আসেনি — নিজে upload করুন');
 }
 
 // ---------- OCR via Gemini vision (V2.74: ALL images, downscaled, JSON mode,
@@ -566,5 +770,4 @@ async function openPortalAndFill({ browser, profileDir, customer, log: logFn, on
   return filledAnnounced || trackingSent;
 }
 
-module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, cleanChildEnv };
-
+module.exports = { PORTAL_URL, sanitizeCustomer, parseNotes, parseOcrJson, findTracking, fillScript, combineAadhaarPdf, compressPhotoUnder100KB, prepareCertPhoto, removeBgWhite, ocrAadhaar, openPortalAndFill, dedupeBundleFiles, classifyGate, validateCropBox, cropCard, localCropCard, cleanChildEnv, imageStats, validateImageStats, checkImage, encodeJpeg, shrinkImage, cropWithBox };

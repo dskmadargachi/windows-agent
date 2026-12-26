@@ -1,5 +1,30 @@
 # Windows Agent changes
 
+## v2.75 (2026-12-26) — certificate image pipeline: black/blank can never pass
+- **Root cause (Rajesh's test: PDF front slot solid black, photo 1.1 KB blank
+  white claimed as white-bg):** canvases were left transparent and encoded
+  straight to JPEG — transparent pixels become black in JPEG (alpha image /
+  crop box outside the frame = solid black slot); a rembg result with alpha
+  all-zero pasted on white became a blank white photo. No stage pixel-checked
+  its output.
+- **Fix:** every canvas is white-filled before drawing (alpha → white, never
+  black); `imageStats()` pixel-checks the original, each crop, each PDF
+  embed, the bg-removed photo and the compressed photo (near-black >85%,
+  near-white >97%, transparent >97%, low variance = reject). A rejected crop
+  retries the other route, then the original full frame (flagged, never
+  black); if a side has no valid image the PDF is not made and the owner is
+  alerted with the reason — no success claim. Card aspect 1.2–1.9 preferred,
+  outside it flagged.
+- **Photo truthful:** white background only when the bg-removed output is a
+  real photo; otherwise the original portrait is compressed/pixel-checked
+  and sent with the warning “background remove হয়নি, original photo দেওয়া
+  হয়েছে নিজে দেখুন”. Compression aims a healthy 25–95 KB (re-encodes bigger
+  instead of returning a tiny file), hard-rejects <5 KB/blank/black, always
+  under 100 KB. Telegram summary/caption state the actual method + size.
+- **passport_sheet.py `--cert-photo-filter`:** subject alpha coverage <2% or
+  >98%, or a blank/black composite (variance check), exits 3 instead of
+  emitting a blank white JPEG.
+
 ## v2.74 (2026-12-26) — certificate bundle truthfulness + one count message
 - **One count message:** the Worker is the sole count-message sender. The Agent
   sends no batch count ack when the POST to the Worker succeeds; only if that

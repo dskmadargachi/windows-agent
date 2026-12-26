@@ -18,7 +18,7 @@ When the agent runs as a PyInstaller .exe, rembg is used through a system Python
 
 Command line (also used by the agent for step 1 from the .exe):
     python passport_sheet.py --rembg-filter < in.jpg > out.png
-    python passport_sheet.py --cert-photo-filter < in.jpg > out-white.jpg   (V2.74 certificate photo; exit 3 = no remover)
+    python passport_sheet.py --cert-photo-filter < in.jpg > out-white.jpg   (V2.75 certificate photo; exit 3 = no remover / blank-black output)
     python passport_sheet.py photo.jpg 6 outdir [--bg white|blue] [--size 35x45|2x2|25x35|30x35|4x6] [--remove-bg|--keep-bg]
 """
 import io, os, re, subprocess, sys, shutil, json, urllib.request, uuid
@@ -450,13 +450,54 @@ def build_passport_sheets(src_path, copies, outdir, bg="white", log=_noop, remov
     return make_sheets(photo, split_counts(copies, lay["per"]), outdir, lay)
 
 
+
+def _alpha_coverage(rgba):
+    """Fraction of pixels that are subject (alpha > 40). ~0 = rembg found
+    nothing (alpha all-zero -> blank white photo, Rajesh 2026-12-26);
+    ~1 = background was not removed at all."""
+    if rgba.mode != "RGBA":
+        return 1.0
+    hist = rgba.split()[3].histogram()
+    total = rgba.size[0] * rgba.size[1]
+    return (sum(hist[41:]) / total) if total else 0.0
+
+
+def cert_photo_white(rgba):
+    """V2.75: RGBA cut-out -> (white-bg JPEG bytes, '') or (None, reason).
+    A blank/black result is a FAILURE (caller falls back to the original
+    photo with a warning), never a white-bg success claim."""
+    from PIL import Image, ImageStat
+    if rgba.mode != "RGBA":
+        rgba = rgba.convert("RGBA")
+    cov = _alpha_coverage(rgba)
+    if cov < 0.02:
+        return None, f"cert-photo: subject alpha coverage {cov:.1%} (<2%) - background remove blank/failed"
+    if cov > 0.98:
+        return None, f"cert-photo: subject alpha coverage {cov:.1%} (>98%) - background not removed"
+    white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    out = Image.alpha_composite(white, rgba).convert("RGB")
+    gray = out.convert("L")
+    stddev = ImageStat.Stat(gray).stddev[0]
+    hist = gray.histogram()
+    total = out.size[0] * out.size[1]
+    pct_white = 100.0 * sum(hist[246:]) / total
+    pct_black = 100.0 * sum(hist[:16]) / total
+    if stddev < 5 or pct_white > 97 or pct_black > 85:
+        return None, (f"cert-photo: output blank/black (stddev {stddev:.1f}, "
+                      f"white {pct_white:.0f}%, black {pct_black:.0f}%)")
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=92)
+    return buf.getvalue(), ""
+
+
 if __name__ == "__main__":
     if "--cert-photo-filter" in sys.argv:
-        # V2.74 certificate photo: stdin image -> stdout JPEG on WHITE background,
+        # V2.75 certificate photo: stdin image -> stdout JPEG on WHITE background,
         # through the same ensure_rembg route as passport photos (clean env,
         # system-Python discovery, one-time install, remove.bg fallback).
-        # Exit 3 when no background remover worked - the caller must alert the
-        # owner and must not upload the original as processed.
+        # Exit 3 when no background remover worked OR the result is blank/black
+        # (alpha coverage / variance gate in cert_photo_white) - the caller
+        # then falls back to the original photo with a truthful warning.
         from PIL import Image
         _log = lambda *a: print(*a, file=sys.stderr)
         _img = Image.open(io.BytesIO(sys.stdin.buffer.read()))
@@ -464,10 +505,11 @@ if __name__ == "__main__":
         if _method == "none":
             print("cert-photo: no background remover available", file=sys.stderr)
             sys.exit(3)
-        _white = Image.new("RGB", _rgba.size, (255, 255, 255))
-        _white.paste(_rgba, mask=_rgba.split()[3] if _rgba.mode == "RGBA" else None)
-        _buf = io.BytesIO(); _white.save(_buf, "JPEG", quality=92)
-        sys.stdout.buffer.write(_buf.getvalue())
+        _jpg, _why = cert_photo_white(_rgba)
+        if _jpg is None:
+            print(_why, file=sys.stderr)
+            sys.exit(3)
+        sys.stdout.buffer.write(_jpg)
     elif "--rembg-filter" in sys.argv:                          # stdin: image bytes -> stdout: PNG with transparent background
         from rembg import remove, new_session
         sys.stdout.buffer.write(remove(sys.stdin.buffer.read(), session=new_session(os.environ.get("REMBG_MODEL", "u2net"))))
