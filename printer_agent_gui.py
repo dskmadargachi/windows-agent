@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.80  -  rajeshshop.in
+Windows Agent (GUI) v2.81  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.80"
+APP_VERSION = "2.81"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -5642,7 +5642,9 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $Path=(Resolve-Path $Path).Path
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]
+$asTaskGeneric=$null
+foreach($m in [System.WindowsRuntimeSystemExtensions].GetMethods()){try{$ps=@($m.GetParameters());if($m.Name -eq 'AsTask' -and $ps.Count -eq 1 -and $ps[0].ParameterType.Name -like 'IAsyncOperation*'){$asTaskGeneric=$m;break}}catch{}}
+if(-not $asTaskGeneric){throw 'WINRT_ASYNC_BRIDGE_NOT_FOUND'}
 function Await($op,$t){$task=$asTaskGeneric.MakeGenericMethod($t).Invoke($null,@($op));$task.Wait(-1)|Out-Null;$task.Result}
 $null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
 $null=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]

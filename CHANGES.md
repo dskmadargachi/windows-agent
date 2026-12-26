@@ -1,5 +1,23 @@
 # Windows Agent changes
 
+## v2.81 (2026-12-26) — PVC front recovery + Windows OCR null-array fix
+- Rajesh 15:53 log (Auto): Gemini roles photo/back/photo, name EMPTY -
+  the PVC front was misread as a portrait, then perceptual dedupe dropped
+  it as a duplicate and recovery excluded duplicates, so front/name could
+  never come back. Fixes: stronger prompt (PVC front on table/keyboard is
+  FRONT never photo; name = English printed name above DOB), 1024px OCR
+  images, temperature 0, focused front-only name retry when name EMPTY,
+  duplicate-photo dedupe only after front+back found, and duplicates are
+  recovery candidates for a missing side.
+- Windows OCR crashed every image: "Cannot index into a null array"
+  (rajesh-win-ocr.ps1). The AsTask bridge lookup indexed a possibly-null
+  pipeline result; now a guarded loop with distinct error codes
+  (WINRT_ASYNC_BRIDGE_NOT_FOUND / null operation / bitmap / result),
+  same fix in the GUI Cyber OCR script.
+- tests-v281.js 4/4 (exact log shape) + v280 10/10. No OCR engine exists
+  in the build environment, so real Gemini/Windows OCR on his card =
+  his retest proof, not claimed here.
+
 ## v2.80 (2026-12-26) — Local OCR actually reads + Local-only zero network + PVC-size PDF
 - Rajesh v2.79 log: Local only read NO text, and Gemini re-classify ran
   despite Local only. Root causes fixed: (1) explicit geminiKey:'' fell

@@ -1,10 +1,10 @@
 'use strict';
-/* GENERATED SYNC (V2.80): same body as makePortalAuto() inlined in
+/* GENERATED SYNC (V2.81): same body as makePortalAuto() inlined in
  * local-print-server.js (the runtime copy), plus CFG/log shims so this file
  * also works standalone / in dummy tests. Edit the inline body, re-sync. */
 const CFG = { geminiKey: (process.env.GEMINI_API_KEY || '').trim(), geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(), removebgKey: (process.env.REMOVEBG_API_KEY || '').trim(), ocrMode: (process.env.OCR_MODE || 'auto').trim().toLowerCase() };
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-IN', { hour12: false }), ...a);
-/* Rajesh Shop Portal Auto (V2.80 local OCR actually reads (Windows OCR en-US + card-crop upscale + diagnostics), Local-only zero network (re-classify/crop/removebg guards), multi-layout Aadhaar parser (PVC/paper/e-Aadhaar); V2.79 OCR mode Auto/Gemini/Local with local OCR fallback; V2.78 cert field fixes (round income, email blank, Document 3 blank); V2.77 cert role resolution (back-on-table re-classify, duplicate portrait dedupe, fast parallel flow); V2.76 tight card crop on table backgrounds + verified white-bg photo (passport_sheet.py shipped in zip, flood-fill fallback); V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
+/* Rajesh Shop Portal Auto (V2.81 local OCR actually reads (Windows OCR en-US + card-crop upscale + diagnostics), Local-only zero network (re-classify/crop/removebg guards), multi-layout Aadhaar parser (PVC/paper/e-Aadhaar); V2.79 OCR mode Auto/Gemini/Local with local OCR fallback; V2.78 cert field fixes (round income, email blank, Document 3 blank); V2.77 cert role resolution (back-on-table re-classify, duplicate portrait dedupe, fast parallel flow); V2.76 tight card crop on table backgrounds + verified white-bg photo (passport_sheet.py shipped in zip, flood-fill fallback); V2.75 cert image sanity: black/blank rejected at every stage; V2.74 cert gate/crop/photo/portal truthfulness; V2.60 form-detect; V2.49) — TRUE automatic form fill on the shop PC.
  * On WhatsApp option 5 'done': the Agent downloads the Aadhaar/photo files,
  * OCRs them (Gemini vision, if a key is set), opens wbpms.in/citizen in the
  * PC's own Chrome/Edge (dedicated profile folder inside the Agent folder),
@@ -280,7 +280,7 @@ async function dedupePerceptual(images, threshold, logFn) {
 const MISSING_BN = { front: 'আধার কার্ডের সামনের পিঠ (নাম/ছবির দিক)', back: 'আধার কার্ডের পিছনের পিঠ (ঠিকানার দিক)',
   photo: 'পাসপোর্ট সাইজ রঙিন ছবি', 'name (OCR)': 'আধার কার্ডের পরিষ্কার ছবি (নাম পড়া যায়নি)' };
 function missingBn(missing) { return (missing || []).map((m) => MISSING_BN[m] || m).join(', '); }
-// V2.80 SECURITY: Local only means NOTHING leaves the PC - no Gemini OCR,
+// V2.81 SECURITY: Local only means NOTHING leaves the PC - no Gemini OCR,
 // no Gemini re-classify, no Gemini crop bbox, no remove.bg. Root cause of
 // Rajesh's v2.79 log (Local only yet "cert re-classify [gemini-...]"):
 // callers passed geminiKey:'' and `opts.geminiKey || CFG.geminiKey` fell
@@ -298,7 +298,7 @@ function geminiKeyFor(opts) {
 // Focused Gemini re-classification of candidate images only (gate retry).
 async function reclassifyCandidates(geminiKey, model, candidates, want, logFn, opts) {
   opts = opts || {}; const lg = logFn || log;
-  if (localOnlyMode(opts)) return null;   // V2.80 hard guard: Local only
+  if (localOnlyMode(opts)) return null;   // V2.81 hard guard: Local only
   if (!geminiKey || !candidates.length) return null;
   const fetchImpl = opts.fetchImpl || fetch;
   const parts = [{ text: 'These images were sent for a certificate. Exactly one of them may be the Aadhaar card ' + want +
@@ -338,8 +338,11 @@ async function resolveCertRoles(images, ocr, opts) {
   let roles = (ocr && Array.isArray(ocr.roles) ? ocr.roles : []).map((r) => String(r || '').toLowerCase().trim());
   if (roles.length !== (images || []).length) roles = (images || []).map(() => 'other');
   const idxOf = (r) => roles.map((x, i) => x === r ? i : -1).filter((i) => i >= 0);
-  // (1) duplicate portraits / extra copies of photo: perceptual dedupe first.
-  if (idxOf('photo').length > 1) {
+  // (1) duplicate portraits: dedupe ONLY when front+back already found.
+  // V2.81: Rajesh log roles photo/back/photo - the misread FRONT was
+  // perceptual-deduped away as a duplicate portrait, then excluded from
+  // recovery, so front could never come back. Missing side first.
+  if (idxOf('photo').length > 1 && idxOf('front').length && idxOf('back').length) {
     const photoIdx = idxOf('photo');
     const dd = await dedupePerceptual(photoIdx.map((i) => images[i]), 8, lg);
     droppedDuplicates += dd.dropped;
@@ -350,7 +353,7 @@ async function resolveCertRoles(images, ocr, opts) {
   // (2) missing side + spare candidates: local card score, then Gemini retry.
   for (const want of ['back', 'front']) {
     if (idxOf(want).length) continue;
-    const spare = roles.map((r, i) => (r === 'photo' || r === 'other') ? i : -1)
+    const spare = roles.map((r, i) => (r === 'photo' || r === 'other' || r === 'duplicate') ? i : -1)
       .filter((i) => i >= 0 && !(want === 'back' && idxOf('photo').length === 1 && roles[i] === 'photo' && idxOf('other').length === 0 && images.length <= 3));
     // candidates: every spare except we must keep one photo if possible
     const candIdx = spare.filter((i) => roles[i] !== 'photo' || idxOf('photo').length > 1);
@@ -385,14 +388,14 @@ async function resolveCertRoles(images, ocr, opts) {
     }
   }
   if (!idxOf('photo').length && idxOf('other').length === 1) { roles[idxOf('other')[0]] = 'photo'; reclassified.push({ index: idxOf('other')[0], from: 'other', to: 'photo', how: 'only spare image' }); }
-  // V2.80 local-only completion: OCR text weak/absent but the images
+  // V2.81 local-only completion: OCR text weak/absent but the images
   // themselves show two card rectangles + one non-card (portrait). Assign
   // front/back to the two card-like images (OCR cues decide which side,
   // address/relation cues = back) and photo to the least card-like spare.
   // This is what Rajesh's v2.79 Local-only bundle needed: roles were
   // back/other/other with card scores 130/121 and no Gemini allowed.
   if ((!idxOf('front').length || !idxOf('back').length || !idxOf('photo').length) && images.length >= 3) {
-    const spareIdx = roles.map((r, i) => (r === 'other' || r === 'photo') ? i : -1).filter((i) => i >= 0);
+    const spareIdx = roles.map((r, i) => (r === 'other' || r === 'photo' || r === 'duplicate') ? i : -1).filter((i) => i >= 0);
     const scoredAll = [];
     for (const i of spareIdx) {
       let score = -999;
@@ -410,10 +413,10 @@ async function resolveCertRoles(images, ocr, opts) {
     const cueOf = (i) => { try { return ocrCues(texts[i] || ''); } catch { return { front: 0, back: 0 }; } };
     for (const want of ['front', 'back']) {
       if (idxOf(want).length) continue;
-      const pool = cardLike.filter((x) => roles[x.i] === 'other' || roles[x.i] === 'photo');
+      const pool = cardLike.filter((x) => roles[x.i] === 'other' || roles[x.i] === 'photo' || roles[x.i] === 'duplicate');
       if (!pool.length) continue;
       // keep one spare for photo when photo is still missing
-      const usable = (!idxOf('photo').length && pool.length === spareIdx.filter((i) => roles[i] === 'other' || roles[i] === 'photo').length && pool.length < 3)
+      const usable = (!idxOf('photo').length && pool.length === spareIdx.filter((i) => roles[i] === 'other' || roles[i] === 'photo' || roles[i] === 'duplicate').length && pool.length < 3)
         ? pool.slice(0, Math.max(0, pool.length - 1)) : pool;
       if (!usable.length) continue;
       usable.sort((a, b) => {
@@ -733,7 +736,7 @@ function removeBgWhite(buf, opts) {
       ? [['py', ['-3.12']], ['py', ['-3.11']], ['py', ['-3.10']], ['py', ['-3.13']], ['py', ['-3']], ['python', []], ['python3', []]]
       : [['python3', []], ['python', []]]);
     const childEnv = cleanChildEnv();
-    const removebgKey = localOnlyMode(opts) ? '' : (opts.removebgKey != null ? opts.removebgKey : ((typeof CFG !== 'undefined' && CFG.removebgKey) || ''));   // V2.80 Local only: no remove.bg upload
+    const removebgKey = localOnlyMode(opts) ? '' : (opts.removebgKey != null ? opts.removebgKey : ((typeof CFG !== 'undefined' && CFG.removebgKey) || ''));   // V2.81 Local only: no remove.bg upload
     if (removebgKey) childEnv.REMOVEBG_API_KEY = removebgKey;
     let i = 0, lastWhy = 'no Python tried';
     const attempt = () => {
@@ -855,7 +858,7 @@ async function prepareCertPhoto(photo, opts) {
   const removeImpl = opts.removeBgImpl || removeBgWhite;
   let bg = null;
   try {
-    bg = await removeImpl(buf, { ...(opts.removeBgOpts || {}), mode: opts.mode,   // V2.80 Local only guard reaches remove.bg route
+    bg = await removeImpl(buf, { ...(opts.removeBgOpts || {}), mode: opts.mode,   // V2.81 Local only guard reaches remove.bg route
       onReason: (r) => reasons.push(r) });
   } catch (e) { reasons.push(e.message); bg = null; }
   const white = await acceptWhite(bg, bg && bg.method === 'passport_sheet' ? 'rembg' : (bg && bg.method));
@@ -1203,7 +1206,7 @@ async function localCropCard(buf, mime) {
 async function cropCard(buf, mime, opts) {
   opts = opts || {};
   const label = opts.label || opts.path || 'card';
-  const geminiKey = geminiKeyFor(opts);   // V2.80: '' in Local only, explicit '' respected
+  const geminiKey = geminiKeyFor(opts);   // V2.81: '' in Local only, explicit '' respected
   const fetchImpl = opts.fetchImpl || fetch;
   const origChk = await checkImage(buf, label + ' original');
   if (!origChk.ok)
@@ -1367,7 +1370,7 @@ async function combineAadhaarPdf(images, opts) {
     const pdf = await PDFDocument.create();
     const [pw, ph] = [595.28, 841.89];   // A4 portrait, points
     const page = pdf.addPage([pw, ph]);
-    // V2.80 (Rajesh 2026-12-26): each cropped side at ACTUAL PVC card size
+    // V2.81 (Rajesh 2026-12-26): each cropped side at ACTUAL PVC card size
     // 85.6 x 54 mm on the A4 page - not stretched, not full-page. Image is
     // fitted inside that box keeping its own aspect (never distorted).
     const MM = 72 / 25.4, cardW = 85.6 * MM, cardH = 54 * MM;
@@ -1414,7 +1417,7 @@ async function combineAadhaarPdf(images, opts) {
 // No extra download is bundled - the release zip pack list is fixed, and
 // Windows OCR is part of Windows 10/11. English card text is enough for
 // name/DOB/number/address; Bengali depends on installed language packs.
-// V2.80 multi-layout (Rajesh 2026-12-26): Aadhaar comes as PVC card,
+// V2.81 multi-layout (Rajesh 2026-12-26): Aadhaar comes as PVC card,
 // paper letter / e-Aadhaar print, masked Aadhaar, old laminated card -
 // name/DOB/address sit in different places on each. Classify by CUES,
 // never by position: front cues = DOB/year-of-birth, gender, name label,
@@ -1463,7 +1466,7 @@ function parseLocalOcrTexts(texts) {
   const pin = /\b(\d{6})\b/.exec(all); if (pin) out.pin = pin[1];
   const po = /(?:p\.?\s*o\.?|post office)[:\s-]*([A-Za-z][A-Za-z .]{2,30})/i.exec(all);
   if (po) out.post_office = po[1].split(/[,:\n]/)[0].trim();
-  // Name (V2.80, layout-independent): score every name-like line on the
+  // Name (V2.81, layout-independent): score every name-like line on the
   // front (and letter) text - explicit "Name:" label wins, then the line
   // just above DOB, then a Title/UPPER-case 2-4 word line that is not a
   // header/label/address line. Works for PVC (name above DOB), paper
@@ -1505,7 +1508,7 @@ function parseLocalOcrTexts(texts) {
   }
   return out;
 }
-// V2.80 Windows OCR fix. v2.79 read NO text on Rajesh's PC. Likely causes,
+// V2.81 Windows OCR fix. v2.79 read NO text on Rajesh's PC. Likely causes,
 // all fixed here: (1) TryCreateFromUserProfileLanguages() returns null
 // when the profile language has no OCR pack - now en-US/en-IN/bn-IN/hi-IN
 // are tried explicitly first (same as the GUI Cyber OCR script);
@@ -1519,8 +1522,10 @@ const WIN_OCR_PS = [
   '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
   '$Path = (Resolve-Path $Path).Path',
   'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
-  '$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
-  'function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }',
+  '$asTask = $null',
+  'foreach ($m in [System.WindowsRuntimeSystemExtensions].GetMethods()) { try { $ps = @($m.GetParameters()); if ($m.Name -eq "AsTask" -and $ps.Count -eq 1 -and $ps[0].ParameterType.Name -like "IAsyncOperation*") { $asTask = $m; break } } catch {} }',
+  'if (-not $asTask) { [Console]::Error.WriteLine("WINRT_ASYNC_BRIDGE_NOT_FOUND"); exit 4 }',
+  'function Await($op, $type) { if (-not $op) { throw "WINRT_NULL_OPERATION" }; $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $t) { throw "WINRT_NULL_TASK" }; $t.Wait(-1) | Out-Null; $t.Result }',
   '$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]',
   '$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]',
   '$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]',
@@ -1538,8 +1543,10 @@ const WIN_OCR_PS = [
   '$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])',
   '$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])',
   '$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])',
+  'if (-not $bitmap) { [Console]::Error.WriteLine("WIN_OCR_NULL_BITMAP"); exit 5 }',
   '$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])',
-  '$result.Lines | ForEach-Object { $_.Text }',
+  'if (-not $result) { [Console]::Error.WriteLine("WIN_OCR_NULL_RESULT"); exit 6 }',
+  'foreach ($line in @($result.Lines)) { if ($line) { $line.Text } }',
 ].join('\n');
 function runOcrCmd(cmd, args, timeoutMs) {
   return new Promise((resolve) => {
@@ -1646,7 +1653,7 @@ async function ocrLocal(images, logFn, opts) {
     return {};
   }
   const data = parseLocalOcrTexts(texts);
-  data._texts = texts;   // V2.80 side cues for role resolution; never logged
+  data._texts = texts;   // V2.81 side cues for role resolution; never logged
   data._engine = 'local: ' + (engine || 'local');
   lg('📜 Local OCR [' + data._engine + '] name=' + (data.name ? 'read' : 'EMPTY') +
      ' roles=' + JSON.stringify(data.roles) + ' (****' + (data.aadhaar_last4 || '????') + ')');
@@ -1685,9 +1692,9 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
     return ocrLocal(images, lg, opts);
   }
   const fetchImpl = opts.fetchImpl || fetch;
-  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front", "back", "photo" or "other". FRONT = Aadhaar front: printed card, SMALL photo, name, DOB, 12-digit number. BACK = Aadhaar back: printed card with address text, large QR code, UIDAI text, NO large face - it may be photographed small on a table/floor, still call it "back", never "photo". PHOTO = passport/person photo: a LARGE human face filling much of the frame, no card, no QR code, no printed address. A card lying on a table is never a photo. The same portrait may be sent more than once; classify each copy "photo". Then read ONLY the Aadhaar card. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
+  const parts = [{ text: 'Images sent unsorted by a customer for a West Bengal Gram Panchayat certificate. First classify EACH image in order as "front", "back", "photo" or "other". FRONT = Aadhaar front (PVC card or paper): printed card with a SMALL photo of the person on the card, the holder name printed in English (often with Bengali/Hindi name above it), DOB, 12-digit number, and usually a Government of India header. A PVC front card lying on a table/keyboard is FRONT, never photo, even though a face is visible on it. BACK = Aadhaar back: printed card with address text, large QR code, UIDAI text, NO large face - it may be photographed small on a table/floor, still call it "back", never "photo". PHOTO = passport/person photo ONLY: a LARGE human face filling much of the frame, no card edges, no printed card text, no QR code, no printed address. If you can see a card rectangle, printed name/DOB/number or a Government header, it is NOT photo. A card lying on a table is never a photo. The same portrait may be sent more than once; classify each copy "photo". Then read ONLY the Aadhaar card. The name is the English printed holder name on the FRONT card next to the small photo and above the DOB line - always return it when a front card is visible, never leave name empty in that case. Reply with ONLY a JSON object, no other text: {"roles":["front","back","photo"],"name":"","father":"","mother":"","dob":"DD/MM/YYYY","gender":"Male/Female","address":"","village":"","post_office":"","pin":"","district":"","block":"","gram_panchayat":"","aadhaar":"12 digits","aadhaar_last4":""}. roles length must equal number of images (' + images.length + '). Read DOB exactly as printed DD/MM/YYYY (year-only cards: 01/01/YYYY). Village = village/town from back address. Use English spellings as printed. Empty string when not readable. Never guess.' }];
   { // V2.77 parallel shrink at 768px: classification/OCR stays readable, upload+Gemini faster
-    const smalls = await Promise.all(images.map((im) => shrinkImage(im.buf, im.mime, 768, 78)));
+    const smalls = await Promise.all(images.map((im) => shrinkImage(im.buf, im.mime, 1024, 82)));
     for (const small of smalls) parts.push({ inlineData: { mimeType: small.mime, data: small.buf.toString('base64') } });
   }
   const models = [...new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash'].filter(Boolean))];
@@ -1697,7 +1704,7 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
       const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts }],
-          generationConfig: { maxOutputTokens: 500, responseMimeType: 'application/json' } }),
+          generationConfig: { maxOutputTokens: 500, temperature: 0, responseMimeType: 'application/json' } }),
         signal: AbortSignal.timeout(35000),
       });
       if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
@@ -1713,6 +1720,32 @@ async function ocrAadhaar(geminiKey, model, images, logFn, opts) {
     } catch (e) { lg('⚠️ Aadhaar OCR failed [' + mdl + ']: ' + e.message); }
   }
   if (best && best.name && Array.isArray(best.roles) && best.roles.length === images.length) return best;
+  // V2.81 focused name recovery: roles came back but name EMPTY (Rajesh
+  // 15:53 log, PVC front misread as photo). One small call on the non-back
+  // images only, asking just for the printed holder name/DOB/gender.
+  if (best && !best.name) {
+    try {
+      const cand = images.filter((im, i) => !best.roles || best.roles[i] !== 'back');
+      const fp = [{ text: 'One of these images is the FRONT of an Indian Aadhaar card (PVC or paper): a printed card with a small photo, holder name in English, DOB and 12-digit number, often on a table. The other may be a passport portrait - ignore it. Read ONLY the front card. Reply ONLY JSON: {"name":"","dob":"DD/MM/YYYY","gender":"Male/Female","aadhaar_last4":""}. Name = English printed holder name next to the small photo, above the DOB line. Never guess.' }];
+      for (const im of cand) { const sm = await shrinkImage(im.buf, im.mime, 1280, 85); fp.push({ inlineData: { mimeType: sm.mime, data: sm.buf.toString('base64') } }); }
+      const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(models[0])}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: fp }],
+          generationConfig: { maxOutputTokens: 200, temperature: 0, responseMimeType: 'application/json' } }),
+        signal: AbortSignal.timeout(35000) });
+      if (r.ok) {
+        const j = await r.json();
+        const ans = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text || '').join('');
+        const d = parseOcrJson(ans);
+        if (d.name) { best.name = d.name; if (!best.dob && d.dob) best.dob = d.dob;
+          if (!best.gender && d.gender) best.gender = d.gender;
+          if (!best.aadhaar_last4 && d.aadhaar_last4) best.aadhaar_last4 = d.aadhaar_last4;
+          lg('📜 Aadhaar OCR focused front retry: name=read'); }
+        else lg('⚠️ Aadhaar OCR focused front retry: name still EMPTY');
+      } else lg('⚠️ Aadhaar OCR focused front retry: Gemini HTTP ' + r.status);
+    } catch (e) { lg('⚠️ Aadhaar OCR focused front retry failed: ' + e.message); }
+    if (best.name && Array.isArray(best.roles) && best.roles.length === images.length) return best;
+  }
   if (mode === 'gemini') return best || {};
   lg('📜 OCR: Gemini unavailable/incomplete - local OCR taking over');
   const localData = await ocrLocal(images, lg, opts).catch(() => ({}));
