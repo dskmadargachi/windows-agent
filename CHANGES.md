@@ -1,5 +1,32 @@
 # Windows Agent changes
 
+## v2.83 (2026-12-30) — missing icons fixed everywhere (UI only)
+- Root cause of the blank slots in Rajesh's v2.82 screenshot: the flat
+  redesign removed gradient background-images but left white icon colour
+  on tiles whose only background was that gradient (4 Live Queue KPI
+  tiles, 4 WhatsApp KPI tiles, on-switches, job/section accent bars =
+  white on white), and emoji stripped from JS label strings left empty
+  slots (empty-queue box, sidebar sound/theme buttons whose SVG was
+  overwritten with ""). Viewer icon box was never filled; printer
+  profile icons relied on emoji (passport/ID had no SVG mapping).
+- Fix at the root: every icon tile (KPI, counter KPI, card heads, rule
+  rows, printer profiles, cyber tiles, viewer) now has an explicit flat
+  tint background + contrasting icon colour in light AND dark; switches
+  and accent bars restored flat; empty queue shows inbox/key/alert icon;
+  sound = bell/bell-off and theme = moon/sun swap as SVG; pause/play,
+  update, WhatsApp start/stop, pay badge, favourite star, viewer
+  chevrons/zoom/rotate, header pills (Auto-Print/Shop/Sound/printer)
+  and counter KPI icons added as modern Lucide-style stroke SVG
+  (1.75 stroke, currentColor, no emoji UI icons). UPI KPI icon is now
+  the rupee coin. Sidebar brand header resized so the v2.83 badge is
+  never cut off at the edge.
+- All ids, handlers, endpoints and logic unchanged; customer Bengali
+  WhatsApp messages untouched; config/.wa-session untouched; install
+  over previous version, never uninstall. English-only owner UI.
+- PC proof pending: install over, check Live Queue KPI icons, empty
+  queue icon, sound/theme buttons and the version badge, then every
+  tab light+dark.
+
 ## v2.82 (2026-12-30) — GUI audit, redesign, button reorder (UI only)
 - Audit with ui-ux-pro-max + unslop + hallmark + website_release_qa + EGM:
   emoji button/card icons, gradient/glow/blur layers, uneven radii,
