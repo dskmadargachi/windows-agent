@@ -14,3 +14,8 @@ onnxruntime>=1.16,<2
 
 # PDF first-page previews in the Live Queue (bundled into the EXE since v2.10)
 pymupdf>=1.24,<2
+
+# v2.84 fast/light PDF engine for Cyber Tools (MPL-2.0, wraps qpdf):
+# lossless merge/split/rotate/lock/unlock + stream recompression.
+# Bundled into the EXE; lxml (XMP metadata only) is excluded to stay light.
+pikepdf>=9,<11

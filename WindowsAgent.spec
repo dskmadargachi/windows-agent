@@ -13,6 +13,8 @@ for _dll in ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'):
 hiddenimports = ['pystray._win32', 'passport_sheet', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageOps']
 import importlib.util
 if importlib.util.find_spec('fitz'): hiddenimports.append('fitz')   # PDF queue thumbnails, only if PyMuPDF installed
+if importlib.util.find_spec('pikepdf'):   # v2.84 qpdf engine for Cyber Tools PDF tools
+    _t = collect_all('pikepdf'); datas += _t[0]; binaries += _t[1]; hiddenimports += _t[2]
 tmp_ret = collect_all('webview')
 for _pkg in ('pystray', 'PIL'):
     _t = collect_all(_pkg); datas += _t[0]; binaries += _t[1]; hiddenimports += _t[2]
@@ -28,7 +30,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['lxml'],   # pikepdf XMP metadata only - excluded to keep the EXE light
     noarchive=False,
     optimize=0,
 )

@@ -1,5 +1,40 @@
 # Windows Agent changes
 
+## v2.84 (2026-12-31) — pikepdf/qpdf PDF engine + missing buttons + passport print fix + Joint/Rotate/Crop
+- New fast/light PDF engine inside the EXE: pikepdf (MPL-2.0, wraps qpdf;
+  official PyPI wheel ~3.9 MB; lxml excluded to stay light). Same tool
+  list, same design/icons, English UI. Merge (all-PDF), Split, Rotate,
+  Lock/Unlock (AES-256), Watermark (overlay merge), Convert PDF->PDF
+  (repair + optimise) and Print page-extract now run lossless through
+  qpdf first — text, links and bookmarks kept, damaged PDFs repaired.
+  Compress / Portal PDF try a lossless qpdf recompression first (text
+  stays sharp) before any rasterising. Every PDF save tries the lossless
+  squeeze and keeps it only when smaller. If pikepdf is missing/fails,
+  each tool falls back to the proven PyMuPDF path automatically.
+  E Sign unchanged (signed PDFs are never rewritten).
+- Missing buttons fixed on every Cyber Tool: Back ("← All tools") is now
+  on the LEFT; every result has Open + Save as… + Print, multi-results
+  get Save all…, the saved-in folder is shown with Open folder; every
+  tool gets Clear / Reset; running jobs get a Cancel button; file lists
+  get Clear all files. Print and Mini Print gained the missing PDF
+  password field; PDF Editor gained Previous/Next page + Clear
+  corrections; Scan gained Clear pages; E Sign now previews the PDF
+  even when there is no signature; Lock/Unlock now previews the result.
+- Passport print cut-off fixed: the 4x6 GDI photo path drew edge-to-edge
+  into the printer's unprintable hard margin, clipping outer photos.
+  It now fits inside the printable area (hard margin + safety inset).
+  Photo Print sheets use passport_sheet's own layout (25x35 no longer
+  overflows a landscape sheet); Print result sends passport/joint
+  sheets to 4x6 photo paper instead of shrinking them onto A4.
+- Photo Print: Joint photo (two people side by side in one passport
+  photo, own rotate/crop for the second person). Photo Print and
+  Photo & Sign: Rotate 90/180/270, fine straighten, crop zoom +
+  move X/Y, with Preview photo before making the sheet/file.
+- Install over the previous version, never uninstall; config and
+  .wa-session untouched. PC proof pending: update, check version
+  v2.84, Merge/Split/Rotate/Lock/Watermark a sample PDF, Save as…,
+  passport sheet print (nothing cut), Joint photo, Rotate/Crop.
+
 ## v2.83 (2026-12-30) — missing icons fixed everywhere (UI only)
 - Root cause of the blank slots in Rajesh's v2.82 screenshot: the flat
   redesign removed gradient background-images but left white icon colour

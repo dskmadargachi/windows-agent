@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.83  -  rajeshshop.in
+Windows Agent (GUI) v2.84  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.83"
+APP_VERSION = "2.84"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -705,22 +705,30 @@ public static class PhotoPrinter
                     work = tmp;
                 }
                 g.TranslateTransform(-e.PageSettings.HardMarginX, -e.PageSettings.HardMarginY);
+                // v2.84 passport cut-off fix: never draw into the printer's
+                // unprintable hard margin. Fit inside the printable area
+                // (page inset by the hard margins, min 0.08in safety), so
+                // outer passport photos / sheet edges are never clipped.
+                double safeX = Math.Max((double)e.PageSettings.HardMarginX, 8.0);
+                double safeY = Math.Max((double)e.PageSettings.HardMarginY, 8.0);
+                double bx = safeX, by = safeY, bw2 = pw - 2 * safeX, bh2 = ph - 2 * safeY;
+                if (bw2 < 50 || bh2 < 50) { bx = 0; by = 0; bw2 = pw; bh2 = ph; }
                 double iw = work.Width, ih = work.Height;
-                double ir = iw / ih, pr = pw / ph;
+                double ir = iw / ih, pr = bw2 / bh2;
                 RectangleF src, dst;
                 if (fit == "cover")
                 {
                     double sw, sh;
                     if (ir > pr) { sh = ih; sw = sh * pr; } else { sw = iw; sh = sw / pr; }
                     src = new RectangleF((float)((iw - sw) / 2), (float)((ih - sh) / 2), (float)sw, (float)sh);
-                    dst = new RectangleF(0f, 0f, (float)pw, (float)ph);
+                    dst = new RectangleF((float)bx, (float)by, (float)bw2, (float)bh2);
                 }
                 else
                 {
                     double dw, dh;
-                    if (ir > pr) { dw = pw; dh = pw / ir; } else { dh = ph; dw = ph * ir; }
+                    if (ir > pr) { dw = bw2; dh = bw2 / ir; } else { dh = bh2; dw = bh2 * ir; }
                     src = new RectangleF(0f, 0f, (float)iw, (float)ih);
-                    dst = new RectangleF((float)((pw - dw) / 2), (float)((ph - dh) / 2), (float)dw, (float)dh);
+                    dst = new RectangleF((float)(bx + (bw2 - dw) / 2), (float)(by + (bh2 - dh) / 2), (float)dw, (float)dh);
                 }
                 using (ImageAttributes ia = new ImageAttributes())
                 {
@@ -729,7 +737,7 @@ public static class PhotoPrinter
                     g.DrawImage(work, pts, src, GraphicsUnit.Pixel, ia);
                 }
                 if (tmp != null) tmp.Dispose();
-                info += " | page=" + Math.Round(pw) + "x" + Math.Round(ph) + " (1/100in) hardMargin=" + Math.Round((double)e.PageSettings.HardMarginX) + "," + Math.Round((double)e.PageSettings.HardMarginY) + " dpi=" + e.PageSettings.PrinterResolution.X;
+                info += " | page=" + Math.Round(pw) + "x" + Math.Round(ph) + " (1/100in) hardMargin=" + Math.Round((double)e.PageSettings.HardMarginX) + "," + Math.Round((double)e.PageSettings.HardMarginY) + " safeInset=" + Math.Round(safeX) + "," + Math.Round(safeY) + " dpi=" + e.PageSettings.PrinterResolution.X;
                 e.HasMorePages = false;
             };
             for (int k = 0; k < (loop ? copies : 1); k++) pd.Print();
@@ -2977,6 +2985,7 @@ def check_tools(printers=None):
     # Optional Python extras used only when present
     for tid, name, purpose, mod, pkg in (
             ("pymupdf", "PyMuPDF", "PDF first-page previews in the Live Queue (built into the EXE).", "fitz", "PyMuPDF"),
+            ("pikepdf", "pikepdf / qpdf PDF engine", "Fast lossless Merge, Split, Rotate, Lock/Unlock, Compress and Watermark in Cyber Tools (built into the EXE since v2.84).", "pikepdf", "pikepdf"),
             ("opencv", "OpenCV", "More accurate face-centred passport crop.", "cv2", "opencv-python-headless")):
         ok = bool(importlib.util.find_spec(mod)) or pkg in _py_pkg_versions(py, [pkg])
         items.append(_tool(tid, name, purpose, "Optional", ok,
@@ -4598,6 +4607,79 @@ def _cy_fitz():
         return fitz
 
 
+# ---- v2.84 fast/light PDF engine: pikepdf (MPL-2.0, wraps qpdf) ----
+# Lossless merge/split/rotate/lock/unlock/repair + stream recompression
+# for the EXISTING Cyber Tools only (tool list unchanged). Lazy import;
+# every caller falls back to the proven PyMuPDF path if pikepdf is
+# missing or fails, so a build without it still works exactly as before.
+_PIKE = {"mod": None, "tried": False}
+
+
+def _cy_pike():
+    if not _PIKE["tried"]:
+        _PIKE["tried"] = True
+        try:
+            import pikepdf
+            _PIKE["mod"] = pikepdf
+        except Exception:
+            _PIKE["mod"] = None
+    return _PIKE["mod"]
+
+
+def _pike_open(path, password=""):
+    """pikepdf.Pdf or raise RuntimeError with the same friendly wording
+    as _cy_open_pdf. qpdf repairs many damaged PDFs PyMuPDF refuses."""
+    pikepdf = _cy_pike()
+    if pikepdf is None:
+        raise RuntimeError("pikepdf not available")
+    try:
+        pdf = pikepdf.open(path, password=password or "")
+    except Exception as e:
+        if "password" in str(e).lower() or "encrypt" in str(e).lower():
+            raise RuntimeError("This PDF is password protected — type its password in the tool and try again.")
+        raise
+    if len(pdf.pages) == 0:
+        pdf.close()
+        raise RuntimeError("This PDF has no pages.")
+    return pdf
+
+
+def _pike_save(pdf, out, encryption=None):
+    """Lossless save: object streams + stream recompression (text,
+    fonts, links and bookmarks stay exactly as they were)."""
+    kw = {"compress_streams": True, "recompress_flate": True}
+    try:
+        kw["object_stream_mode"] = _cy_pike().ObjectStreamMode.generate
+    except Exception:
+        pass
+    if encryption is not None:
+        kw["encryption"] = encryption
+    pdf.save(out, **kw)
+    return os.path.getsize(out)
+
+
+def _pike_squeeze(data):
+    """bytes -> smallest lossless rewrite of the same PDF, or None.
+    Never used on signed PDFs (rewriting would break the signature)."""
+    pikepdf = _cy_pike()
+    if pikepdf is None or not data:
+        return None
+    try:
+        import io as _io
+        with pikepdf.open(_io.BytesIO(data)) as pdf:
+            buf = _io.BytesIO()
+            kw = {"compress_streams": True, "recompress_flate": True}
+            try:
+                kw["object_stream_mode"] = pikepdf.ObjectStreamMode.generate
+            except Exception:
+                pass
+            pdf.save(buf, **kw)
+            out = buf.getvalue()
+        return out if 0 < len(out) < len(data) else None
+    except Exception:
+        return None
+
+
 def _cy_outdir():
     base = os.path.join(os.path.expanduser("~"), "Downloads", "RajeshCyberTools",
                         time.strftime("%Y-%m-%d"))
@@ -5027,8 +5109,23 @@ def _cy_any_to_doc(paths, password, log, progress=None):
 
 
 def _cy_save_doc(doc, path):
-    doc.save(path, garbage=3, deflate=True)
-    return os.path.getsize(path)
+    """Save a fitz doc; v2.84 then tries a pikepdf/qpdf lossless
+    recompression and keeps it only when smaller with the same page
+    count (signed PDFs never pass through here)."""
+    data = doc.tobytes(garbage=3, deflate=True)
+    squeezed = _pike_squeeze(data)
+    if squeezed:
+        try:
+            chk = _cy_fitz().open(stream=squeezed, filetype="pdf")
+            ok = len(chk) == len(doc)
+            chk.close()
+            if ok:
+                data = squeezed
+        except Exception:
+            pass
+    with open(path, "wb") as f:
+        f.write(data)
+    return len(data)
 
 
 def _cy_compress_doc(doc, target_bytes, log, progress=None):
@@ -5036,6 +5133,9 @@ def _cy_compress_doc(doc, target_bytes, log, progress=None):
     rasterised, best quality that fits the target (never a blind crush)."""
     fitz = _cy_fitz()
     raw = doc.tobytes(garbage=3, deflate=True)
+    squeezed = _pike_squeeze(raw)          # v2.84 qpdf lossless first pass
+    if squeezed:
+        raw = squeezed
     if len(raw) <= target_bytes:
         return raw, "kept original quality (text stays sharp)"
     best = None
@@ -5687,6 +5787,82 @@ def _cy_run_ps(script, args, timeout=120, ps32=False):
             pass
 
 
+def _cy_adjust_img(img, opts, prefix=""):
+    """v2.84 Rotate / Crop for photo tools: 90/180/270 turn, fine
+    straighten (-10..10 deg, white corners), zoom crop (100-200%)
+    with move X/Y (-50..50). Applied before sheet/print, always."""
+    from PIL import Image
+    img = img.convert("RGB")
+    try:
+        rot = int(float(opts.get(prefix + "rotate") or 0)) % 360
+    except Exception:
+        rot = 0
+    if rot:
+        img = img.rotate(-rot, expand=True)     # clockwise, as labelled
+    try:
+        fine = max(-10.0, min(10.0, float(opts.get(prefix + "straighten") or 0)))
+    except Exception:
+        fine = 0.0
+    if fine:
+        img = img.rotate(-fine, expand=True, resample=Image.BICUBIC,
+                         fillcolor=(255, 255, 255))
+    try:
+        zoom = max(100.0, min(200.0, float(opts.get(prefix + "zoom") or 100)))
+        mx = max(-50.0, min(50.0, float(opts.get(prefix + "move_x") or 0)))
+        my = max(-50.0, min(50.0, float(opts.get(prefix + "move_y") or 0)))
+    except Exception:
+        zoom, mx, my = 100.0, 0.0, 0.0
+    if zoom > 100.0:
+        cw = max(20, int(img.width * 100.0 / zoom))
+        ch = max(20, int(img.height * 100.0 / zoom))
+        cx = img.width / 2 + mx / 100.0 * (img.width - cw)
+        cy = img.height / 2 + my / 100.0 * (img.height - ch)
+        x0 = int(max(0, min(img.width - cw, cx - cw / 2)))
+        y0 = int(max(0, min(img.height - ch, cy - ch / 2)))
+        img = img.crop((x0, y0, x0 + cw, y0 + ch))
+    return img
+
+
+def _cy_adjust_active(opts, prefix=""):
+    try:
+        return bool(int(float(opts.get(prefix + "rotate") or 0)) % 360
+                    or float(opts.get(prefix + "straighten") or 0)
+                    or float(opts.get(prefix + "zoom") or 100) > 100)
+    except Exception:
+        return False
+
+
+def _cy_passport_sheets_img(photo, size, count):
+    """Sheet images for one finished passport photo, using
+    passport_sheet's own layout (orientation/cols/rows/per) with the
+    grid centred — v2.84 fix: the old Photo Print grid always used a
+    landscape sheet, so 25x35 (12 per sheet) overflowed and cut off."""
+    import passport_sheet
+    from PIL import Image, ImageDraw
+    lay = passport_sheet._layout(passport_sheet.normalize_size(size))
+    sw, sh, cols, per = lay["sw"], lay["sh"], lay["cols"], lay["per"]
+    if lay["full"]:
+        sw, sh = photo.size
+    gap = passport_sheet.GAP
+    gw = cols * photo.width + (cols - 1) * gap
+    gh = lay["rows"] * photo.height + (lay["rows"] - 1) * gap
+    ox, oy = max(0, (sw - gw) // 2), max(0, (sh - gh) // 2)
+    sheets, made = [], 0
+    while made < count:
+        sheet = Image.new("RGB", (sw, sh), (255, 255, 255))
+        d = ImageDraw.Draw(sheet)
+        for k in range(min(per, count - made)):
+            r, c = divmod(k, cols)
+            x, y = ox + c * (photo.width + gap), oy + r * (photo.height + gap)
+            sheet.paste(photo, (x, y))
+            if not lay["full"]:
+                d.rectangle([x, y, x + photo.width - 1, y + photo.height - 1],
+                            outline=(190, 190, 190), width=2)
+            made += 1
+        sheets.append(sheet)
+    return sheets
+
+
 class CyberTools:
     """Job runner for the 20 tools. One job at a time per tool press; jobs run
     on daemon threads, report progress, and log every attempt + failure to the
@@ -5783,15 +5959,30 @@ class CyberTools:
             prog(i, len(files), f"Printing {os.path.basename(path)}")
             use_path, cleanup = path, None
             if pages and _cy_is_pdf(path):
-                doc = _cy_open_pdf(path, opts.get("password") or "")
-                sel = _cy_page_range(pages, len(doc))
-                out = _cy_fitz().open()
-                for p in sel:
-                    out.insert_pdf(doc, from_page=p, to_page=p)
                 cleanup = _cy_unique(_cy_outdir(), "print-pages.pdf")
-                _cy_save_doc(out, cleanup)
-                out.close()
-                doc.close()
+                done = False
+                if _cy_pike() is not None:      # v2.84 lossless extract
+                    try:
+                        src = _pike_open(path, opts.get("password") or "")
+                        sel = _cy_page_range(pages, len(src.pages))
+                        nd = _cy_pike().Pdf.new()
+                        for p in sel:
+                            nd.pages.append(src.pages[p])
+                        _pike_save(nd, cleanup)
+                        nd.close(); src.close(); done = True
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        done = False
+                if not done:
+                    doc = _cy_open_pdf(path, opts.get("password") or "")
+                    sel = _cy_page_range(pages, len(doc))
+                    out = _cy_fitz().open()
+                    for p in sel:
+                        out.insert_pdf(doc, from_page=p, to_page=p)
+                    _cy_save_doc(out, cleanup)
+                    out.close()
+                    doc.close()
                 use_path = cleanup
             try:
                 print_one({"copies": copies, "duplex": duplex, "paper": "A4"},
@@ -5946,7 +6137,13 @@ class CyberTools:
         with open(path, "rb") as f:
             data = f.read()
         if b"/ByteRange" not in data:
-            return {"msg": "This PDF has NO digital signature.", "detail": "Nothing to verify — it is a normal PDF."}
+            prev = ""
+            try:
+                d0 = _cy_open_pdf(path); prev = _cy_pdf_preview(d0); d0.close()
+            except Exception:
+                pass
+            return {"msg": "This PDF has NO digital signature.", "preview": prev,
+                    "detail": "Nothing to verify — it is a normal PDF. Use Open / Save as… on the original file if you need a copy."}
         node = node_exe()
         script = os.path.join(app_dir(), "sig-verify.js")
         if not node or not os.path.exists(script):
@@ -6000,8 +6197,29 @@ class CyberTools:
 
     def _tool_merge(self, job, opts):
         files = self._files(opts)
-        doc = _cy_any_to_doc(files, opts.get("password") or "", self._log, self._prog(job))
         out = _cy_unique(_cy_outdir(), "merged.pdf")
+        if _cy_pike() is not None and all(_cy_is_pdf(f) for f in files):
+            try:                                # v2.84 lossless qpdf merge
+                pikepdf = _cy_pike()
+                dst = pikepdf.Pdf.new()
+                prog = self._prog(job)
+                for i, f in enumerate(files):
+                    prog(i, len(files), os.path.basename(f))
+                    src = _pike_open(f, opts.get("password") or "")
+                    dst.pages.extend(src.pages)
+                    src.close()
+                n = len(dst.pages)
+                _pike_save(dst, out)
+                dst.close()
+                chk = _cy_open_pdf(out)
+                self._out(job, out, preview_doc=chk)
+                chk.close()
+                return {"msg": f"{len(files)} file(s) merged into one PDF ({n} page(s), lossless — text and links kept)."}
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self._log(f"Cyber Tools: pikepdf merge fell back to PyMuPDF ({e})")
+        doc = _cy_any_to_doc(files, opts.get("password") or "", self._log, self._prog(job))
         _cy_save_doc(doc, out)
         self._out(job, out, preview_doc=doc)
         n = len(doc)
@@ -6071,6 +6289,20 @@ class CyberTools:
         stem = os.path.splitext(os.path.basename(path))[0]
         x = ext(path)
         if target == "pdf":
+            if _cy_is_pdf(path) and _cy_pike() is not None:
+                try:                            # v2.84 repair + lossless squeeze
+                    pdf = _pike_open(path, opts.get("password") or "")
+                    out = _cy_unique(outdir, stem + ".pdf")
+                    _pike_save(pdf, out)
+                    pdf.close()
+                    chk = _cy_open_pdf(out)
+                    self._out(job, out, preview_doc=chk)
+                    chk.close()
+                    return {"msg": "PDF repaired and optimised losslessly (text, links and bookmarks kept)."}
+                except RuntimeError:
+                    raise
+                except Exception as e:
+                    self._log(f"Cyber Tools: pikepdf convert fell back to PyMuPDF ({e})")
             doc = _cy_any_to_doc([path], opts.get("password") or "", self._log, self._prog(job))
             out = _cy_unique(outdir, stem + ".pdf")
             _cy_save_doc(doc, out)
@@ -6175,8 +6407,33 @@ class CyberTools:
     def _tool_pdfsplit(self, job, opts):
         path=self._files(opts)[0]
         if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
-        doc=_cy_open_pdf(path, opts.get("password") or ""); fitz=_cy_fitz(); stem=os.path.splitext(os.path.basename(path))[0]
-        pages=self._cy_pages(opts.get("pages"),len(doc)); prog=self._prog(job)
+        stem=os.path.splitext(os.path.basename(path))[0]; prog=self._prog(job)
+        if _cy_pike() is not None:
+            try:                                # v2.84 lossless qpdf split
+                pikepdf=_cy_pike(); src=_pike_open(path, opts.get("password") or "")
+                pages=self._cy_pages(opts.get("pages"),len(src.pages))
+                if opts.get("each"):
+                    for n,i in enumerate(pages):
+                        nd=pikepdf.Pdf.new(); nd.pages.append(src.pages[i])
+                        out=_cy_unique(_cy_outdir(),f"{stem}-page{i+1}.pdf"); _pike_save(nd,out); nd.close()
+                        chk=_cy_open_pdf(out) if n==0 else None
+                        self._out(job,out,preview_doc=chk)
+                        if chk: chk.close()
+                        prog(n+1,len(pages),"Splitting pages…")
+                    msg=f"{len(pages)} separate PDF page(s) ready (lossless)."
+                else:
+                    nd=pikepdf.Pdf.new()
+                    for n,i in enumerate(pages): nd.pages.append(src.pages[i]); prog(n+1,len(pages),"Extracting pages…")
+                    out=_cy_unique(_cy_outdir(),stem+"-selected-pages.pdf"); _pike_save(nd,out); nd.close()
+                    chk=_cy_open_pdf(out); self._out(job,out,preview_doc=chk); chk.close()
+                    msg=f"{len(pages)} selected page(s) saved in one PDF (lossless)."
+                src.close(); return {"msg":msg}
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self._log(f"Cyber Tools: pikepdf split fell back to PyMuPDF ({e})")
+        doc=_cy_open_pdf(path, opts.get("password") or ""); fitz=_cy_fitz()
+        pages=self._cy_pages(opts.get("pages"),len(doc))
         if opts.get("each"):
             for n,i in enumerate(pages):
                 nd=fitz.open(); nd.insert_pdf(doc,from_page=i,to_page=i)
@@ -6192,8 +6449,24 @@ class CyberTools:
     def _tool_pdfrotate(self, job, opts):
         path=self._files(opts)[0]
         if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
-        doc=_cy_open_pdf(path, opts.get("password") or ""); pages=self._cy_pages(opts.get("pages"),len(doc))
         angle=int(opts.get("angle") or 90)%360; prog=self._prog(job)
+        if _cy_pike() is not None:
+            try:                                # v2.84 lossless qpdf rotate
+                pdf=_pike_open(path, opts.get("password") or "")
+                pages=self._cy_pages(opts.get("pages"),len(pdf.pages))
+                for n,i in enumerate(pages):
+                    pg=pdf.pages[i]
+                    pg.rotation=(int(pg.rotation)+angle)%360
+                    prog(n+1,len(pages),"Rotating pages…")
+                out=_cy_unique(_cy_outdir(),os.path.splitext(os.path.basename(path))[0]+"-rotated.pdf")
+                _pike_save(pdf,out); pdf.close()
+                chk=_cy_open_pdf(out); self._out(job,out,preview_doc=chk); chk.close()
+                return {"msg":f"{len(pages)} page(s) rotated {angle}° (lossless)."}
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self._log(f"Cyber Tools: pikepdf rotate fell back to PyMuPDF ({e})")
+        doc=_cy_open_pdf(path, opts.get("password") or ""); pages=self._cy_pages(opts.get("pages"),len(doc))
         for n,i in enumerate(pages): doc[i].set_rotation((doc[i].rotation+angle)%360); prog(n+1,len(pages),"Rotating pages…")
         out=_cy_unique(_cy_outdir(),os.path.splitext(os.path.basename(path))[0]+"-rotated.pdf"); _cy_save_doc(doc,out); self._out(job,out,preview_doc=doc); doc.close()
         return {"msg":f"{len(pages)} page(s) rotated {angle}°."}
@@ -6201,21 +6474,73 @@ class CyberTools:
         path=self._files(opts)[0]
         if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
         mode=str(opts.get("mode") or "unlock"); pw=str(opts.get("password") or ""); newpw=str(opts.get("new_password") or "")
-        doc=_cy_open_pdf(path,pw); fitz=_cy_fitz(); stem=os.path.splitext(os.path.basename(path))[0]
+        stem=os.path.splitext(os.path.basename(path))[0]
+        if mode=="lock" and len(newpw)<4:
+            raise RuntimeError("New password must be at least 4 characters.")
+        if _cy_pike() is not None:
+            try:                                # v2.84 qpdf AES-256 lock/unlock
+                pikepdf=_cy_pike(); pdf=_pike_open(path,pw)
+                if mode=="lock":
+                    out=_cy_unique(_cy_outdir(),stem+"-locked.pdf")
+                    enc=pikepdf.Encryption(owner=newpw,user=newpw,R=6)
+                    _pike_save(pdf,out,encryption=enc)
+                    msg="PDF locked with your new password (AES-256). Keep the password safe — it cannot be recovered here."
+                else:
+                    out=_cy_unique(_cy_outdir(),stem+"-unlocked.pdf"); _pike_save(pdf,out)
+                    msg="Unlocked PDF ready (password removed from this copy)."
+                pdf.close()
+                chk=_cy_open_pdf(out,newpw if mode=="lock" else "")
+                self._out(job,out,preview_doc=chk); chk.close()
+                return {"msg":msg}
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self._log(f"Cyber Tools: pikepdf lock/unlock fell back to PyMuPDF ({e})")
+        doc=_cy_open_pdf(path,pw); fitz=_cy_fitz()
         if mode=="lock":
-            if len(newpw)<4: doc.close(); raise RuntimeError("New password must be at least 4 characters.")
             out=_cy_unique(_cy_outdir(),stem+"-locked.pdf")
             doc.save(out,encryption=fitz.PDF_ENCRYPT_AES_256,user_pw=newpw,owner_pw=newpw,garbage=3,deflate=True)
             msg="PDF locked with your new password. Keep the password safe — it cannot be recovered here."
         else:
             out=_cy_unique(_cy_outdir(),stem+"-unlocked.pdf"); _cy_save_doc(doc,out)
             msg="Unlocked PDF ready (password removed from this copy)."
-        self._out(job,out); doc.close(); return {"msg":msg}
+        chk=_cy_open_pdf(out,newpw if mode=="lock" else "")
+        self._out(job,out,preview_doc=chk); chk.close(); doc.close(); return {"msg":msg}
     def _tool_watermark(self, job, opts):
         path=self._files(opts)[0]
         if not _cy_is_pdf(path): raise RuntimeError("Choose a PDF file.")
         text=str(opts.get("text") or "COPY").strip()[:60] or "COPY"
-        doc=_cy_open_pdf(path, opts.get("password") or ""); prog=self._prog(job)
+        prog=self._prog(job)
+        if _cy_pike() is not None:
+            try:                                # v2.84 overlay merge (qpdf)
+                pikepdf=_cy_pike(); fitz=_cy_fitz()
+                pdf=_pike_open(path, opts.get("password") or "")
+                overlays={}
+                for i,page in enumerate(pdf.pages):
+                    box=page.mediabox
+                    w=float(box[2])-float(box[0]); h=float(box[3])-float(box[1])
+                    key=(round(w),round(h))
+                    if key not in overlays:
+                        od=fitz.open(); op=od.new_page(width=w,height=h)
+                        size=max(28,min(72,w/9))
+                        tw=fitz.get_text_length(text,fontname="hebo",fontsize=size)
+                        op.insert_text((w/2-tw/2,h/2),text,fontsize=size,fontname="hebo",
+                                       color=(0.85,0.35,0.05),fill_opacity=0.16,
+                                       morph=(fitz.Point(w/2,h/2),fitz.Matrix(35)))
+                        overlays[key]=pikepdf.open(__import__("io").BytesIO(od.tobytes()))
+                        od.close()
+                    page.add_overlay(overlays[key].pages[0])
+                    prog(i+1,len(pdf.pages),"Adding watermark…")
+                out=_cy_unique(_cy_outdir(),os.path.splitext(os.path.basename(path))[0]+"-watermark.pdf")
+                _pike_save(pdf,out); pdf.close()
+                for ov in overlays.values(): ov.close()
+                chk=_cy_open_pdf(out); self._out(job,out,preview_doc=chk); chk.close()
+                return {"msg":f"Watermark “{text}” added to every page."}
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self._log(f"Cyber Tools: pikepdf watermark fell back to PyMuPDF ({e})")
+        doc=_cy_open_pdf(path, opts.get("password") or "")
         for i,page in enumerate(doc):
             r=page.rect; size=max(28,min(72,r.width/9))
             tw=_cy_fitz().get_text_length(text,fontname="hebo",fontsize=size)
@@ -6358,38 +6683,53 @@ class CyberTools:
 
     # ---------- 10 Photo Print ----------
     def _tool_photoprint(self, job, opts):
+        """Passport sheet. v2.84: Rotate/Crop applied first; Joint photo
+        (two people side by side in one passport photo); sheet grid from
+        passport_sheet's own layout so nothing overflows/cuts off."""
         path = self._files(opts)[0]
         size = str(opts.get("size") or "35x45")
         count = max(1, min(60, int(opts.get("count") or 8)))
         bg = str(opts.get("bg") or "white")
         sheet = str(opts.get("sheet") or "4x6")
+        joint = str(opts.get("mode") or "single") == "joint"
         outdir = _cy_outdir()
-        if sheet == "4x6" and bg == "none":
-            import passport_sheet
+        import passport_sheet
+        spec = passport_sheet.SIZES[passport_sheet.normalize_size(size)]
+
+        def person(p, prefix):
+            img = _cy_adjust_img(load_print_image(p), opts, prefix)
+            if bg != "none":
+                img, _ok = self._bg_colour(img, bg)
+            return img
+
+        if joint:
+            partner = self._files(opts, "photo2")[0]
             from PIL import Image, ImageDraw
-            spec = passport_sheet.SIZES[passport_sheet.normalize_size(size)]
-            photo = _cy_cover_crop(load_print_image(path), spec["w"], spec["h"])
-            per = PASSPORT_PER.get(passport_sheet.normalize_size(size), 8)
-            cols = max(1, (1800 - 60 + 24) // (spec["w"] + 24))
-            sheets = -(-count // per)
-            made = 0
-            for si in range(sheets):
-                sheet_img = Image.new("RGB", (1800, 1200), (255, 255, 255))
-                d = ImageDraw.Draw(sheet_img)
-                for k in range(min(per, count - made)):
-                    r, c = divmod(k, cols)
-                    x, y = 30 + c * (spec["w"] + 24), 30 + r * (spec["h"] + 24)
-                    sheet_img.paste(photo, (x, y))
-                    d.rectangle([x, y, x + spec["w"] - 1, y + spec["h"] - 1], outline=(190, 190, 190), width=2)
-                    made += 1
-                out = _cy_unique(outdir, f"passport-sheet-{size}" + (f"-{si + 1}" if sheets > 1 else "") + ".jpg")
-                sheet_img.save(out, "JPEG", quality=94, dpi=(300, 300))
-                self._out(job, out, preview_img=sheet_img if si == 0 else None)
-            return {"msg": f"{count} passport photo(s) ({size}) on {sheets} 4×6 sheet(s), original background kept."}
+            half = spec["w"] // 2
+            left = _cy_cover_crop(person(path, ""), half, spec["h"])
+            right = _cy_cover_crop(person(partner, "p2_"), spec["w"] - half, spec["h"])
+            photo = Image.new("RGB", (spec["w"], spec["h"]), (255, 255, 255))
+            photo.paste(left, (0, 0)); photo.paste(right, (half, 0))
+            ImageDraw.Draw(photo).line([(half, 0), (half, spec["h"])],
+                                       fill=(210, 210, 210), width=2)
+            return self._passport_sheet_out(job, photo, size, count, sheet,
+                                            outdir, "joint",
+                                            f"{count} joint photo(s) (two people, {size})")
+        if sheet == "4x6" and bg == "none":
+            photo = _cy_cover_crop(_cy_adjust_img(load_print_image(path), opts),
+                                   spec["w"], spec["h"])
+            return self._passport_sheet_out(job, photo, size, count, sheet,
+                                            outdir, "passport",
+                                            f"{count} passport photo(s) ({size}), original background kept")
         if sheet == "4x6":
+            src, tmp_src = path, None
+            if _cy_adjust_active(opts):
+                tmp_src = tempfile.mkdtemp(prefix="cyadj_")
+                src = os.path.join(tmp_src, "adjusted.jpg")
+                _cy_adjust_img(load_print_image(path), opts).save(src, "JPEG", quality=95)
             tmp = tempfile.mkdtemp(prefix="cypp_")
             try:
-                sheets = passport_sheets(path, count, tmp, {**self._cfg, "passport_bg": bg},
+                sheets = passport_sheets(src, count, tmp, {**self._cfg, "passport_bg": bg},
                                          self._log, size, bg != "none")
                 from PIL import Image
                 for i, sp in enumerate(sheets):
@@ -6397,38 +6737,49 @@ class CyberTools:
                     shutil.copyfile(sp, out)
                     self._out(job, out, preview_img=Image.open(out) if i == 0 else None)
                 return {"msg": f"{count} passport photo(s) ({size}) on {len(sheets)} 4×6 sheet(s), background {bg}. "
-                               "Print with the Print tool (Colour) or from the queue photo printer."}
+                               "Press Print result — it prints on 4×6 photo paper with a safe margin, nothing cut off."}
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
+                if tmp_src:
+                    shutil.rmtree(tmp_src, ignore_errors=True)
         # A4 sheet: same photo size, grid computed for A4 at 300 dpi
-        import passport_sheet
-        spec = passport_sheet.SIZES[passport_sheet.normalize_size(size)]
-        img = load_print_image(path)
-        if bg != "none":
-            img, _ok = self._bg_colour(img, bg)
-        photo = _cy_cover_crop(img, spec["w"], spec["h"])
+        photo = _cy_cover_crop(person(path, ""), spec["w"], spec["h"])
+        return self._passport_sheet_out(job, photo, size, count, sheet,
+                                        outdir, "passport",
+                                        f"{count} passport photo(s) ({size})")
+
+    def _passport_sheet_out(self, job, photo, size, count, sheet, outdir, kind, label):
         from PIL import Image, ImageDraw
-        W, H = 2480, 3508
-        margin, gap = 90, 36
-        cols = max(1, (W - 2 * margin + gap) // (spec["w"] + gap))
-        rows = max(1, (H - 2 * margin + gap) // (spec["h"] + gap))
+        if sheet == "4x6":
+            imgs = _cy_passport_sheets_img(photo, size, count)
+            for i, sheet_img in enumerate(imgs):
+                out = _cy_unique(outdir, f"{kind}-sheet-{size}" + (f"-{i + 1}" if len(imgs) > 1 else "") + ".jpg")
+                sheet_img.save(out, "JPEG", quality=94, dpi=(300, 300))
+                self._out(job, out, preview_img=sheet_img if i == 0 else None)
+            return {"msg": f"{label} on {len(imgs)} 4×6 sheet(s). "
+                           "Press Print result — safe margin inside the printer area, nothing cut off."}
+        W, H = 2480, 3508                       # A4 at 300 dpi
+        margin, gap = 90, 36                    # 7.6 mm safe margin
+        cols = max(1, (W - 2 * margin + gap) // (photo.width + gap))
+        rows = max(1, (H - 2 * margin + gap) // (photo.height + gap))
         per = cols * rows
         sheets = -(-count // per)
         made = 0
-        for s in range(sheets):
+        for si in range(sheets):
             sheet_img = Image.new("RGB", (W, H), (255, 255, 255))
             d = ImageDraw.Draw(sheet_img)
             for k in range(min(per, count - made)):
                 r, c = divmod(k, cols)
-                x = margin + c * (spec["w"] + gap)
-                y = margin + r * (spec["h"] + gap)
+                x = margin + c * (photo.width + gap)
+                y = margin + r * (photo.height + gap)
                 sheet_img.paste(photo, (x, y))
-                d.rectangle([x, y, x + spec["w"] - 1, y + spec["h"] - 1], outline=(190, 190, 190), width=2)
+                d.rectangle([x, y, x + photo.width - 1, y + photo.height - 1],
+                            outline=(190, 190, 190), width=2)
                 made += 1
-            out = _cy_unique(outdir, f"passport-a4-{size}" + (f"-{s + 1}" if sheets > 1 else "") + ".jpg")
+            out = _cy_unique(outdir, f"{kind}-a4-{size}" + (f"-{si + 1}" if sheets > 1 else "") + ".jpg")
             sheet_img.save(out, "JPEG", quality=94, dpi=(300, 300))
-            self._out(job, out, preview_img=sheet_img if s == 0 else None)
-        return {"msg": f"{count} passport photo(s) ({size}) on {sheets} A4 sheet(s) — {per} per sheet."}
+            self._out(job, out, preview_img=sheet_img if si == 0 else None)
+        return {"msg": f"{label} on {sheets} A4 sheet(s) — {per} per sheet."}
 
     def _bg_colour(self, img, bg):
         white, ok = _cy_white_bg(img, self._log, self._cfg)
@@ -6449,7 +6800,7 @@ class CyberTools:
         h = max(20, int(opts.get("h") or 531))
         target = max(5, int(opts.get("target_kb") or 20)) * 1024
         exact = bool(opts.get("exact", True))
-        img = load_print_image(path)
+        img = _cy_adjust_img(load_print_image(path), opts)   # v2.84 rotate/crop
         if kind == "sign":
             img = _cy_sign_clean(img)
             img = _cy_fit_canvas(img, w, h)
@@ -7250,9 +7601,17 @@ class Api:
     def cyber_print(self, path, printer, colour=True, duplex=False, copies=1):
         def go():
             try:
-                print_one({"copies": max(1, int(copies or 1)), "duplex": bool(duplex), "paper": "A4"},
-                          str(path), os.path.basename(str(path)), None,
-                          "color" if colour else "bw", str(printer), self._st.log)
+                base = os.path.basename(str(path)).lower()
+                if base.startswith(("passport-sheet-", "joint-sheet-")):
+                    # v2.84: passport sheets go to 4x6 photo paper (GDI
+                    # safe-margin path), not shrunk onto A4
+                    print_one({"copies": max(1, int(copies or 1)), "paper": "4x6"},
+                              str(path), os.path.basename(str(path)), None,
+                              "passport", str(printer), self._st.log)
+                else:
+                    print_one({"copies": max(1, int(copies or 1)), "duplex": bool(duplex), "paper": "A4"},
+                              str(path), os.path.basename(str(path)), None,
+                              "color" if colour else "bw", str(printer), self._st.log)
                 self._st.log(f"Cyber Tools: printed {os.path.basename(str(path))} on {printer}")
             except Exception as e:
                 self._st.log(f"Cyber Tools: print FAILED — {e}")
@@ -7273,6 +7632,80 @@ class Api:
 
     def cyber_open_folder(self, path):
         return self.cyber_open(os.path.dirname(str(path)) or _cy_outdir())
+
+    def _cy_dialog(self, kind, **kw):
+        """Native save/folder dialog (pywebview, tkinter fallback)."""
+        if self._window is not None:
+            try:
+                import webview
+                dlg = getattr(webview, kind + "_DIALOG", None)
+                if dlg is None:
+                    dlg = getattr(webview.FileDialog, kind)
+                r = self._window.create_file_dialog(dlg, **kw)
+                if r:
+                    return str(r[0]) if isinstance(r, (list, tuple)) else str(r)
+                return ""
+            except Exception as e:
+                self._st.log(f"Cyber Tools: {kind.lower()} dialog failed ({e})")
+        try:
+            import tkinter
+            from tkinter import filedialog
+            root = tkinter.Tk(); root.withdraw()
+            root.attributes("-topmost", True)
+            if kind == "SAVE":
+                r = filedialog.asksaveasfilename(
+                    title="Save result as", initialdir=kw.get("directory") or "",
+                    initialfile=kw.get("save_filename") or "")
+            else:
+                r = filedialog.askdirectory(title="Choose folder to save in")
+            root.destroy()
+            return r or ""
+        except Exception:
+            return ""
+
+    def cyber_save_as(self, path):
+        """v2.84 Save / Download button: copy one result where the owner
+        chooses (the automatic copy in Downloads\\RajeshCyberTools stays)."""
+        src = str(path or "")
+        if not os.path.isfile(src):
+            return {"ok": False, "msg": "Result file not found — run the tool again."}
+        dest = self._cy_dialog("SAVE", directory=os.path.dirname(src),
+                               save_filename=os.path.basename(src))
+        if not dest:
+            return {"ok": False, "msg": "Save cancelled."}
+        try:
+            if os.path.abspath(dest) != os.path.abspath(src):
+                shutil.copyfile(src, dest)
+            self._st.log(f"Cyber Tools: saved copy -> {dest}")
+            return {"ok": True, "msg": "Saved: " + dest}
+        except Exception as e:
+            return {"ok": False, "msg": "Could not save: " + str(e)[:140]}
+
+    def cyber_save_all(self, paths):
+        """v2.84 Save all: copy every result into one chosen folder."""
+        files = [str(p) for p in (paths or []) if os.path.isfile(str(p))]
+        if not files:
+            return {"ok": False, "msg": "No result files to save."}
+        folder = self._cy_dialog("FOLDER")
+        if not folder:
+            return {"ok": False, "msg": "Save cancelled."}
+        try:
+            for f in files:
+                dest = _cy_unique(folder, os.path.basename(f))
+                if os.path.abspath(dest) != os.path.abspath(f):
+                    shutil.copyfile(f, dest)
+            self._st.log(f"Cyber Tools: saved {len(files)} file(s) -> {folder}")
+            return {"ok": True, "msg": f"{len(files)} file(s) saved in {folder}"}
+        except Exception as e:
+            return {"ok": False, "msg": "Could not save: " + str(e)[:140]}
+
+    def cyber_photo_preview(self, path, opts):
+        """v2.84 live preview for Rotate/Crop controls."""
+        try:
+            img = _cy_adjust_img(load_print_image(str(path)), opts or {})
+            return {"ok": True, "preview": _cy_preview_uri(img, 920)}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)[:200]}
 
     def cyber_scanners(self):
         try:
@@ -9989,11 +10422,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
     <p class="hint hidden" id="cyNoResult">No tool found. Try “PDF”, “photo”, “card” or “print”.</p>
    </div>
    <div class="card glass fade hidden" id="cyWork" style="margin-top:0">
-     <div class="ch"><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div>
-       <button class="btn sm" id="cyBack" style="margin-left:auto">← All tools</button></div>
+     <div class="ch"><button class="btn sm" id="cyBack">← All tools</button><span class="ci" id="cyIcon"></span><div><h2 id="cyTitle">Tool</h2><p id="cyDesc"></p></div></div>
      <div id="cyForm"></div>
      <div class="btnbar" id="cyActions"></div>
-     <div id="cyProgWrap" class="hidden"><div class="wifi-barwrap"><div class="wifi-bar" id="cyProg"></div></div></div>
+     <div id="cyProgWrap" class="hidden"><div class="wifi-barwrap"><div class="wifi-bar" id="cyProg"></div></div><button class="btn sm red" id="cyCancelBtn" type="button" style="margin-top:8px">Cancel</button></div>
      <p class="wifi-note" id="cyMsg"></p>
      <div id="cyStageWrap" class="hidden"><p id="cyStageCap">Preview — check it big before printing</p><div id="cyStage"><img id="cyPreview" alt=""><div id="cyOverlay"></div></div><div id="cyNextBar"><button class="btn pri" id="cyNextBtn" type="button">Next → Print</button></div></div>
      <div id="cyOutputs"></div>
@@ -10010,7 +10442,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
    </div>
   <!-- Wi-Fi Share inside Cyber Tools (v2.63) -->
   <div class="hidden" id="cyWifi">
-   <div class="cy-wifi-head"><div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div><button class="btn sm" id="cyWifiBack">← All tools</button></div>
+   <div class="cy-wifi-head"><button class="btn sm" id="cyWifiBack">← All tools</button><div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div></div>
    <div class="card glass fade">
      <div class="ch"><span class="ci"><svg class="vi"><use href="#i-qr"/></svg></span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
      <div id="custReqs"></div>
@@ -10702,8 +11134,10 @@ function cyRenderFiles(key){
   const el=$("cyFiles_"+key);if(!el)return;
   const list=cyFiles[key]||[];
   el.innerHTML=list.length?list.map((f,i)=>'<div class="fn"><span>'+esc(f.name)+'</span><small>'+Math.max(1,Math.round(f.size/1024))+' KB <a href="#" data-rm="'+key+':'+i+'">remove</a></small></div>').join("")
+      +(list.length>1?'<p class="hint"><a href="#" data-clearfiles="'+key+'">Clear all files</a></p>':"")
     :'<p class="hint">No file chosen yet.</p>';
   el.querySelectorAll("[data-rm]").forEach(a=>a.onclick=e=>{e.preventDefault();const p=a.dataset.rm.split(":");cyFiles[p[0]].splice(+p[1],1);cyRenderFiles(p[0])});
+  el.querySelectorAll("[data-clearfiles]").forEach(a=>a.onclick=e=>{e.preventDefault();cyFiles[a.dataset.clearfiles]=[];cyRenderFiles(a.dataset.clearfiles)});
 }
 async function cyPick(key,multi){
   if(!A()||!A().cyber_pick)return;
@@ -10742,6 +11176,7 @@ function cyOpen(tool){
 $("cyBack").onclick=cyHome;
 $("cyWifiBack").onclick=cyHome;
 function cyActions(buttons){
+  buttons=buttons.concat([{label:"Clear / Reset",fn:()=>{if(cyTool)cyOpen(cyTool)}}]);
   $("cyActions").innerHTML=buttons.map((b,i)=>'<button class="btn '+(b.cls||"")+'" id="cyAct'+i+'">'+esc(b.label)+'</button>').join("");
   buttons.forEach((b,i)=>$("cyAct"+i).onclick=b.fn);
 }
@@ -10772,11 +11207,31 @@ async function cyPollJob(){
   if(j.state==="done")toast("Cyber Tools: done",true);
 }
 function cyRenderOutputs(){
-  $("cyOutputs").innerHTML=cyOutputs.map((o,i)=>
+  if(!cyOutputs.length){$("cyOutputs").innerHTML="";return}
+  const folder=cyOutputs[0].path.replace(/\\[^\\]*$/,"");
+  $("cyOutputs").innerHTML=
+    '<div class="cy-row" style="margin-top:14px"><b>Result — saved in '+esc(folder)+'</b><span class="sp" style="flex:1"></span>'+
+    (cyOutputs.length>1?'<button class="btn sm pri" id="cySaveAll">Save all…</button>':"")+
+    '<button class="btn sm" id="cyOutFolder">Open folder</button></div>'+
+    cyOutputs.map((o,i)=>
     '<div class="cy-out"><b>'+esc(o.name)+'</b><small>'+Math.max(1,Math.round(o.size/1024))+' KB</small><span class="sp"></span>'+
-    '<button class="btn sm" data-open="'+i+'">Open</button></div>').join("");
+    '<button class="btn sm" data-open="'+i+'">Open</button>'+
+    '<button class="btn sm pri" data-save="'+i+'">Save as…</button>'+
+    '<button class="btn sm" data-print="'+i+'">Print</button></div>').join("");
   $("cyOutputs").querySelectorAll("[data-open]").forEach(b=>b.onclick=async()=>{
     const o=cyOutputs[+b.dataset.open];if(A()&&A().cyber_open)await A().cyber_open(o.path)});
+  $("cyOutputs").querySelectorAll("[data-save]").forEach(b=>b.onclick=async()=>{
+    const o=cyOutputs[+b.dataset.save];if(!A()||!A().cyber_save_as)return;
+    const r=await A().cyber_save_as(o.path);cySay((r&&r.msg)||"");if(r&&r.ok)toast("Saved",true)});
+  $("cyOutputs").querySelectorAll("[data-print]").forEach(b=>b.onclick=async()=>{
+    const o=cyOutputs[+b.dataset.print];if(!A())return;
+    cySay("Printing "+o.name+"…");
+    const r=await A().cyber_print(o.path,$("cyPrinter").value,$("cyColour").value==="1",$("cyDuplex").value==="1",+$("cyCopies").value||1);
+    cySay((r&&r.msg)||"Sent to printer.")});
+  const sa=$("cySaveAll");if(sa)sa.onclick=async()=>{
+    if(!A()||!A().cyber_save_all)return;
+    const r=await A().cyber_save_all(cyOutputs.map(o=>o.path));cySay((r&&r.msg)||"");if(r&&r.ok)toast("Saved",true)};
+  $("cyOutFolder").onclick=async()=>{if(A())await A().cyber_open_folder(cyOutputs[0].path)};
 }
 $("cyNextBtn").onclick=()=>{$("cyPrintRow").scrollIntoView({behavior:"smooth",block:"center"});
   setTimeout(()=>$("cyPrintBtn").focus(),350)};
@@ -10788,6 +11243,7 @@ $("cyPrintBtn").onclick=async()=>{
   cyProgress(false);cySay((r&&r.msg)||"Sent to printer.");
 };
 $("cyOpenBtn").onclick=async()=>{if(cyOutputs[0]&&A())await A().cyber_open_folder(cyOutputs[0].path)};
+$("cyCancelBtn").onclick=async()=>{if(cyJob&&A()&&A().cyber_cancel){await A().cyber_cancel(cyJob);cySay("Cancelling…")}};
 
 async function cyFindScanners(){
   if(!$("cyScanner")||!A()||!A().cyber_scanners)return;
@@ -10796,6 +11252,34 @@ async function cyFindScanners(){
     if(r&&r.ok&&r.scanners&&r.scanners.length){$("cyScanner").innerHTML=r.scanners.map(s=>'<option value="'+s.index+'">'+esc(s.name)+'</option>').join("");cySay(r.scanners.length+" scanner(s) found — put the paper in and press Scan page.")}
     else cySay((r&&r.msg)||"No scanner found. Turn the printer/scanner ON, check its USB/Wi-Fi, then press Find scanners again.")}
   catch(e){cyProgress(false);cySay("Scanner search failed: "+e.message)}
+}
+function cyAdjustBox(prefix,label){
+  const p=prefix||"";
+  return '<div class="cy-files"><b>'+esc(label||"Rotate / Crop")+'</b>'+
+    '<div class="cy-row" style="margin-top:10px">'+
+    cyF(p+"cyRotate","Rotate",cySel(p+"cyRotate",[[0,"No turn"],[90,"90° right"],[180,"180°"],[270,"90° left"]],0))+
+    cyF(p+"cyStraighten","Straighten (degrees)",'<input type="range" id="'+p+'cyStraighten" min="-10" max="10" step="0.5" value="0">')+
+    cyF(p+"cyZoom","Crop zoom",'<input type="range" id="'+p+'cyZoom" min="100" max="200" step="5" value="100">')+
+    cyF(p+"cyMoveX","Move left / right",'<input type="range" id="'+p+'cyMoveX" min="-50" max="50" step="5" value="0">')+
+    cyF(p+"cyMoveY","Move up / down",'<input type="range" id="'+p+'cyMoveY" min="-50" max="50" step="5" value="0">')+
+    '</div><p class="hint">Zoom crops closer (face bigger). Press Preview photo to check before making the sheet.</p></div>';
+}
+function cyAdjustOpts(prefix){
+  const p=prefix||"",o={};
+  o[p+"rotate"]=+cyVal(p+"cyRotate")||0;
+  o[p+"straighten"]=+cyVal(p+"cyStraighten")||0;
+  o[p+"zoom"]=+cyVal(p+"cyZoom")||100;
+  o[p+"move_x"]=+cyVal(p+"cyMoveX")||0;
+  o[p+"move_y"]=+cyVal(p+"cyMoveY")||0;
+  return o;
+}
+async function cyPhotoPreview(key,prefix){
+  const path=cyPaths(key)[0];
+  if(!path){cySay("Choose the photo first.");return}
+  if(!A()||!A().cyber_photo_preview)return;
+  const r=await A().cyber_photo_preview(path,cyAdjustOpts(prefix));
+  if(r&&r.ok){$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");$("cyOverlay").innerHTML="";cySay("Preview with rotate/crop — adjust and preview again, or make the sheet.")}
+  else cySay((r&&r.msg)||"Preview failed.");
 }
 function cyForm(tool){
   const F=$("cyForm");let h="";
@@ -10806,10 +11290,11 @@ function cyForm(tool){
       +cyF("cyPColour","Colour",cySel("cyPColour",[[1,"Colour"],[0,"B&W"]],1))
       +cyF("cyPDuplex","Sides",cySel("cyPDuplex",[[0,"One side"],[1,"Both sides"]],0))
       +cyF("cyPCopies","Copies",cyNum("cyPCopies",1,1,99))
-      +cyF("cyPPages","Pages (PDF only)",cyTxt("cyPPages","","All — or 1-3,5"))+'</div>';
+      +cyF("cyPPages","Pages (PDF only)",cyTxt("cyPPages","","All — or 1-3,5"))+'</div>'
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">');
     F.innerHTML=h;cyPrinterOptions($("cyPPrinter"));
     run("Print now",()=>({files:cyPaths("files"),printer:cyVal("cyPPrinter"),colour:cyVal("cyPColour")==="1",
-      duplex:cyVal("cyPDuplex")==="1",copies:+cyVal("cyPCopies")||1,pages:cyVal("cyPPages")}));
+      duplex:cyVal("cyPDuplex")==="1",copies:+cyVal("cyPCopies")||1,pages:cyVal("cyPPages"),password:cyVal("cyPw")}));
   }
   else if(tool==="scan"){
     h='<div class="cy-row">'+cyF("cyScanner","Scanner",'<select id="cyScanner"><option value="0">First scanner found</option></select>')
@@ -10826,7 +11311,8 @@ function cyForm(tool){
         cyProgress(false);if(r&&r.ok){cyScanPages.push(r);cyRenderScan();$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");cySay("Page "+cyScanPages.length+" scanned. Scan more, make the PDF, or Save as JPEG.")}
         else cySay((r&&r.msg)||"Scan failed — check paper and scanner.")}},
       {label:"Make PDF of scanned pages",cls:"go",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName")})},
-      {label:"Save as JPEG",cls:"pri",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName"),format:"jpeg"})}]);
+      {label:"Save as JPEG",cls:"pri",fn:()=>cyRun("scan",{files:cyScanPages.map(p=>p.path),name:cyVal("cyScanName"),format:"jpeg"})},
+      {label:"Clear pages",fn:()=>{cyScanPages=[];cyRenderScan();$("cyStageWrap").classList.add("hidden");cySay("Scanned pages cleared.")}}]);
   }
   else if(tool==="pvc"||tool==="autoid"||tool==="autocrop"){
     h=cyFileBox("files","Card / document file(s)",true,
@@ -10874,8 +11360,9 @@ function cyForm(tool){
   }
   else if(tool==="miniprint"){
     h=cyFileBox("files","Files",true)
-      +'<div class="cy-row">'+cyF("cyPer","Pages on one A4 sheet",cySel("cyPer",[[2,"2"],[4,"4"],[6,"6"],[8,"8"],[9,"9"],[12,"12"],[16,"16"]],4))+'</div>';
-    F.innerHTML=h;run("Make mini-print PDF",()=>({files:cyPaths("files"),per:+cyVal("cyPer")||4}));
+      +'<div class="cy-row">'+cyF("cyPer","Pages on one A4 sheet",cySel("cyPer",[[2,"2"],[4,"4"],[6,"6"],[8,"8"],[9,"9"],[12,"12"],[16,"16"]],4))+'</div>'
+      +cyF("cyPw","PDF password (if locked)",'<input type="password" id="cyPw">');
+    F.innerHTML=h;run("Make mini-print PDF",()=>({files:cyPaths("files"),per:+cyVal("cyPer")||4,password:cyVal("cyPw")}));
   }
   else if(tool==="pdfeditor"){
     h=cyFileBox("files","PDF to correct",false,"Then click the wrong word in the preview below.")
@@ -10884,8 +11371,11 @@ function cyForm(tool){
       +'<div id="cyEditBox"></div>';
     F.innerHTML=h;
     cyActions([
+      {label:"← Previous page",fn:()=>{const e=$("cyPage");e.value=Math.max(1,(+e.value||1)-1);cyPdfShow()}},
       {label:"Show page & words",cls:"pri",fn:cyPdfShow},
-      {label:"Apply corrections",cls:"go",fn:()=>cyRun("pdfeditor",{files:cyPaths("files"),edits:cyEdits,password:cyVal("cyPw")})}]);
+      {label:"Next page →",fn:()=>{const e=$("cyPage");e.value=(+e.value||1)+1;cyPdfShow()}},
+      {label:"Clear corrections",fn:()=>{cyEdits=[];$("cyEditBox").innerHTML="";cySay("Corrections cleared — click a word to start again.")}},
+      {label:"Apply corrections & Save",cls:"go",fn:()=>cyRun("pdfeditor",{files:cyPaths("files"),edits:cyEdits,password:cyVal("cyPw")})}]);
   }
   else if(tool==="screenshot"){
     h=cyFileBox("files","Picture / screenshot",false,"Drag a box over the words to change, or press Find text (English).")
@@ -10897,13 +11387,23 @@ function cyForm(tool){
       {label:"Apply changes",cls:"go",fn:()=>cyRun("screenshot",{files:cyPaths("files"),boxes:cyBoxes})}]);
   }
   else if(tool==="photoprint"){
-    h=cyFileBox("files","Photo",false,"Background is removed automatically and the face is framed — same as the website passport maker.")
+    h='<div class="cy-row">'+cyF("cyMode","Photo type",cySel("cyMode",[["single","Single photo"],["joint","Joint photo — two people together"]],"single"))+'</div>'
+      +cyFileBox("files","Photo",false,"Background is removed automatically and the face is framed — same as the website passport maker.")
+      +'<div id="cyJointBox" class="hidden">'+cyFileBox("photo2","Second person photo",false,"Joint photo: both people side by side in one passport photo.")
+      +cyAdjustBox("p2_","Rotate / Crop — second person")+'</div>'
+      +cyAdjustBox("","Rotate / Crop — photo")
       +'<div class="cy-row">'+cyF("cySize","Photo size",cySel("cySize",[["35x45","35×45 mm (passport)"],["30x35","3×3.5 cm"],["25x35","25×35 mm"],["2x2","2×2 inch"],["4x6","4×6 full photo"]],"35x45"))
       +cyF("cyCount","How many photos",cyNum("cyCount",8,1,60))
       +cyF("cyBg","Background",cySel("cyBg",[["white","White"],["blue","Light blue"],["none","Keep original"]],"white"))
       +cyF("cySheet","Sheet",cySel("cySheet",[["4x6","4×6 photo paper"],["a4","A4 paper"]],"4x6"))+'</div>';
     F.innerHTML=h;
-    run("Make photo sheet",()=>({files:cyPaths("files"),size:cyVal("cySize"),count:+cyVal("cyCount")||8,bg:cyVal("cyBg"),sheet:cyVal("cySheet")}));
+    $("cyMode").onchange=()=>$("cyJointBox").classList.toggle("hidden",cyVal("cyMode")!=="joint");
+    cyActions([
+      {label:"Preview photo",fn:()=>cyPhotoPreview("files","")},
+      {label:"Make photo sheet",cls:"pri",fn:()=>cyRun("photoprint",Object.assign(
+        {files:cyPaths("files"),photo2:cyPaths("photo2"),mode:cyVal("cyMode"),
+         size:cyVal("cySize"),count:+cyVal("cyCount")||8,bg:cyVal("cyBg"),sheet:cyVal("cySheet")},
+        cyAdjustOpts(""),cyAdjustOpts("p2_")))}]);
   }
   else if(tool==="photosign"){
     h=cyFileBox("files","Photo or signature",false)
@@ -10913,13 +11413,18 @@ function cyForm(tool){
       +cyF("cyH","Height (pixel)",cyNum("cyH",531,20,4000))
       +cyF("cyKb","Size (KB)",cyNum("cyKb",20,5,2000))+'</div>'
       +cyChk("cyExact","Exact KB (portal checks pass first try)",true)
-      +cyChk("cyWhite","White background (AI removal for photo)",true);
+      +cyChk("cyWhite","White background (AI removal for photo)",true)
+      +cyAdjustBox("","Rotate / Crop");
     F.innerHTML=h;
     $("cyPreset").onchange=()=>{const p={panphoto:["photo",197,276,20],pansign:["sign",354,157,10],
       passport:["photo",413,531,50],sign140:["sign",1654,709,50]}[cyVal("cyPreset")];
       if(p){$("cyKind").value=p[0];$("cyW").value=p[1];$("cyH").value=p[2];$("cyKb").value=p[3]}};
-    run("Make exact size",()=>({files:cyPaths("files"),kind:cyVal("cyKind"),w:+cyVal("cyW"),h:+cyVal("cyH"),
-      target_kb:+cyVal("cyKb"),exact:cyChecked("cyExact"),white_bg:cyChecked("cyWhite")}));
+    cyActions([
+      {label:"Preview photo",fn:()=>cyPhotoPreview("files","")},
+      {label:"Make exact size",cls:"pri",fn:()=>cyRun("photosign",Object.assign(
+        {files:cyPaths("files"),kind:cyVal("cyKind"),w:+cyVal("cyW"),h:+cyVal("cyH"),
+         target_kb:+cyVal("cyKb"),exact:cyChecked("cyExact"),white_bg:cyChecked("cyWhite")},
+        cyAdjustOpts("")))}]);
   }
   else if(tool==="pan"){
     h='<div class="cy-row">'+cyF("cyPreset","Portal",cySel("cyPreset",[["protean","Protean / NSDL (photo 20 KB, sign 10 KB)"],["uti","UTIITSL (photo 30 KB, sign 60 KB)"]],"protean"))+'</div>'
