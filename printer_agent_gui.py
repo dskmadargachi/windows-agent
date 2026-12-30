@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.84"
+APP_VERSION = "2.85"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -7733,6 +7733,31 @@ class Api:
         except Exception as e:
             return {"ok": False, "msg": str(e)}
 
+    def cyber_preview(self, path, password=""):
+        """v2.85 universal Preview: PDF page 1 / image, for every tool."""
+        path=str(path or "")
+        if not os.path.isfile(path):
+            return {"ok": False, "msg": "Choose a file first, then press Preview."}
+        try:
+            ext=os.path.splitext(path)[1].lower()
+            if ext==".pdf":
+                fitz=_cy_fitz(); doc=fitz.open(path)
+                if doc.needs_pass and not doc.authenticate(password or ""):
+                    return {"ok": False, "msg": "This PDF is password protected — type its password in the tool, then press Preview."}
+                page=doc[0]; pix=page.get_pixmap(matrix=fitz.Matrix(1.4,1.4))
+                import io as _io
+                from PIL import Image as _Im
+                img=_Im.open(_io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                return {"ok": True, "preview": _cy_preview_uri(img,920),
+                        "msg": f"Preview — page 1 of {len(doc)} · {os.path.basename(path)}"}
+            if ext in (".jpg",".jpeg",".png",".webp",".bmp",".gif",".tif",".tiff"):
+                img=load_print_image(path)
+                return {"ok": True, "preview": _cy_preview_uri(img,920),
+                        "msg": f"Preview — {img.width}×{img.height} · {os.path.basename(path)}"}
+            return {"ok": False, "msg": "Preview works for PDF and photo files. Use Open for this file type."}
+        except Exception as e:
+            return {"ok": False, "msg": "Preview failed: "+str(e)[:160]}
+
     def cyber_ocr(self, path):
         try:
             return self._cyber().ocr_words(str(path))
@@ -11133,11 +11158,18 @@ function cyFileBox(key,label,multiple,hint){
 function cyRenderFiles(key){
   const el=$("cyFiles_"+key);if(!el)return;
   const list=cyFiles[key]||[];
-  el.innerHTML=list.length?list.map((f,i)=>'<div class="fn"><span>'+esc(f.name)+'</span><small>'+Math.max(1,Math.round(f.size/1024))+' KB <a href="#" data-rm="'+key+':'+i+'">remove</a></small></div>').join("")
-      +(list.length>1?'<p class="hint"><a href="#" data-clearfiles="'+key+'">Clear all files</a></p>':"")
+  el.innerHTML=list.length?list.map((f,i)=>'<div class="fn"><span>'+(i+1)+'. '+esc(f.name)+'</span><small>'+Math.max(1,Math.round(f.size/1024))+' KB '
+      +'<a href="#" data-prev="'+key+':'+i+'">Preview</a> · <a href="#" data-fopen="'+key+':'+i+'">Open</a>'
+      +(list.length>1?' · <a href="#" data-up="'+key+':'+i+'">↑</a> <a href="#" data-down="'+key+':'+i+'">↓</a>':"")
+      +' · <a href="#" data-rm="'+key+':'+i+'">remove</a></small></div>').join("")
+      +'<p class="hint">Order matters for Merge / Print — use ↑ ↓ to change it. <a href="#" data-clearfiles="'+key+'">Clear all files</a></p>'
     :'<p class="hint">No file chosen yet.</p>';
   el.querySelectorAll("[data-rm]").forEach(a=>a.onclick=e=>{e.preventDefault();const p=a.dataset.rm.split(":");cyFiles[p[0]].splice(+p[1],1);cyRenderFiles(p[0])});
   el.querySelectorAll("[data-clearfiles]").forEach(a=>a.onclick=e=>{e.preventDefault();cyFiles[a.dataset.clearfiles]=[];cyRenderFiles(a.dataset.clearfiles)});
+  el.querySelectorAll("[data-prev]").forEach(a=>a.onclick=e=>{e.preventDefault();const p=a.dataset.prev.split(":");cyPreviewFile(cyFiles[p[0]][+p[1]].path)});
+  el.querySelectorAll("[data-fopen]").forEach(a=>a.onclick=e=>{e.preventDefault();const p=a.dataset.fopen.split(":");if(A())A().cyber_open(cyFiles[p[0]][+p[1]].path)});
+  el.querySelectorAll("[data-up],[data-down]").forEach(a=>a.onclick=e=>{e.preventDefault();const v=a.dataset.up||a.dataset.down,p=v.split(":"),l=cyFiles[p[0]],i=+p[1],j=a.dataset.up?i-1:i+1;
+    if(j<0||j>=l.length)return;[l[i],l[j]]=[l[j],l[i]];cyRenderFiles(p[0])});
 }
 async function cyPick(key,multi){
   if(!A()||!A().cyber_pick)return;
@@ -11175,7 +11207,19 @@ function cyOpen(tool){
 }
 $("cyBack").onclick=cyHome;
 $("cyWifiBack").onclick=cyHome;
+async function cyPreviewFile(path){
+  if(!path){cySay("Choose a file first, then press Preview.");return}
+  if(!A()||!A().cyber_preview){cySay("Preview is not available in this build.");return}
+  cySay("Making preview…");cyProgress(true);
+  const r=await A().cyber_preview(path,cyVal("cyPw"));cyProgress(false);
+  if(r&&r.ok){$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");$("cyOverlay").innerHTML="";cySay(r.msg||"Preview");
+    $("cyStageWrap").scrollIntoView({behavior:"smooth",block:"center"})}
+  else cySay((r&&r.msg)||"Preview failed.");
+}
+function cyFirstFile(){for(const k of ["files","photo","sign","form","photo2","extra"]){const l=cyFiles[k]||[];if(l.length)return l[0].path}return ""}
 function cyActions(buttons){
+  const noPrev=["scan","record","qr","resume","bill","visiting","pdfeditor","screenshot","photoprint","photosign"];
+  if(!noPrev.includes(cyTool))buttons=buttons.concat([{label:"Preview",fn:()=>cyPreviewFile(cyFirstFile())}]);
   buttons=buttons.concat([{label:"Clear / Reset",fn:()=>{if(cyTool)cyOpen(cyTool)}}]);
   $("cyActions").innerHTML=buttons.map((b,i)=>'<button class="btn '+(b.cls||"")+'" id="cyAct'+i+'">'+esc(b.label)+'</button>').join("");
   buttons.forEach((b,i)=>$("cyAct"+i).onclick=b.fn);
@@ -11215,9 +11259,11 @@ function cyRenderOutputs(){
     '<button class="btn sm" id="cyOutFolder">Open folder</button></div>'+
     cyOutputs.map((o,i)=>
     '<div class="cy-out"><b>'+esc(o.name)+'</b><small>'+Math.max(1,Math.round(o.size/1024))+' KB</small><span class="sp"></span>'+
+    '<button class="btn sm" data-preview="'+i+'">Preview</button>'+
     '<button class="btn sm" data-open="'+i+'">Open</button>'+
     '<button class="btn sm pri" data-save="'+i+'">Save as…</button>'+
     '<button class="btn sm" data-print="'+i+'">Print</button></div>').join("");
+  $("cyOutputs").querySelectorAll("[data-preview]").forEach(b=>b.onclick=()=>cyPreviewFile(cyOutputs[+b.dataset.preview].path));
   $("cyOutputs").querySelectorAll("[data-open]").forEach(b=>b.onclick=async()=>{
     const o=cyOutputs[+b.dataset.open];if(A()&&A().cyber_open)await A().cyber_open(o.path)});
   $("cyOutputs").querySelectorAll("[data-save]").forEach(b=>b.onclick=async()=>{
@@ -11518,13 +11564,17 @@ function cyRenderHide(){
 }
 function cyRenderScan(){
   $("cyScanList").innerHTML=cyScanPages.length
-    ?cyScanPages.map((p,i)=>'<div class="fn" style="display:flex;justify-content:space-between;padding:4px 0"><span>Page '+(i+1)+' — '+esc(p.name)+'</span><a href="#" data-scanrm="'+i+'">remove</a></div>').join("")
+    ?cyScanPages.map((p,i)=>'<div class="fn" style="display:flex;justify-content:space-between;padding:4px 0"><span>Page '+(i+1)+' — '+esc(p.name)+'</span><span><a href="#" data-scanprev="'+i+'">Preview</a> · <a href="#" data-scanup="'+i+'">↑</a> <a href="#" data-scandown="'+i+'">↓</a> · <a href="#" data-scanrm="'+i+'">remove</a></span></div>').join("")
     :'<p class="hint">No pages scanned yet.</p>';
+  $("cyScanList").querySelectorAll("[data-scanprev]").forEach(a=>a.onclick=e=>{e.preventDefault();cyPreviewFile(cyScanPages[+a.dataset.scanprev].path)});
+  $("cyScanList").querySelectorAll("[data-scanup],[data-scandown]").forEach(a=>a.onclick=e=>{e.preventDefault();const i=+(a.dataset.scanup??a.dataset.scandown),j=a.dataset.scanup!==undefined?i-1:i+1;
+    if(j<0||j>=cyScanPages.length)return;[cyScanPages[i],cyScanPages[j]]=[cyScanPages[j],cyScanPages[i]];cyRenderScan()});
   $("cyScanList").querySelectorAll("[data-scanrm]").forEach(a=>a.onclick=e=>{e.preventDefault();cyScanPages.splice(+a.dataset.scanrm,1);cyRenderScan()});
 }
 function cyAfterPick(key){
   if(cyTool==="pdfeditor"&&key==="files")cyPdfShow();
-  if(cyTool==="screenshot"&&key==="files")cyShotShow();
+  else if(cyTool==="screenshot"&&key==="files")cyShotShow();
+  else if(!["photoprint","photosign"].includes(cyTool)){const l=cyFiles[key]||[];if(l.length)cyPreviewFile(l[l.length-1].path)}
 }
 async function cyPdfShow(){
   const path=cyPaths("files")[0];
