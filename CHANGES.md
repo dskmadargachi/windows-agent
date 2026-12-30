@@ -1,5 +1,24 @@
 # Windows Agent changes
 
+## v2.82 (2026-12-30) — GUI audit, redesign, button reorder (UI only)
+- Audit with ui-ux-pro-max + unslop + hallmark + website_release_qa + EGM:
+  emoji button/card icons, gradient/glow/blur layers, uneven radii,
+  tracked uppercase labels, missing keyboard focus ring, icon-only
+  buttons without aria-labels.
+- Fixes together: emoji icons removed from owner UI (professional SVG
+  icon set kept/extended to KPI + card heads), flat premium layer
+  (no gradients/glow/blur/shine), one radius family, 40-44px controls,
+  sentence-case labels, visible :focus-visible ring, aria-labels,
+  tabular numbers, prefers-reduced-motion. Brand orange kept, both
+  light and dark themes.
+- Buttons reordered by daily use: sidebar Sync Now before Pause
+  Printing; header Auto-Print before Shop before Sound. All ids,
+  handlers, endpoints and logic unchanged; config/.wa-session untouched;
+  install over previous version, never uninstall.
+- Customer Bengali WhatsApp messages unchanged. English-only owner UI.
+- PC proof pending: install over, check every tab light+dark, queue,
+  WhatsApp, printers, cyber tools, pause/sync/settings/update.
+
 ## v2.81 (2026-12-26) — PVC front recovery + Windows OCR null-array fix
 - Rajesh 15:53 log (Auto): Gemini roles photo/back/photo, name EMPTY -
   the PVC front was misread as a portrait, then perceptual dedupe dropped

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Windows Agent (GUI) v2.81  -  rajeshshop.in
+Windows Agent (GUI) v2.82  -  rajeshshop.in
 Runs on the counter PC. Approve an order on counter.html -> this app prints it
 with the right printer & settings, and shows which printers are live.
 
@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.81"
+APP_VERSION = "2.82"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -9656,6 +9656,33 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
 #bUpdate .vi{color:#fdba74}
 
 
+
+/* ===== v2.82 redesign: flat premium, quiet chrome, one orange accent =====
+   Direction: calm, exact, warm counter tool. No gradients, glow, blur or
+   emoji icons. 4px spacing, one radius family, visible keyboard focus. */
+:root{--r:14px;--focus:#EA580C}
+[data-theme=dark]{--focus:#FB923C}
+body{background:var(--bg)!important}
+.side{background:var(--side)!important;backdrop-filter:none!important}
+.sidecard,.poster,.tab.on,.btn.pri,.btn.go,.btn.warn,.sw.on,.kpi i,.cy-hero,.cy-tile .ci,.job:before,.bot-sect h3:before{background-image:none!important}
+.tab.on{background:#C2410C!important;box-shadow:none!important}
+.btn.pri,.nc-subtabs button.on,.nc-stfilters button.on,.cy-cat.on,.ld-filters button.on,.vw-btn.pri{background:#C2410C!important;box-shadow:none!important;color:#fff!important}
+.btn.go{background:var(--green)!important;box-shadow:none!important}
+.btn.warn{background:var(--amber)!important;box-shadow:none!important}
+.card,.glass,.stat,.statusstrip .b,.flow li,.cmds div,.rl,.pc{background:var(--card)!important;box-shadow:0 1px 2px rgba(0,0,0,.06)!important;border-radius:14px!important}
+.cy-hero{background:#C2410C!important;box-shadow:none!important}
+.cy-hero:after,.cy-tile:before{display:none!important}
+.cy-tile .ci{background:var(--orange-soft)!important;color:var(--orange-d)!important;box-shadow:none!important}
+.logo{box-shadow:none!important;border-radius:12px}
+.tab{border-radius:10px;padding:11px 12px;min-height:44px}
+.btn{border-radius:10px;min-height:40px;padding:10px 16px}
+.btn.sm{min-height:36px;border-radius:9px}
+.ib,.pause,.syncnow,.toolsbtn{border-radius:10px;min-height:42px}
+input[type=text],input[type=password],input[type=time],select,textarea{border-radius:10px}
+.navlabel,.kpi small{text-transform:none;letter-spacing:0}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.kpi b,.kv b{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M5 5l14 14"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol><symbol id="i-bellx" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.7.4 4.7 1 6.2"/><path d="M17 17H3s3-2 3-9c0-.9.2-1.7.5-2.4"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M2 2l20 20"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol><symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol><symbol id="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></symbol><symbol id="i-cash" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5M13 17V8M18 17v-9"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M2 12h2M19.1 4.9l-1.4 1.4"/><path d="M16 12a4 4 0 0 0-7.5-2"/><path d="M7 20h9a4 4 0 0 0 0-8 5 5 0 0 0-9.5 1.5A3.3 3.3 0 0 0 7 20z"/></symbol><symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8h8M8 11.5h8M8 8c5.5 0 5.5 3.5 0 3.5L13.5 17"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 8-2 6-6 2 2-6z"/></symbol><symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l-1.5-10-4.5 4-3-7-3 7-4.5-4z"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></symbol><symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/></symbol><symbol id="i-dotw" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="#fff" stroke="#94a3b8" stroke-width="2"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></symbol><symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h19l-2 9H5z"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol><symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></symbol><symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12"/><path d="M7 2v4.5a5 5 0 0 0 1.5 3.5L12 12l-3.5 2A5 5 0 0 0 7 17.5V22M17 2v4.5a5 5 0 0 1-1.5 3.5L12 12l3.5 2a5 5 0 0 1 1.5 3.5V22"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol><symbol id="i-okc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol><symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3a2 2 0 0 1 2-2H18a4 4 0 0 0 4-4c0-5-4.5-9-10-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/><path d="M14 6l4 4"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></symbol><symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l3-2 2 2 3-2 3 2 2-2 3 2V2l-3 2-2-2-3 2-3-2-2 2z"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol><symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 3v4M17 5h4M5 17v4M3 19h4"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol><symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v9h14v-9"/><path d="M10 21v-5h4v5"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3z"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z" fill="currentColor"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></symbol><symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M3 12h18"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8" cy="11" r="2.2"/><path d="M5.5 17c.6-1.6 1.5-2.4 2.5-2.4s1.9.8 2.5 2.4M14.5 9.5h4M14.5 13h4"/></symbol><symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></symbol><symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 4v4a4 4 0 0 1-4 4H8.5M18 20v-4a4 4 0 0 0-4-4"/></symbol><symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></symbol></defs></svg>
 <div class="shell">
 <aside class="side">
@@ -9672,13 +9699,13 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div class="sp"></div>
   <div class="sidecard">
     <div class="chip" id="chip"><b id="chipT">● Starting…</b><span id="chipS">Please wait</span></div>
-    <button class="pause" id="bPause" title="Pause or resume all printing">⏸ Pause Printing</button>
     <button class="syncnow" id="bSyncSide" title="Check for new orders and refresh status now"><svg class="vi"><use href="#i-refresh"/></svg> Sync Now</button>
+    <button class="pause" id="bPause" title="Pause or resume all printing">Pause Printing</button>
     <div class="synclast">Last sync: <b id="sync">—</b></div>
     <button class="toolsbtn" id="bSettings" title="Connection settings and dependencies"><svg class="vi"><use href="#i-gear"/></svg> Settings &amp; Dependencies</button>
     <div class="siderow">
-      <button class="ib" id="bSound" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
-      <button class="ib" id="bTheme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
+      <button class="ib" id="bSound" aria-label="Sound alerts" title="Sound alerts"><svg class="vi"><use href="#i-bell"/></svg></button>
+      <button class="ib" id="bTheme" aria-label="Dark or light theme" title="Dark / light"><svg class="vi"><use href="#i-moon"/></svg></button>
       <button class="ib" id="bUpdate" title="Download the latest Windows Agent EXE"><svg class="vi"><use href="#i-down"/></svg> Update</button>
     </div>
     <div class="sidefoot">Agent Live · 100% Offline Tools Available</div>
@@ -9689,10 +9716,10 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div class="tb-title"><h2 id="tbTitle">Live Queue</h2><p>rajeshshop.in / Digital Seva Kendra</p></div>
   <div class="tb-search"><svg class="vi"><use href="#i-compass"/></svg><input id="hdrSearch" type="search" placeholder="Search tools, orders, or commands (Ctrl + F)" autocomplete="off"><div class="tb-results hidden" id="hdrResults"></div></div>
   <div class="tb-pills">
-    <button class="tb-pill shop" id="hdrShop" title="Shop open / closed — same switch as WhatsApp tab">Shop <b id="hdrShopV">OPEN</b></button>
     <button class="tb-pill" id="hdrAuto" title="Auto-print paid orders — same rule as Printers &amp; Rules">Auto-Print <b id="hdrAutoV">ON</b></button>
+    <button class="tb-pill shop" id="hdrShop" title="Shop open / closed — same switch as WhatsApp tab">Shop <b id="hdrShopV">OPEN</b></button>
     <button class="tb-pill" id="hdrSound" title="Sound alerts on / off">Sound <b id="hdrSoundV">ON</b></button>
-    <span class="tb-pill printer" id="hdrPrinter" title="Default document printer">🖨 <b id="hdrPrinterV">—</b></span>
+    <span class="tb-pill printer" id="hdrPrinter" title="Default document printer"><b id="hdrPrinterV">—</b></span>
   </div>
  </header>
 <main>
@@ -9701,10 +9728,10 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div class="pagehead"><h2>Live Queue</h2><p>Today's orders and collections — cash orders first; press <b>Cash Received</b> to start printing.</p></div>
   <div class="statusstrip" id="statusStrip"></div>
   <div class="kpis">
-    <div class="kpi glass k1"><i>📲</i><small>Today's UPI collection</small><b id="kUpi">₹0</b><em>Collected by UPI today</em></div>
-    <div class="kpi glass k2"><i>💵</i><small>Today's cash collection</small><b id="kCash">₹0</b><em>Cash collected today</em></div>
-    <div class="kpi glass k3"><i>📄</i><small>Pages printed today</small><b id="kPages">0</b><em>Pages printed today</em></div>
-    <div class="kpi glass amber k4" id="kPendBox"><i>⏳</i><small>Cash waiting approval</small><b id="kPend">0</b><em>Waiting for your approval</em></div>
+    <div class="kpi glass k1"><i><svg class="vi"><use href="#i-phone"/></svg></i><small>Today's UPI collection</small><b id="kUpi">₹0</b><em>Collected by UPI today</em></div>
+    <div class="kpi glass k2"><i><svg class="vi"><use href="#i-cash"/></svg></i><small>Today's cash collection</small><b id="kCash">₹0</b><em>Cash collected today</em></div>
+    <div class="kpi glass k3"><i><svg class="vi"><use href="#i-doc"/></svg></i><small>Pages printed today</small><b id="kPages">0</b><em>Pages printed today</em></div>
+    <div class="kpi glass amber k4" id="kPendBox"><i><svg class="vi"><use href="#i-hourglass"/></svg></i><small>Cash waiting approval</small><b id="kPend">0</b><em>Waiting for your approval</em></div>
   </div>
   <div class="p2pbar" id="p2pBar"></div>
   <div class="filters" id="filters"></div>
@@ -9717,63 +9744,63 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
  <div class="wa-grid">
 
   <div class="card glass fade s7">
-   <div class="ch"><span class="ci">💬</span><div><h2>WhatsApp Bot &amp; Connection</h2><p>Link the shop phone and control the bot</p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-chat"/></svg></span><div><h2>WhatsApp Bot &amp; Connection</h2><p>Link the shop phone and control the bot</p></div></div>
    <div class="stat"><div class="led" id="waLed"></div><div><b id="waT">—</b><div id="waS" style="color:var(--mute);font-size:12px"></div></div></div>
-     <div id="waQrWrap" class="hidden"><div class="qrbox"><div id="qrDraw"></div><b style="font-size:13px">📱 Scan with the shop phone</b></div>
+     <div id="waQrWrap" class="hidden"><div class="qrbox"><div id="qrDraw"></div><b style="font-size:13px">Scan with the shop phone</b></div>
        <ol class="steps"><li>Open <b>WhatsApp</b> on the shop phone</li><li><b>Settings → Linked devices → Link a device</b></li><li>Point the camera at this QR code</li></ol></div>
      <div id="waProb" class="hidden"></div>
      <div class="row" style="margin-top:12px" id="waBtns"></div>
   </div>
 
   <div class="card glass fade s5">
-   <div class="ch"><span class="ci">🏪</span><div><h2>Shop Open / Closed</h2><p>Closed = customers get the automatic reply</p></div></div>
-   <div class="stat" style="flex:1"><div style="min-width:0"><b id="shopT" style="font-size:16px">🏪 Shop is open</b><div id="shopS" style="color:var(--mute);font-size:12.5px;margin-top:4px;line-height:1.5"></div></div><div style="flex:1"></div><div class="sw" id="swShop" title="Shop open / closed"></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-store"/></svg></span><div><h2>Shop Open / Closed</h2><p>Closed = customers get the automatic reply</p></div></div>
+   <div class="stat" style="flex:1"><div style="min-width:0"><b id="shopT" style="font-size:16px">Shop is open</b><div id="shopS" style="color:var(--mute);font-size:12.5px;margin-top:4px;line-height:1.5"></div></div><div style="flex:1"></div><div class="sw" id="swShop" title="Shop open / closed"></div></div>
   </div>
 
   <div class="card glass fade s12">
-   <div class="ch"><span class="ci">📊</span><div><h2>Today's WhatsApp Orders</h2><p>Live numbers from the shop queue</p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-chart"/></svg></span><div><h2>Today's WhatsApp Orders</h2><p>Live numbers from the shop queue</p></div></div>
    <div class="wkpis">
-    <div class="kpi glass k1"><i>💬</i><small>Total orders</small><b id="wkAll">0</b><em id="wkAllS"></em></div>
-    <div class="kpi glass k2"><i>✅</i><small>Paid</small><b id="wkPaid">0</b><em id="wkPaidS"></em></div>
-    <div class="kpi glass amber k3" id="wkCashBox"><i>💵</i><small>Cash pending</small><b id="wkCash">0</b><em id="wkCashS"></em></div>
-    <div class="kpi glass k4"><i>🖨</i><small>Printed</small><b id="wkDone">0</b><em id="wkDoneS"></em></div>
+    <div class="kpi glass k1"><i><svg class="vi"><use href="#i-chat"/></svg></i><small>Total orders</small><b id="wkAll">0</b><em id="wkAllS"></em></div>
+    <div class="kpi glass k2"><i><svg class="vi"><use href="#i-okc"/></svg></i><small>Paid</small><b id="wkPaid">0</b><em id="wkPaidS"></em></div>
+    <div class="kpi glass amber k3" id="wkCashBox"><i><svg class="vi"><use href="#i-cash"/></svg></i><small>Cash pending</small><b id="wkCash">0</b><em id="wkCashS"></em></div>
+    <div class="kpi glass k4"><i><svg class="vi"><use href="#i-printer"/></svg></i><small>Printed</small><b id="wkDone">0</b><em id="wkDoneS"></em></div>
    </div>
   </div>
 
   <div class="card glass fade s8">
-   <div class="ch"><span class="ci">✍️</span><div><h2>Messages Sent to Customers</h2><p>WhatsApp &amp; Telegram customers receive these in Bengali · placeholders: <code>{shop}</code> <code>{bw}</code> <code>{color}</code> <code>{passport}</code></p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-mail"/></svg></span><div><h2>Messages Sent to Customers</h2><p>WhatsApp &amp; Telegram customers receive these in Bengali · placeholders: <code>{shop}</code> <code>{bw}</code> <code>{color}</code> <code>{passport}</code></p></div></div>
    <div class="mgrid">
-    <div class="f"><label class="ml">🌙 When the shop is closed<small>Sent once per hour to each customer</small></label><textarea id="mClosed" rows="4"></textarea></div>
-    <div class="f"><label class="ml">💰 When a customer asks the price<small>"price / rate" — Bengali price words also work</small></label><textarea id="mPrice" rows="4"></textarea></div>
-    <div class="f"><label class="ml">👋 Welcome message<small>Empty = the website's own message</small></label><textarea id="mWelcome" rows="4"></textarea></div>
-    <div class="f"><label class="ml">🎉 When printing is done<small>Use <code>{token}</code> <code>{amount}</code> · empty = website message</small></label><textarea id="mReady" rows="4"></textarea></div>
+    <div class="f"><label class="ml">When the shop is closed<small>Sent once per hour to each customer</small></label><textarea id="mClosed" rows="4"></textarea></div>
+    <div class="f"><label class="ml">When a customer asks the price<small>"price / rate" — Bengali price words also work</small></label><textarea id="mPrice" rows="4"></textarea></div>
+    <div class="f"><label class="ml">Welcome message<small>Empty = the website's own message</small></label><textarea id="mWelcome" rows="4"></textarea></div>
+    <div class="f"><label class="ml">When printing is done<small>Use <code>{token}</code> <code>{amount}</code> · empty = website message</small></label><textarea id="mReady" rows="4"></textarea></div>
    </div>
-   <div class="btnrow"><button class="btn pri" id="mSave">💾 Save messages</button><button class="btn" id="mReset">↩ Reset to default</button></div>
+   <div class="btnrow"><button class="btn pri" id="mSave">Save messages</button><button class="btn" id="mReset">Reset to default</button></div>
   </div>
 
   <div class="card glass fade s4">
-   <div class="ch"><span class="ci">🌙</span><div><h2>End-of-Day Report</h2><p>Daily totals sent to your WhatsApp · and Telegram when you are linked</p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-moon"/></svg></span><div><h2>End-of-Day Report</h2><p>Daily totals sent to your WhatsApp · and Telegram when you are linked</p></div></div>
    <div class="stat" style="margin-bottom:14px"><div><b>Send daily report</b></div><div style="flex:1"></div><div class="sw" id="swRep"></div></div>
    <div class="fld"><label class="ml">⏰ Send at</label><input type="time" id="rTime" value="21:30"></div>
-   <div class="fld"><label class="ml">📱 Send to<small>Country code first, e.g. 919876543210 · empty = shop's own number</small></label><input type="text" id="rTo" placeholder="919876543210" maxlength="15"></div>
+   <div class="fld"><label class="ml">Send to<small>Country code first, e.g. 919876543210 · empty = shop's own number</small></label><input type="text" id="rTo" placeholder="919876543210" maxlength="15"></div>
    <div class="hint" id="rLast"></div>
-   <div class="btnrow"><button class="btn pri" id="rSave">💾 Save</button><button class="btn" id="rNow">📨 Send now</button></div>
+   <div class="btnrow"><button class="btn pri" id="rSave">Save</button><button class="btn" id="rNow">Send now</button></div>
   </div>
 
   <div class="card glass fade s12">
-   <div class="ch"><span class="ci">🧾</span><div><h2>How a customer order flows</h2><p>What happens after a customer sends a file</p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-refresh"/></svg></span><div><h2>How a customer order flows</h2><p>What happens after a customer sends a file</p></div></div>
    <ol class="flow">
     <li>Customer sends a <b>PDF / photo</b> on WhatsApp</li>
     <li>Bot asks <b>1 B&amp;W</b> or <b>2 Color</b> (<b>1x3</b> = 3 copies)</li>
     <li>Bot asks <b>1 UPI QR</b> or <b>2 Cash</b></li>
     <li>UPI paid → <b>prints automatically</b> (if the rule is ON)</li>
-    <li>Cash → waits for <b>✅ Cash Received — Print Now</b></li>
+    <li>Cash → waits for <b>Cash Received — Print Now</b></li>
    </ol>
   </div>
 
   <div class="card glass fade s12">
-   <div class="ch"><span class="ci">📜</span><div><h2>Bot log</h2><p>Everything the bot did, newest at the bottom</p></div></div>
-   <div class="lbar"><span class="seg" id="segLog"><button data-lf="all" class="on">All</button><button data-lf="bad">⚠️ Problems only</button><button data-lf="msg">💬 Messages</button></span><span class="row"><button class="btn sm" id="lgCopy">📋 Copy</button><button class="btn sm red" id="lgClear">🗑 Clear</button></span></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-receipt"/></svg></span><div><h2>Bot log</h2><p>Everything the bot did, newest at the bottom</p></div></div>
+   <div class="lbar"><span class="seg" id="segLog"><button data-lf="all" class="on">All</button><button data-lf="bad">Problems only</button><button data-lf="msg">Messages</button></span><span class="row"><button class="btn sm" id="lgCopy">Copy</button><button class="btn sm red" id="lgClear">Clear</button></span></div>
    <div id="waLog"></div>
   </div>
 
@@ -9782,23 +9809,23 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
  <div class="wa-grid">
 
   <div class="card glass fade s7">
-   <div class="ch"><span class="ci">✈️</span><div><h2>Telegram Bot &amp; Connection</h2><p>Customers order on Telegram like on WhatsApp · you get alerts and commands</p></div></div>
-   <div class="stat"><div class="led" id="tgLed"></div><div style="min-width:0"><b id="tgT">⚪ Telegram is off</b><div id="tgS" style="color:var(--mute);font-size:12px"></div></div><div style="flex:1"></div><div class="sw" id="swTg" title="Telegram bot on / off"></div></div>
-   <div class="fld" style="margin-top:14px"><label class="ml">🔑 Bot token<small>From <b>@BotFather</b> · <span id="tgTokS"></span></small></label><input type="password" id="tgTok" placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off"></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-send"/></svg></span><div><h2>Telegram Bot &amp; Connection</h2><p>Customers order on Telegram like on WhatsApp · you get alerts and commands</p></div></div>
+   <div class="stat"><div class="led" id="tgLed"></div><div style="min-width:0"><b id="tgT">Telegram is off</b><div id="tgS" style="color:var(--mute);font-size:12px"></div></div><div style="flex:1"></div><div class="sw" id="swTg" title="Telegram bot on / off"></div></div>
+   <div class="fld" style="margin-top:14px"><label class="ml">Bot token<small>From <b>@BotFather</b> · <span id="tgTokS"></span></small></label><input type="password" id="tgTok" placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off"></div>
    <div class="hint" id="tgLink"></div>
-   <div class="btnrow"><button class="btn pri" id="tgSave">💾 Save &amp; connect</button><button class="btn hidden" id="tgCopy">🔗 Copy customer link</button></div>
+   <div class="btnrow"><button class="btn pri" id="tgSave">Save &amp; connect</button><button class="btn hidden" id="tgCopy">Copy customer link</button></div>
   </div>
 
   <div class="card glass fade s5">
-   <div class="ch"><span class="ci">👑</span><div><h2>Owner (You)</h2><p>Link your own Telegram for alerts and commands</p></div></div>
-   <div class="stat"><div class="led" id="ownLed"></div><div style="min-width:0"><b id="ownT">⚪ Not linked yet</b><div id="ownS" style="color:var(--mute);font-size:12px;line-height:1.5"></div></div></div>
-   <div class="fld" style="margin-top:14px"><label class="ml">🔐 Send this to your bot<small>Works once · a new PIN appears after linking</small></label><div class="pinbox" id="tgPin">—</div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-key"/></svg></span><div><h2>Owner (You)</h2><p>Link your own Telegram for alerts and commands</p></div></div>
+   <div class="stat"><div class="led" id="ownLed"></div><div style="min-width:0"><b id="ownT">Not linked yet</b><div id="ownS" style="color:var(--mute);font-size:12px;line-height:1.5"></div></div></div>
+   <div class="fld" style="margin-top:14px"><label class="ml">Send this to your bot<small>Works once · a new PIN appears after linking</small></label><div class="pinbox" id="tgPin">—</div></div>
    <div class="stat" style="margin-bottom:6px"><div><b>Order alerts</b><div style="color:var(--mute);font-size:12px">Cash pending · UPI paid · print problems</div></div><div style="flex:1"></div><div class="sw" id="swTgAl"></div></div>
-   <div class="btnrow"><button class="btn" id="tgTest">📨 Send test</button><button class="btn" id="tgPinNew">🔄 New PIN</button><button class="btn red hidden" id="tgUnlink">🔓 Unlink</button></div>
+   <div class="btnrow"><button class="btn" id="tgTest">Send test</button><button class="btn" id="tgPinNew">New PIN</button><button class="btn red hidden" id="tgUnlink">Unlink</button></div>
   </div>
 
   <div class="card glass fade s12">
-   <div class="ch"><span class="ci">🧭</span><div><h2>Set up in 2 minutes</h2><p>One-time steps</p></div></div>
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-clock"/></svg></span><div><h2>Set up in 2 minutes</h2><p>One-time steps</p></div></div>
    <ol class="flow">
     <li>In Telegram open <b>@BotFather</b> and send <b>/newbot</b></li>
     <li>Choose a name and a username that ends with <b>bot</b></li>
@@ -9809,7 +9836,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   </div>
 
   <div class="card glass fade s12">
-   <div class="ch"><span class="ci">⌨️</span><div><h2>Owner commands</h2><p>Type these in your bot (only you can use them)</p></div></div>
+   <div class="ch"><span class="ci">⌨</span><div><h2>Owner commands</h2><p>Type these in your bot (only you can use them)</p></div></div>
    <div class="cmds">
     <div><code>/status</code><br>Shop open/closed, cash pending, today's UPI &amp; cash</div>
     <div><code>/cash</code><br>List of cash-pending orders with tokens</div>
@@ -9818,7 +9845,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
     <div><code>/report</code><br>Today's report right now</div>
     <div><code>/help</code><br>This list</div>
    </div>
-   <div class="hint" style="margin-top:12px">💡 Customers should send files as <b>File / Document</b> (not as a compressed photo) for the best print quality. The shop messages, price reply and closed message you set above in WhatsApp work on Telegram too. The bot token is saved only on this PC.</div>
+   <div class="hint" style="margin-top:12px">Customers should send files as <b>File / Document</b> (not as a compressed photo) for the best print quality. The shop messages, price reply and closed message you set above in WhatsApp work on Telegram too. The bot token is saved only on this PC.</div>
   </div>
 
  </div>
@@ -9826,26 +9853,26 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
  <!-- ============ TAB 3: PRINTERS & RULES ============ -->
  <div class="page hidden" id="pRules"><div class="pagehead"><h2>Printers &amp; Rules</h2><p>Choose which printer prints what, and what the agent does by itself.</p></div><div class="rules-wrap">
   <div class="card glass fade">
-    <div class="ch"><span class="ci">🖨</span><div><h2>Printer Profiles</h2><p>Set once — every job auto-uses its profile. Colour, photo, passport and ID each have their own setup.</p></div></div>
+    <div class="ch"><span class="ci"><svg class="vi"><use href="#i-printer"/></svg></span><div><h2>Printer Profiles</h2><p>Set once — every job auto-uses its profile. Colour, photo, passport and ID each have their own setup.</p></div></div>
     <div class="grid" id="grid"></div>
-    <div class="btnbar"><button class="btn pri" id="bSave">💾 Save Settings</button><button class="btn" id="bAuto">✨ Auto-detect Printers</button><button class="btn" id="bRef">📋 Refresh Printer List</button></div>
+    <div class="btnbar"><button class="btn pri" id="bSave">Save Settings</button><button class="btn" id="bAuto">Auto-detect Printers</button><button class="btn" id="bRef">Refresh Printer List</button></div>
   </div>
   <div class="card glass fade" style="margin-top:14px">
-    <div class="ch"><span class="ci">⚡</span><div><h2>Smart Auto-Print Rules</h2><p>Decide what the agent does by itself and what waits for you</p></div></div>
+    <div class="ch"><span class="ci"><svg class="vi"><use href="#i-zap"/></svg></span><div><h2>Smart Auto-Print Rules</h2><p>Decide what the agent does by itself and what waits for you</p></div></div>
     <div class="rgrid">
-     <div class="rl" style="--rc:#16a34a"><div class="rh"><span class="ri">✅</span><div class="rt"><b>Auto-print paid online orders</b><span class="tg" id="stAuto">OFF</span></div><div class="sw" id="swAuto"></div></div>
+     <div class="rl" style="--rc:#16a34a"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-zap"/></svg></span><div class="rt"><b>Auto-print paid online orders</b><span class="tg" id="stAuto">OFF</span></div><div class="sw" id="swAuto"></div></div>
        <p>UPI / Razorpay paid orders print at once.</p></div>
-     <div class="rl lock" style="--rc:#f59e0b"><div class="rh"><span class="ri">💵</span><div class="rt"><b>Cash orders never auto-print</b><span class="tg on">ALWAYS ON</span></div><div style="font-size:24px">🔒</div></div>
+     <div class="rl lock" style="--rc:#f59e0b"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-lock"/></svg></span><div class="rt"><b>Cash orders never auto-print</b><span class="tg on">ALWAYS ON</span></div><div style="font-size:24px"><svg class="vi"><use href="#i-lock"/></svg></div></div>
        <p>Waits for Cash Received — never auto-prints.</p></div>
-     <div class="rl" style="--rc:#EA580C"><div class="rh"><span class="ri">💬</span><div class="rt"><b>WhatsApp bot mode</b><span class="tg on" id="stBot">ASK</span></div></div>
+     <div class="rl" style="--rc:#EA580C"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-chat"/></svg></span><div class="rt"><b>WhatsApp bot mode</b><span class="tg on" id="stBot">ASK</span></div></div>
        <p>Ask B&amp;W / Color, or instant B&amp;W.</p>
        <div class="seg" id="segBot"><button data-v="ask">Ask B&amp;W / Color</button><button data-v="instant">Instant B&amp;W</button></div></div>
 
-     <div class="rl" style="--rc:#44403C"><div class="rh"><span class="ri">🔄</span><div class="rt"><b>Keep files 1 hour for reprint</b><span class="tg" id="stKeep">OFF</span></div><div class="sw" id="swKeep"></div></div>
+     <div class="rl" style="--rc:#44403C"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-clock"/></svg></span><div class="rt"><b>Keep files 1 hour for reprint</b><span class="tg" id="stKeep">OFF</span></div><div class="sw" id="swKeep"></div></div>
        <p>Reprint window: 60 minutes on this PC.</p></div>
-     <div class="rl" style="--rc:#f59e0b"><div class="rh"><span class="ri">🔔</span><div class="rt"><b>Sound alerts</b><span class="tg" id="stSound">OFF</span></div><div class="sw" id="swSound"></div></div>
+     <div class="rl" style="--rc:#f59e0b"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-bell"/></svg></span><div class="rt"><b>Sound alerts</b><span class="tg" id="stSound">OFF</span></div><div class="sw" id="swSound"></div></div>
        <p>Beep for new files and cash requests.</p></div>
-     <div class="rl" style="--rc:#B45309"><div class="rh"><span class="ri">⚡</span><div class="rt"><b>Receive P2P files on this PC</b><span class="tg" id="stP2p">OFF</span></div><div class="sw" id="swP2p"></div></div>
+     <div class="rl" style="--rc:#B45309"><div class="rh"><span class="ri"><svg class="vi"><use href="#i-wifi"/></svg></span><div class="rt"><b>Receive P2P files on this PC</b><span class="tg" id="stP2p">OFF</span></div><div class="sw" id="swP2p"></div></div>
        <p>Files come straight to this PC (WebRTC).</p></div>
     </div>
   </div>
@@ -9858,7 +9885,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
    <div class="nc-kpi"><small>Pages printed today</small><b id="ncKPages">0</b><em id="ncKPagesS">Printed pages today</em></div>
    <div class="nc-kpi clickable" id="ncKPendBox" title="Open Live Queue filtered to cash pending"><small>Cash pending</small><b id="ncKPend">0</b><em id="ncKPendS">Waiting at the counter</em></div>
    <div class="nc-kpi" id="ncKVisBox"><small>Visitor stats</small><b id="ncKVToday">–</b><em id="ncKVSub">Today · 7 days – · Total –</em></div>
-   <button class="nc-refresh" id="ncRefresh" title="Refresh counter data"><svg class="vi"><use href="#i-refresh"/></svg></button>
+   <button class="nc-refresh" id="ncRefresh" aria-label="Refresh counter data" title="Refresh counter data"><svg class="vi"><use href="#i-refresh"/></svg></button>
   </div>
   <span class="nc-msg" id="ncMsg"></span>
   <div class="nc-subtabs" id="ncSubtabs" role="tablist">
@@ -9932,7 +9959,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div class="hidden" id="cyWifi">
    <div class="cy-wifi-head"><div class="pagehead"><h2>Wi-Fi Share</h2><p>Send files between this PC and the phone on the same Wi-Fi — no internet, no cable. Devices appear automatically.</p></div><button class="btn sm" id="cyWifiBack">← All tools</button></div>
    <div class="card glass fade">
-     <div class="ch"><span class="ci">📲</span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
+     <div class="ch"><span class="ci"><svg class="vi"><use href="#i-qr"/></svg></span><div><h2>Customer Wi-Fi Send — QR</h2><p>Customer scans this QR on the shop Wi-Fi and sends files straight to this PC. No internet, no app.</p></div></div>
      <div id="custReqs"></div>
      <div class="cust-wrap">
        <div class="cust-qr" id="custQr"><p class="wifi-note">Starting…</p></div>
@@ -9944,19 +9971,19 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
          </ol>
          <div class="cust-url" id="custUrl">Starting the local page…</div>
          <p class="wifi-note" id="custNote">No size limit. The QR/link changes every time the Agent restarts — press <b>New QR</b> to cancel the old one at once.</p>
-         <div class="btnbar"><button class="btn pri" id="custOpenFolder">📂 Open customer folder</button><button class="btn" id="custNewQr">↻ New QR</button></div>
+         <div class="btnbar"><button class="btn pri" id="custOpenFolder">Open customer folder</button><button class="btn" id="custNewQr">New QR</button></div>
        </div>
      </div>
    </div>
    <div class="card glass fade" style="margin-top:14px">
-     <div class="ch"><span class="ci">📶</span><div><h2>Devices nearby</h2><p id="wifiMe">This PC is visible automatically while the Agent runs.</p></div></div>
+     <div class="ch"><span class="ci"><svg class="vi"><use href="#i-wifi"/></svg></span><div><h2>Devices nearby</h2><p id="wifiMe">This PC is visible automatically while the Agent runs.</p></div></div>
      <div id="wifiDevices"><p class="wifi-note">Searching… open the Android Agent on the phone (same Wi-Fi) and it will appear here by itself.</p></div>
-     <div class="btnbar"><button class="btn" id="wifiDiscover">↻ Discover devices</button></div>
+     <div class="btnbar"><button class="btn" id="wifiDiscover">Discover devices</button></div>
    </div>
    <div class="card glass fade" style="margin-top:14px">
-     <div class="ch"><span class="ci">📤</span><div><h2>Send files</h2><p>Pick file(s) — many at once is fine, they queue and send one by one. Choose the device above, then Send. No Accept press on the other side. If Wi-Fi drops, it resumes by itself.</p></div></div>
+     <div class="ch"><span class="ci"><svg class="vi"><use href="#i-send"/></svg></span><div><h2>Send files</h2><p>Pick file(s) — many at once is fine, they queue and send one by one. Choose the device above, then Send. No Accept press on the other side. If Wi-Fi drops, it resumes by itself.</p></div></div>
      <div id="wifiFiles"><p class="wifi-note">No files chosen yet.</p></div>
-     <div class="btnbar"><button class="btn" id="wifiPick">📁 Choose file(s)</button><button class="btn pri" id="wifiSend">Send to selected device</button></div>
+     <div class="btnbar"><button class="btn" id="wifiPick">Choose file(s)</button><button class="btn pri" id="wifiSend">Send to selected device</button></div>
      <div id="wifiSendBox" class="hidden">
        <div class="wifi-barwrap"><div class="wifi-bar" id="wifiSendBar"></div></div>
        <p class="wifi-status hidden" id="wifiSendStatus"></p>
@@ -9965,16 +9992,16 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
      </div>
    </div>
    <div class="card glass fade" style="margin-top:14px">
-     <div class="ch"><span class="ci">📥</span><div><h2>Receiving</h2><p>Files arrive <b>directly (auto-accept)</b> — no Accept/Reject press needed. Saved in <b>Downloads\RajeshShare</b>.</p></div></div>
+     <div class="ch"><span class="ci"><svg class="vi"><use href="#i-down"/></svg></span><div><h2>Receiving</h2><p>Files arrive <b>directly (auto-accept)</b> — no Accept/Reject press needed. Saved in <b>Downloads\RajeshShare</b>.</p></div></div>
      <div id="wifiRecvBox" class="hidden">
        <div class="wifi-barwrap"><div class="wifi-bar" id="wifiRecvBar"></div></div>
        <p class="wifi-status hidden" id="wifiRecvStatus"></p>
        <p class="wifi-note" id="wifiRecvMsg"></p>
        <div class="wifi-q" id="wifiRecvQueue"></div>
      </div>
-     <div class="btnbar"><button class="btn pri" id="wifiOpenFolder">📂 Open received folder</button></div>
+     <div class="btnbar"><button class="btn pri" id="wifiOpenFolder">Open received folder</button></div>
      <p class="wifi-note" id="wifiLast"></p>
-     <p class="wifi-note">⚠ First time, Windows Firewall may ask (Wi-Fi Share + customer page) — press <b>Allow access</b> and tick <b>Private networks</b>. If no device appears: both devices must be on the same Wi-Fi, and the network should be set to <b>Private</b> (Windows Settings → Network), not Public.</p>
+     <p class="wifi-note">First time, Windows Firewall may ask (Wi-Fi Share + customer page) — press <b>Allow access</b> and tick <b>Private networks</b>. If no device appears: both devices must be on the same Wi-Fi, and the network should be set to <b>Private</b> (Windows Settings → Network), not Public.</p>
    </div>
   </div>
 
@@ -9988,7 +10015,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
  </div>
  <div class="ld-body hidden" id="ldBody"><div id="log"></div></div>
 </section>
-<footer class="glass"><b>🔒 Privacy by Design</b><span>Auto-delete after printing</span><span>· Minimizes to System Tray on close</span><span>· Connected to rajeshshop.in</span><span class="r">v%%APP_VERSION%% · 🌐 rajeshshop.in</span></footer>
+<footer class="glass"><b>Privacy by Design</b><span>Auto-delete after printing</span><span>· Minimizes to System Tray on close</span><span>· Connected to rajeshshop.in</span><span class="r">v%%APP_VERSION%% · rajeshshop.in</span></footer>
 </div></div>
 
 <div class="ov hidden" id="ov"><div class="modal setmodal">
@@ -10010,7 +10037,7 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div id="toolsList"></div>
   <div id="toolsConfirm" class="toolconfirm hidden"></div>
   <div id="toolsMsg" class="toolsmsg"></div>
-  <div class="row" style="justify-content:space-between;margin-top:18px"><button class="btn" id="toolsRecheck">↻ Recheck</button><button class="btn pri" id="toolsClose">Close</button></div>
+  <div class="row" style="justify-content:space-between;margin-top:18px"><button class="btn" id="toolsRecheck">Recheck</button><button class="btn pri" id="toolsClose">Close</button></div>
   </div>
 </div></div>
 <iframe id="p2pRx" title="P2P receiver" tabindex="-1" aria-hidden="true"></iframe>
@@ -10021,13 +10048,13 @@ footer.glass{height:28px;min-height:28px;padding:4px 14px;font-size:11px}
   <div class="row" style="justify-content:space-between;margin-top:14px"><button class="btn" id="updGithub" style="border:0;background:none;color:var(--orange-d);font-weight:800">Open GitHub</button><span class="row"><button class="btn" id="updLater">Later</button><button class="btn pri" id="updGo">Download &amp; Install</button></span></div>
 </div></div>
 <div class="ov hidden" id="viewerOv"><div class="viewer">
-  <div class="vw-bar"><div class="vw-ico">👁️</div>
+  <div class="vw-bar"><div class="vw-ico"></div>
   <div class="vw-title"><b id="vwName">Preview</b><div class="vw-chips" id="vwChips"></div></div>
   <div class="vw-group"><button class="vw-btn" id="vwFilePrev" title="Previous file">‹ File</button><button class="vw-btn" id="vwFileNext" title="Next file">File ›</button></div>
   <div class="vw-group"><button class="vw-btn" id="vwPrev" title="Previous page">‹</button><span class="vw-page" id="vwPage">–</span><button class="vw-btn" id="vwNext" title="Next page">›</button></div>
   <div class="vw-group"><button class="vw-btn" id="vwZoomOut" title="Zoom out">−</button><button class="vw-btn" id="vwFit" title="Fit">Fit</button><button class="vw-btn" id="vwZoomIn" title="Zoom in">+</button><button class="vw-btn" id="vwRotate" title="Rotate">⟳</button></div>
-  <button class="vw-btn pri" id="vwPrint">🖨 Print</button>
-  <button class="vw-btn x" id="vwClose" title="Close">✕</button></div>
+  <button class="vw-btn pri" id="vwPrint">Print</button>
+  <button class="vw-btn x" id="vwClose" title="Close" aria-label="Close"><svg class="vi"><use href="#i-x"/></svg></button></div>
   <div class="vw-stage" id="vwStage"><div class="vw-msg" id="vwMsg"><div class="vw-spin"></div><span>Loading…</span></div><img id="vwImg" class="hidden" alt=""><div class="vw-hint">← → page &nbsp;·&nbsp; + − zoom &nbsp;·&nbsp; Esc close</div></div>
 </div></div>
 
@@ -10055,19 +10082,19 @@ function popAlert(t,s){const d=document.createElement("div");d.className="alert"
 /* ---------- telegram tab ---------- */
 function renderTg(){
   const t=S.tg||{},on=!!t.on,st=t.state;let cls="",T,Sb;
-  if(!on){T="⚪ Telegram is off";Sb="Paste the bot token, then press Save & connect"}
-  else if(!t.run){cls="warn";T="🟡 Waiting for the bot process";Sb="Press Reconnect in WhatsApp above - Telegram runs inside the same bot"}
-  else if(st==="ready"){cls="ok";T="🟢 Online as @"+t.user;Sb="Customers can order · you receive alerts"}
-  else if(st==="badtoken"){cls="bad";T="🔴 Wrong bot token";Sb="Copy the token again from @BotFather and save"}
-  else if(st==="error"){cls="warn";T="🟠 Can't reach Telegram";Sb=(t.err||"Check the internet")+" · retrying every 30 s"}
-  else{cls="warn";T="🟡 Connecting…";Sb="Just a moment"}
+  if(!on){T="Telegram is off";Sb="Paste the bot token, then press Save & connect"}
+  else if(!t.run){cls="warn";T="Waiting for the bot process";Sb="Press Reconnect in WhatsApp above - Telegram runs inside the same bot"}
+  else if(st==="ready"){cls="ok";T="Online as @"+t.user;Sb="Customers can order · you receive alerts"}
+  else if(st==="badtoken"){cls="bad";T="Wrong bot token";Sb="Copy the token again from @BotFather and save"}
+  else if(st==="error"){cls="warn";T="Can't reach Telegram";Sb=(t.err||"Check the internet")+" · retrying every 30 s"}
+  else{cls="warn";T="Connecting…";Sb="Just a moment"}
   $("swTg").classList.toggle("on",on);$("swTgAl").classList.toggle("on",!!t.alerts);
   $("tgLed").className="led "+cls;setTxt($("tgT"),"tgT",T);setTxt($("tgS"),"tgS",Sb);
-  setTxt($("tgTokS"),"tgTokS",t.token_set?"saved ✔ · leave empty to keep it":"not saved yet");
+  setTxt($("tgTokS"),"tgTokS",t.token_set?"saved · leave empty to keep it":"not saved yet");
   const link=st==="ready"&&t.user?"https://t.me/"+t.user:"";
   setTxt($("tgLink"),"tgLink",link?"Customer link: "+link:"");$("tgCopy").classList.toggle("hidden",!link);$("tgCopy").dataset.link=link;
   const lk=!!t.owner_set;$("ownLed").className="led "+(lk?"ok":"");
-  setTxt($("ownT"),"ownT",lk?"✅ Owner linked":"⚪ Not linked yet");
+  setTxt($("ownT"),"ownT",lk?"Owner linked":"Not linked yet");
   setTxt($("ownS"),"ownS",lk?"Telegram account ending …"+t.owner_tail+" gets the alerts":"Open your bot in Telegram and send the line below");
   setTxt($("tgPin"),"tgPin",on&&t.pin?"/owner "+t.pin:"—");$("tgUnlink").classList.toggle("hidden",!lk)}
 $("swTg").onclick=async()=>{const t=S.tg||{};const r=await call("tg_save",{on:!t.on,token:"",alerts:t.alerts});toast(r&&r.msg||"Error")};
@@ -10077,7 +10104,7 @@ $("tgPinNew").onclick=async()=>{await call("tg_new_pin");toast("New PIN ready")}
 $("tgUnlink").onclick=async()=>{await call("tg_unlink");toast("Owner unlinked")};
 $("tgTest").onclick=async()=>{const r=await call("tg_test");toast(r&&r.msg||"Error")};
 $("tgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=$("tgCopy").dataset.link||"";ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();
-  try{document.execCommand("copy");toast("🔗 Link copied")}catch(e){toast("Copy failed")}ta.remove()};
+  try{document.execCommand("copy");toast("Link copied")}catch(e){toast("Copy failed")}ta.remove()};
 
 /* ---------- tabs ---------- */
 function showTab(t){if(t==="tg")t="wa";tab=t;["queue","wa","rules","counter","cyber"].forEach(k=>{$("p"+{queue:"Queue",wa:"Wa",rules:"Rules",counter:"Counter",cyber:"Cyber"}[k]).classList.toggle("hidden",k!==t)});
@@ -10175,7 +10202,7 @@ $("ncUpload").onclick=async()=>{
 /* ---------- native viewer (v2.27): in-app image/PDF preview, no external app ---------- */
 let VW=null;
 function vwTransform(){const im=$("vwImg");if(!VW)return;im.style.transform=`rotate(${VW.rot}deg) scale(${VW.zoom})`}
-const VW_STAT={cash_wait:"💵 Cash pending",pay_wait:"⏳ Waiting UPI",pay_choose:"Choosing payment",wa_wait:"Choosing B&W / Color",pp_preview:"🪪 Waiting confirm",pending:"Waiting approval",approved:"Printing…",printing:"Printing…",printed:"✅ Printed",error:"⚠ Failed",rejected:"Cancelled"};
+const VW_STAT={cash_wait:"Cash pending",pay_wait:"⏳ Waiting UPI",pay_choose:"Choosing payment",wa_wait:"Choosing B&W / Color",pp_preview:"Waiting confirm",pending:"Waiting approval",approved:"Printing…",printing:"Printing…",printed:"Printed",error:"Failed",rejected:"Cancelled"};
 function vwShow(r){VW.page=r.page;VW.pages=r.pages;VW.file_idx=r.file_idx;VW.files=r.files;VW.status=r.status;
   $("vwName").textContent=r.name;
   $("vwChips").innerHTML=(r.token?`<span class="vw-chip tok">#${esc(r.token)}</span>`:"")
@@ -10187,7 +10214,7 @@ function vwShow(r){VW.page=r.page;VW.pages=r.pages;VW.file_idx=r.file_idx;VW.fil
   $("vwFilePrev").disabled=r.file_idx<=0;$("vwFileNext").disabled=r.file_idx>=r.files.length-1;
   const act={cash_wait:"cash",pay_wait:"cash",wa_wait:"cash",pay_choose:"cash",pending:"approve",error:"approve",printed:"reprint"}[r.status];
   VW.printAct=act||"";$("vwPrint").disabled=!act;
-  $("vwPrint").textContent=r.status==="printed"?"🔄 Reprint":r.status==="cash_wait"?"💵 Cash Received — Print":"🖨 Print";
+  $("vwPrint").textContent=r.status==="printed"?"Reprint":r.status==="cash_wait"?"Cash Received — Print":"Print";
   const im=$("vwImg");im.src=r.img;im.classList.remove("hidden");$("vwMsg").classList.add("hidden");vwTransform()}
 async function vwLoad(file_idx,page){if(!VW)return;const key=file_idx+":"+page;
   const hit=VW.cache[key];
@@ -10202,7 +10229,7 @@ async function vwLoad(file_idx,page){if(!VW)return;const key=file_idx+":"+page;
     /* prefetch next page into JS cache */
     if(r.page+1<r.pages&&!VW.cache[file_idx+":"+(r.page+1)])
       A().viewer_open(VW.id,VW.p2p,file_idx,r.page+1,true).then(h=>{if(h&&h.ok&&VW)VW.cache[file_idx+":"+(r.page+1)]=h}).catch(()=>{});
-  }else{$("vwImg").classList.add("hidden");$("vwMsg").innerHTML="⚠ "+esc((r&&r.error)||"Could not preview this file");$("vwMsg").classList.remove("hidden")}}
+  }else{$("vwImg").classList.add("hidden");$("vwMsg").innerHTML=""+esc((r&&r.error)||"Could not preview this file");$("vwMsg").classList.remove("hidden")}}
 function openViewer(id,p2p){VW={id,p2p:!!p2p,page:0,pages:1,file_idx:0,files:[],zoom:1,rot:0,status:"",printAct:"",cache:{}};
   $("viewerOv").classList.remove("hidden");$("vwImg").classList.add("hidden");$("vwChips").innerHTML="";vwLoad(0,0)}
 function closeViewer(){if(VW&&A())A().viewer_close(VW.id).catch(()=>{});VW=null;$("viewerOv").classList.add("hidden");$("vwImg").src=""}
@@ -10218,7 +10245,7 @@ $("vwFit").onclick=()=>{if(VW){VW.zoom=1;VW.rot=0;vwTransform()}};
 $("vwRotate").onclick=()=>{if(VW){VW.rot=(VW.rot+90)%360;vwTransform()}};
 $("vwPrint").onclick=async()=>{if(!VW||!VW.printAct)return;const id=VW.id,p2p=VW.p2p,act=VW.printAct;closeViewer();
   const r=await call(p2p?"p2p_action":"order_action",id,act);
-  if(r&&r.ok===false)toast("⚠ "+(r.error||"Failed"));else toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reprint:"🔄 Reprint started"}[act]||"Sent to printer")};
+  if(r&&r.ok===false)toast(""+(r.error||"Failed"));else toast({cash:"Cash received – printing",approve:"Sent to printer",reprint:"Reprint started"}[act]||"Sent to printer")};
 document.addEventListener("keydown",e=>{if(!VW)return;
   if(e.key==="Escape")closeViewer();
   else if(e.key==="ArrowRight")vwLoad(VW.file_idx,VW.page+1);
@@ -10230,27 +10257,27 @@ document.addEventListener("keydown",e=>{if(!VW)return;
 /* ---------- live queue ---------- */
 const FIN=["printed","rejected","error"];let cleared=new Set();try{cleared=new Set(JSON.parse(localStorage.getItem("clrIds")||"[]"))}catch(e){}
 const isHidden=o=>cleared.has(o.id)&&FIN.includes(o.status);
-function clearBtn(n){return `<button class="fl clr" data-clear="1" title="Hide finished jobs from this list">🧹 Clear${n?` (${n})`:""}</button>`}
-function doClear(){if(!S)return;const ids=S.queue.filter(o=>FIN.includes(o.status)&&!cleared.has(o.id)).map(o=>o.id);if(!ids.length){toast("Nothing to clear");return}ids.forEach(i=>cleared.add(i));try{localStorage.setItem("clrIds",JSON.stringify([...cleared].slice(-500)))}catch(e){}toast("🧹 Cleared "+ids.length+" finished job"+(ids.length>1?"s":""));renderQueue()}
-const FILTERS=[["all","All"],["web","🌐 Web"],["p2p","⚡ P2P"],["whatsapp","💬 WhatsApp"],["telegram","✈️ Telegram"],["cash","💵 Cash pending"],["active","🖨 Printing"]];
+function clearBtn(n){return `<button class="fl clr" data-clear="1" title="Hide finished jobs from this list">Clear${n?` (${n})`:""}</button>`}
+function doClear(){if(!S)return;const ids=S.queue.filter(o=>FIN.includes(o.status)&&!cleared.has(o.id)).map(o=>o.id);if(!ids.length){toast("Nothing to clear");return}ids.forEach(i=>cleared.add(i));try{localStorage.setItem("clrIds",JSON.stringify([...cleared].slice(-500)))}catch(e){}toast("Cleared "+ids.length+" finished job"+(ids.length>1?"s":""));renderQueue()}
+const FILTERS=[["all","All"],["web","Web"],["p2p","P2P"],["whatsapp","WhatsApp"],["telegram","Telegram"],["cash","Cash pending"],["active","Printing"]];
 $("filters").innerHTML=clearBtn(0)+FILTERS.map(([k,l])=>`<button class="fl" data-f="${k}">${l}</button>`).join("");
 $("filters").onclick=e=>{if(e.target.closest("[data-clear]")){doClear();return}const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;if(S)renderQueue()}};
-const STAT={wa_wait:["Choosing B&W / Color","info"],pay_choose:["Choosing payment","info"],pay_wait:["Waiting for UPI","info pulse"],cash_wait:["💵 Cash Pending","amber pulse"],pp_preview:["🪪 Preview sent — waiting confirm","info pulse"],pending:["Waiting approval","amber"],approved:["Printing…","blue pulse"],printing:["Printing…","blue pulse"],printed:["Printed","ok"],error:["Failed","bad"],rejected:["Cancelled","mute"]};
-function payBadge(o){if(o.pay_status==="paid")return["✅ Paid via UPI","ok"];if(o.status==="cash_wait")return["💵 Cash - Waiting Approval","amber pulse"];
-  if(o.pay_status==="cash_received")return["💵 Cash received","ok"];if(o.pay_status==="free")return["🎁 No charge","info"];if(o.status==="pay_wait")return["⏳ Unpaid","mute"];return["⏳ Unpaid","mute"]}
+const STAT={wa_wait:["Choosing B&W / Color","info"],pay_choose:["Choosing payment","info"],pay_wait:["Waiting for UPI","info pulse"],cash_wait:["Cash Pending","amber pulse"],pp_preview:["Preview sent — waiting confirm","info pulse"],pending:["Waiting approval","amber"],approved:["Printing…","blue pulse"],printing:["Printing…","blue pulse"],printed:["Printed","ok"],error:["Failed","bad"],rejected:["Cancelled","mute"]};
+function payBadge(o){if(o.pay_status==="paid")return["Paid via UPI","ok"];if(o.status==="cash_wait")return["Cash - Waiting Approval","amber pulse"];
+  if(o.pay_status==="cash_received")return["Cash received","ok"];if(o.pay_status==="free")return["No charge","info"];if(o.status==="pay_wait")return["⏳ Unpaid","mute"];return["⏳ Unpaid","mute"]}
 function actions(o){const a=[],f=o.has_files;
-  if(o.status==="cash_wait")a.push(["✅ Cash Received — Print Now","cash","go cashbtn"]);
-  else if(o.status==="pay_wait")a.push(["💵 Took cash instead — Print","cash","warn"]);
-  else if(["wa_wait","pay_choose"].includes(o.status))a.push(["💵 Cash Received — Print Now","cash","warn"]);
-  else if(["pending","error"].includes(o.status))a.push([o.status==="error"?"🔁 Retry Print":"🖨️ Approve & Print","approve","go"]);
-  if(f&&!["rejected"].includes(o.status))a.push(["👁️ Preview","preview",""]);
-  if(["printed","error"].includes(o.status)&&f)a.push(["🔄 Reprint","reprint",""]);
-  if(["wa_wait","pay_choose","pay_wait","cash_wait","pending","error","approved"].includes(o.status))a.push(["🗑️ Cancel","reject","red"]);
+  if(o.status==="cash_wait")a.push(["Cash Received — Print Now","cash","go cashbtn"]);
+  else if(o.status==="pay_wait")a.push(["Took cash instead — Print","cash","warn"]);
+  else if(["wa_wait","pay_choose"].includes(o.status))a.push(["Cash Received — Print Now","cash","warn"]);
+  else if(["pending","error"].includes(o.status))a.push([o.status==="error"?"Retry Print":"Approve & Print","approve","go"]);
+  if(f&&!["rejected"].includes(o.status))a.push(["Preview","preview",""]);
+  if(["printed","error"].includes(o.status)&&f)a.push(["Reprint","reprint",""]);
+  if(["wa_wait","pay_choose","pay_wait","cash_wait","pending","error","approved"].includes(o.status))a.push(["Cancel","reject","red"]);
   return a}
 const ago=ms=>{const s=Math.max(0,(Date.now()-ms)/1000);return s<60?"just now":s<3600?Math.floor(s/60)+" min ago":Math.floor(s/3600)+" h ago"};
-const P2P_TXT={online:["ok","⚡ P2P first priority · Receiver online","direct orders print before Web / WhatsApp / Telegram · no Cloudflare requests"],connecting:["warn","⏳ P2P Receiver: Connecting…",""],reconnecting:["warn","🔄 P2P Receiver: Reconnecting…",""],
-  offline:["bad","⛔ P2P Receiver: Offline","check the internet connection"],busy:["bad","⚠ P2P Receiver: ID in use","another counter (browser tab / other PC) already receives P2P files – close it"],
-  outdated:["bad","⚠ P2P Receiver: website out of date","deploy the new p2p-counter.js / counter.js to Cloudflare"],off:["","⚪ P2P Receiver: Off","turn it on in Printers & Rules"]};
+const P2P_TXT={online:["ok","P2P first priority · Receiver online","direct orders print before Web / WhatsApp / Telegram · no Cloudflare requests"],connecting:["warn","⏳ P2P Receiver: Connecting…",""],reconnecting:["warn","P2P Receiver: Reconnecting…",""],
+  offline:["bad","P2P Receiver: Offline","check the internet connection"],busy:["bad","P2P Receiver: ID in use","another counter (browser tab / other PC) already receives P2P files – close it"],
+  outdated:["bad","P2P Receiver: website out of date","deploy the new p2p-counter.js / counter.js to Cloudflare"],off:["","P2P Receiver: Off","turn it on in Printers & Rules"]};
 let p2pLoaded="";
 function syncStatus(){const el=$("statusStrip");if(!el)return;
   const conn={ok:["ok","● Agent live"],badkey:["bad","● Wrong Agent Key"],offline:["bad","● Agent offline"],paused:["warn","● Paused"]}[S.conn]||["warn","● Agent starting…"];
@@ -10274,9 +10301,9 @@ function renderQueue(){
   const bd=$("bdCash");bd.textContent=pend;bd.classList.toggle("hidden",!pend);
   setHtml($("filters"),"flt",clearBtn(q.filter(o=>FIN.includes(o.status)&&!cleared.has(o.id)).length)+FILTERS.map(([k,l])=>`<button class="fl ${filter===k?"on":""}" data-f="${k}">${l}${k==="cash"&&pend?` (${pend})`:""}</button>`).join(""));
   const list=q.filter(o=>!isHidden(o)).filter(o=>filter==="all"||(filter==="web"&&o.source==="web"&&!o.p2p)||(filter==="p2p"&&o.p2p)||(filter==="whatsapp"&&o.source==="whatsapp")||(filter==="telegram"&&o.source==="telegram")||(filter==="cash"&&o.status==="cash_wait")||(filter==="active"&&["approved","printing"].includes(o.status)));
-  if(!S.has_key)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>🔑</big>Enter your Agent key in ⚙ Settings to start.</div>`);
-  if(!list.length)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>${S.server_ok?"🌤️":"📡"}</big>${S.server_ok?"No print jobs here yet. New website, WhatsApp and cash orders appear instantly.":esc(S.server_err||"Connecting…")}</div>`);
-  setHtml($("jobs"),"jobs",list.map(o=>{const src=o.p2p?["⚡ P2P Direct","p2p"]:o.source==="whatsapp"?["💬 WhatsApp","wa"]:o.source==="telegram"?["✈️ Telegram","tg"]:o.source==="counter"?["🖥 Counter","ct"]:["🌐 Web","web"],sb=STAT[o.status]||[o.status,"mute"],pb=payBadge(o);
+  if(!S.has_key)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big></big>Enter your Agent key in Settings to start.</div>`);
+  if(!list.length)return setHtml($("jobs"),"jobs",`<div class="empty glass"><big>${S.server_ok?"":""}</big>${S.server_ok?"No print jobs here yet. New website, WhatsApp and cash orders appear instantly.":esc(S.server_err||"Connecting…")}</div>`);
+  setHtml($("jobs"),"jobs",list.map(o=>{const src=o.p2p?["P2P Direct","p2p"]:o.source==="whatsapp"?["WhatsApp","wa"]:o.source==="telegram"?["Telegram","tg"]:o.source==="counter"?["Counter","ct"]:["Web","web"],sb=STAT[o.status]||[o.status,"mute"],pb=payBadge(o);
     const ext=((o.file_name||"").split(".").pop()||"").toUpperCase().slice(0,4),kindT={passport:"PASSPORT",id:"ID CARD",photo:"PHOTO"}[o.kind]||"FILE";
     const thumbs=o.thumbs&&o.thumbs.length?o.thumbs:(o.thumb?[o.thumb]:[]),exts=o.file_exts||[ext];
     const cell=(t,i,more)=>`<span class="cell${more?" more":""}"${more?` data-more="+${o.file_count-3}"`:""}>${t?`<img src="${t}" alt="">`:`<span class="tile"><b>${esc(exts[i]||kindT)}</b>${kindT}</span>`}</span>`;
@@ -10286,30 +10313,30 @@ function renderQueue(){
       ${thumb}
       <div class="jh"><span class="src ${src[1]}">${src[0]}</span><div class="amt">${rs(o.amount)}</div></div>
       <div class="tok">${o.token?"#"+esc(o.token):esc(o.id)}</div>
-      <div class="who">${esc(o.name||"Customer")}${o.phone?" · 📞 +"+esc(o.phone.replace(/^\+/,"")):""} · 🕒 ${ago(o.created_at)}</div>
-      <div class="meta"><span class="b">${o.kind==="passport"?"🪪 "+(o.photos?o.photos+" photos · ":"")+(o.sheets||o.copies)+" sheet(s)":"📄 "+(o.pages||"–")+" pg × "+o.copies}</span>${o.file_count>1?`<span class="b">🗂 ${o.file_count} files</span>`:""}<span class="b ${o.color?"col":"bw"}">${o.color?"🌈 Color":"⚫ B&W"}</span><span class="b">${esc(o.paper)}</span><span class="b ${pb[1]}">${pb[0]}</span><span class="b ${sb[1]}">${o.status==="cash_wait"?"💵 Cash Pending: "+rs(o.amount):sb[0]}</span>${o.local&&!["approved","printing"].includes(o.status)?`<span class="b mute">${esc(o.local)}</span>`:""}${o.note?`<span class="b bad">${esc(o.note)}</span>`:""}</div>
+      <div class="who">${esc(o.name||"Customer")}${o.phone?" · +"+esc(o.phone.replace(/^\+/,"")):""} · ${ago(o.created_at)}</div>
+      <div class="meta"><span class="b">${o.kind==="passport"?""+(o.photos?o.photos+" photos · ":"")+(o.sheets||o.copies)+" sheet(s)":""+(o.pages||"–")+" pg × "+o.copies}</span>${o.file_count>1?`<span class="b">${o.file_count} files</span>`:""}<span class="b ${o.color?"col":"bw"}">${o.color?"Color":"B&W"}</span><span class="b">${esc(o.paper)}</span><span class="b ${pb[1]}">${pb[0]}</span><span class="b ${sb[1]}">${o.status==="cash_wait"?"Cash Pending: "+rs(o.amount):sb[0]}</span>${o.local&&!["approved","printing"].includes(o.status)?`<span class="b mute">${esc(o.local)}</span>`:""}${o.note?`<span class="b bad">${esc(o.note)}</span>`:""}</div>
       <div class="acts">${actions(o).map(([l,a,c])=>`<button class="btn ${c}" data-a="${a}" data-id="${esc(o.id)}" data-p2p="${o.p2p?1:0}">${l}</button>`).join("")}</div></div>`}).join(""));
 }
 $("jobs").onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;const id=b.dataset.id,a=b.dataset.a;
   if(a==="preview"){openViewer(id,b.dataset.p2p==="1");return}
   if(a==="reject"&&!confirm("Cancel this order and delete the file?"))return;
   const p2p=b.dataset.p2p==="1";b.disabled=true;const r=await call(p2p?"p2p_action":"order_action",id,a);
-  if(r&&r.ok===false){toast("⚠ "+(r.error||"Failed"));b.disabled=false}else toast({cash:"💵 Cash received – printing",approve:"🖨️ Sent to printer",reject:"Cancelled",reprint:"🔄 Reprint started"}[a])};
+  if(r&&r.ok===false){toast(""+(r.error||"Failed"));b.disabled=false}else toast({cash:"Cash received – printing",approve:"Sent to printer",reject:"Cancelled",reprint:"Reprint started"}[a])};
 function notifyNew(){
   const cur={};S.queue.forEach(o=>cur[o.id]=o.status);
   if(seen){let hit=null;S.queue.forEach(o=>{const was=seen[o.id];
-    if(was===undefined&&["wa_wait","pay_choose","cash_wait","pending","approved"].includes(o.status)&&o.source!=="counter")hit=hit||[o.p2p?"⚡ New P2P file":o.source==="whatsapp"?"💬 New WhatsApp file":o.source==="telegram"?"✈️ New Telegram file":"🌐 New print job",(o.name||"Customer")];
-    if(o.status==="cash_wait"&&was!==undefined&&was!=="cash_wait")hit=["💵 Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"];
-    if(o.status==="cash_wait"&&was===undefined)hit=["💵 Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"]});
+    if(was===undefined&&["wa_wait","pay_choose","cash_wait","pending","approved"].includes(o.status)&&o.source!=="counter")hit=hit||[o.p2p?"New P2P file":o.source==="whatsapp"?"New WhatsApp file":o.source==="telegram"?"New Telegram file":"New print job",(o.name||"Customer")];
+    if(o.status==="cash_wait"&&was!==undefined&&was!=="cash_wait")hit=["Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"];
+    if(o.status==="cash_wait"&&was===undefined)hit=["Cash Pending: "+rs(o.amount),"Token #"+o.token+" is waiting for you"]});
     if(hit){beep();popAlert(hit[0],hit[1])}}
   seen=cur}
 
 /* ---------- whatsapp tab ---------- */
-const WA_TXT={ready:["ok","🟢 Connected"],qr:["warn","🟡 Scan the QR code"],authenticated:["warn","🟡 Logging in…"],starting:["warn","🟡 Starting…"],disconnected:["bad","🔴 Disconnected – reconnecting"],error:["bad","🔴 Problem – see the log"],stopped:["bad","⚪ Stopped"],link:["warn","🟡 Not linked yet – QR coming"]};
+const WA_TXT={ready:["ok","Connected"],qr:["warn","Scan the QR code"],authenticated:["warn","Logging in…"],starting:["warn","Starting…"],disconnected:["bad","Disconnected – reconnecting"],error:["bad","Problem – see the log"],stopped:["bad","Stopped"],link:["warn","Not linked yet – QR coming"]};
 function renderWa(){
-  const w=S.wa,p=w.problem;let cls="bad",t="⚪ Stopped",sub="";
-  if(w.installing){cls="warn";t="🟡 Installing WhatsApp parts…";sub="This takes a few minutes. Keep the window open."}
-  else if(p){t={no_node:"🔴 Node.js is not installed",no_modules:"🔴 WhatsApp parts are not installed yet",no_script:"🔴 local-print-server.js is missing",no_key:"🔴 Enter the Agent key first"}[p];}
+  const w=S.wa,p=w.problem;let cls="bad",t="Stopped",sub="";
+  if(w.installing){cls="warn";t="Installing WhatsApp parts…";sub="This takes a few minutes. Keep the window open."}
+  else if(p){t={no_node:"Node.js is not installed",no_modules:"WhatsApp parts are not installed yet",no_script:"local-print-server.js is missing",no_key:"Enter the Agent key first"}[p];}
   else{const x=WA_TXT[w.state]||WA_TXT.stopped;cls=x[0];t=x[1];if(w.state==="ready")sub=w.number?"Connected: +"+w.number:"";if(w.state==="qr")sub="Open WhatsApp ▸ Linked devices ▸ Link a device"}
   $("waLed").className="led "+cls;$("waT").textContent=t;$("waS").textContent=sub;
   $("waDot").className="dot "+(w.state==="ready"?"ok":["qr","authenticated","starting","link"].includes(w.state)||w.installing?"warn":"bad");
@@ -10318,9 +10345,9 @@ function renderWa(){
     if(w.qr_img){const i=document.createElement("img");i.src=w.qr_img;i.width=260;i.height=260;d.appendChild(i)}else if(window.QRCode)new QRCode(d,{text:w.qr,width:260,height:260,correctLevel:QRCode.CorrectLevel.L});else d.textContent="QR library could not load (internet?)"}
   const pr=$("waProb");pr.classList.toggle("hidden",!p);
   if(p)pr.innerHTML={no_node:`<p>The WhatsApp bot needs <b>Node.js</b> (free).</p><button class="btn pri" data-w="node">⬇ Download Node.js</button>`,
-    no_modules:`<p>One-time setup: install the WhatsApp parts (needs internet and Google Chrome or Microsoft Edge on this PC).</p><button class="btn pri" data-w="install">📦 Install WhatsApp parts</button>`,
-    no_script:`<p>Put <b>local-print-server.js</b> and <b>package.json</b> in the same folder as this app.</p><button class="btn" data-w="folder">📂 Open app folder</button>`,no_key:`<p>Open ⚙ Settings and enter the Agent key.</p>`}[p]||"";
-  setHtml($("waBtns"),"wab",p?"":(w.running?`<button class="btn" data-w="reconnect">🔄 Reconnect</button><button class="btn red" data-w="logout">🚪 Logout / Unlink</button><button class="btn" data-w="stop">⏹ Stop</button>`:`<button class="btn go" data-w="start">▶ Start WhatsApp bot</button>`));
+    no_modules:`<p>One-time setup: install the WhatsApp parts (needs internet and Google Chrome or Microsoft Edge on this PC).</p><button class="btn pri" data-w="install">Install WhatsApp parts</button>`,
+    no_script:`<p>Put <b>local-print-server.js</b> and <b>package.json</b> in the same folder as this app.</p><button class="btn" data-w="folder">Open app folder</button>`,no_key:`<p>Open Settings and enter the Agent key.</p>`}[p]||"";
+  setHtml($("waBtns"),"wab",p?"":(w.running?`<button class="btn" data-w="reconnect">Reconnect</button><button class="btn red" data-w="logout">Logout / Unlink</button><button class="btn" data-w="stop">⏹ Stop</button>`:`<button class="btn go" data-w="start">▶ Start WhatsApp bot</button>`));
   renderWaLog();renderWaExtra()}
 /* ---------- whatsapp: coloured log, today's cards, shop switch, messages, daily report ---------- */
 let waLogFilter="all",waCfgInit=false;
@@ -10336,12 +10363,12 @@ function renderWaLog(){
   const rows=all.map((l,i)=>[l,i]).filter(([l,i])=>!(/WhatsApp connected \+\d+\s*$/.test(l)&&i!==last)).map(([l])=>[l,waCls(l)])
     .filter(([l,c])=>waLogFilter==="all"||(waLogFilter==="bad"&&c==="bad")||(waLogFilter==="msg"&&(c==="msg"||c==="warn")));
   const html=rows.map(([l,c])=>{const m=/^(\d\d:\d\d:\d\d) (.*)$/.exec(l);return`<div class="ll ${c}">${m?`<span class="lt">${m[1]}</span> ${esc(m[2])}`:esc(l)}</div>`}).join("");
-  setHtml(lg,"waLog",html||`<div class="ll dim">${waLogFilter==="bad"?"✅ No problems":"Nothing yet."}</div>`);if(end)lg.scrollTop=1e9;
+  setHtml(lg,"waLog",html||`<div class="ll dim">${waLogFilter==="bad"?"No problems":"Nothing yet."}</div>`);if(end)lg.scrollTop=1e9;
   document.querySelectorAll("#segLog button").forEach(b=>b.classList.toggle("on",b.dataset.lf===waLogFilter))}
 $("segLog").onclick=e=>{const b=e.target.closest("[data-lf]");if(b){waLogFilter=b.dataset.lf;renderWaLog()}};
 $("lgClear").onclick=()=>call("wa_log_clear");
 $("lgCopy").onclick=()=>{const ta=document.createElement("textarea");ta.value=window.plainText($("waLog"));ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();
-  try{document.execCommand("copy");toast("📋 Log copied")}catch(e){toast("Copy failed")}ta.remove()};
+  try{document.execCommand("copy");toast("Log copied")}catch(e){toast("Copy failed")}ta.remove()};
 function renderWaExtra(){
   const w=S.wa_cfg||{},t0=new Date().setHours(0,0,0,0),q=(S.queue||[]).filter(o=>o.source==="whatsapp"&&(o.created_at||0)>=t0);
   const sum=a=>a.reduce((s,o)=>s+(Number(o.amount)||0),0),paid=q.filter(o=>["approved","printing","printed"].includes(o.status)),cash=q.filter(o=>o.status==="cash_wait"),done=q.filter(o=>o.status==="printed");
@@ -10350,13 +10377,13 @@ function renderWaExtra(){
   setTxt($("wkCashS"),"wkCashS",cash.length?rs(sum(cash))+" to collect":"nothing pending");setTxt($("wkDoneS"),"wkDoneS",done.length?"handed to customers":"—");
   $("wkCashBox").classList.toggle("hot",cash.length>0);
   const closed=!!w.closed;$("swShop").classList.toggle("on",!closed);
-  setTxt($("shopT"),"shopT",closed?"🌙 Shop is closed":"🏪 Shop is open");
+  setTxt($("shopT"),"shopT",closed?"Shop is closed":"Shop is open");
   setTxt($("shopS"),"shopS",closed?"Customers who message get the automatic 'closed' reply (once per hour per customer). Running prints are not stopped.":"The bot is answering customers normally.");
   setTxt($("rLast"),"rLast",w.report_last?"Last report sent: "+w.report_last:"");
   if(S.wa_cfg&&!waCfgInit){waCfgInit=true;$("mClosed").value=w.msg_closed;$("mWelcome").value=w.msg_welcome;$("mPrice").value=w.msg_price;$("mReady").value=w.msg_ready;
     $("swRep").classList.toggle("on",!!w.report_on);$("rTime").value=w.report_time;$("rTo").value=w.report_to}}
 $("swShop").onclick=()=>call("wa_set_closed",!(S.wa_cfg&&S.wa_cfg.closed));
-$("mSave").onclick=async()=>{const r=await call("wa_save_msgs",{closed:$("mClosed").value,welcome:$("mWelcome").value,price:$("mPrice").value,ready:$("mReady").value});toast(r&&r.ok?"✔ Messages saved":"Could not save")};
+$("mSave").onclick=async()=>{const r=await call("wa_save_msgs",{closed:$("mClosed").value,welcome:$("mWelcome").value,price:$("mPrice").value,ready:$("mReady").value});toast(r&&r.ok?"Messages saved":"Could not save")};
 $("mReset").onclick=()=>{const w=S.wa_cfg||{};$("mClosed").value=w.default_closed||"";$("mWelcome").value="";$("mPrice").value=w.default_price||"";$("mReady").value="";toast("Default restored – press Save")};
 $("swRep").onclick=()=>$("swRep").classList.toggle("on");
 $("rSave").onclick=async()=>{const r=await call("wa_save_report",{on:$("swRep").classList.contains("on"),time:$("rTime").value,to:$("rTo").value});toast(r&&r.msg||"Could not save")};
@@ -10370,9 +10397,9 @@ const ROLES=[["bw","1","🖨","Document B&W","A4 black & white"],["color","2","�
 const PAPERS=["A4","A3","A5","letter","legal"],PAPERS_PP=["4x6","A4"],PAPERS_ID=["A4","4x6"];
 ROLES.forEach(([k,n,ic,t,sub])=>{const d=document.createElement("div");d.className="pc";
   const papers=k==="passport"?PAPERS_PP:k==="id"?PAPERS_ID:PAPERS;
-  const extra=k==="photo"?`<label><input type="radio" name="fit" value="contain"> Whole photo (no crop)</label><label><input type="radio" name="fit" value="cover"> Fill 4×6 (crop edges)</label><button class="mini" data-act="prefs">⚙ Photo quality…</button><button class="mini" data-act="queue">＋ Create photo queue</button>`
-   :k==="a3"?`<button class="mini" data-act="prefs">⚙ Printer preferences…</button>`
-   :`<div class="pl">Paper &amp; tray</div><div class="two"><select id="pap_${k}">${papers.map(p=>`<option>${p}</option>`).join("")}</select><input type="text" id="bin_${k}" placeholder="Tray" maxlength="2" title="Paper tray number (optional)"></div><button class="mini" data-act="prefs">${k==="passport"||k==="id"?"⚙ Photo quality…":"⚙ Printer preferences…"}</button>`;
+  const extra=k==="photo"?`<label><input type="radio" name="fit" value="contain"> Whole photo (no crop)</label><label><input type="radio" name="fit" value="cover"> Fill 4×6 (crop edges)</label><button class="mini" data-act="prefs">Photo quality…</button><button class="mini" data-act="queue">+ Create photo queue</button>`
+   :k==="a3"?`<button class="mini" data-act="prefs">Printer preferences…</button>`
+   :`<div class="pl">Paper &amp; tray</div><div class="two"><select id="pap_${k}">${papers.map(p=>`<option>${p}</option>`).join("")}</select><input type="text" id="bin_${k}" placeholder="Tray" maxlength="2" title="Paper tray number (optional)"></div><button class="mini" data-act="prefs">${k==="passport"||k==="id"?"Photo quality…":"Printer preferences…"}</button>`;
   const dup=(k==="photo"||k==="passport")?"":`<div class="dup"><label for="dup_${k}">Default print side — customer choice on the order wins</label><select id="dup_${k}"><option value="single">Single-Sided (1-Side)</option><option value="duplex">Duplex (Both Sides)</option></select></div>`;
   d.innerHTML=`<div class="ic">${ic}</div><h3>${t}<span class="autob hidden" id="auto_${k}">AUTO</span></h3><div class="sub">${sub}</div><div class="pl">Printer</div><select id="sel_${k}"></select><hr>${extra}${dup}<div class="pill" id="pill_${k}">Select a printer</div>`;
   $("grid").appendChild(d);d.querySelector("select").onchange=e=>call("set_role",k,e.target.value);
@@ -10386,7 +10413,7 @@ $("swKeep").onclick=()=>call("set_flag","keepfiles",!(S.flags&&S.flags.keepfiles
 $("swSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
 $("swP2p").onclick=()=>call("set_pref","p2p_receiver",S.prefs.p2p_receiver===false);
 $("segBot").onclick=e=>{const b=e.target.closest("[data-v]");if(b)call("set_flag","wabot",b.dataset.v)};
-$("bSave").onclick=async()=>{await call("save_all");toast("✔ Settings saved")};
+$("bSave").onclick=async()=>{await call("save_all");toast("Settings saved")};
 let wasSyncing=false;async function doSync(){const b=$("bSyncSide");if(b.disabled)return;b.disabled=true;b.classList.add("spin");b.lastChild.textContent=" Syncing…";const r=await call("sync_now");if(r&&r.syncing===false){b.disabled=false;b.classList.remove("spin");b.lastChild.textContent=" Sync Now"}}
 if($("bSync"))$("bSync").onclick=doSync;$("bSyncSide").onclick=doSync;
 $("bRef").onclick=async()=>{await call("refresh_printers");toast("Printer list refreshed")};
@@ -10419,7 +10446,7 @@ $("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$
 let toolsTimer=null,toolsPending=null;
 function renderTools(st){
   const busy=st.checking||st.installing;
-  $("toolsRecheck").disabled=!!busy;$("toolsRecheck").textContent=st.checking?"Checking…":"↻ Recheck";
+  $("toolsRecheck").disabled=!!busy;$("toolsRecheck").textContent=st.checking?"Checking…":"Recheck";
   if(!st.items||!st.items.length){$("toolsList").innerHTML='<div class="toolrow"><div class="tm"><b>Checking this PC…</b><p>Looking for every tool the agent needs.</p></div><span class="tstat chk">Checking</span></div>'}
   else $("toolsList").innerHTML=st.items.map(i=>{
     const installing=st.installing===i.id;
@@ -10449,12 +10476,12 @@ $("ov").onclick=e=>{if(e.target===$("ov"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
 $("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
-  const p=r&&r.pin;toast(p==="wrong"?"⚠ Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"✔ Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
+  const p=r&&r.pin;toast(p==="wrong"?"Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
 function render(){
-  if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"☀️":"🌙";$("bSound").textContent=S.prefs.sound?"🔔":"🔕";
+  if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").textContent=S.prefs.theme==="dark"?"":"";$("bSound").textContent=S.prefs.sound?"":"";
   const c=S.conn,m={ok:["● Agent live","Connected & ready","ok"],badkey:["● Wrong Agent Key","Open Settings and fix the key","bad"],offline:["● Offline","No internet / website unreachable","bad"],paused:["● Paused","Printing is on hold","warn"]}[c]||["● Starting…","Please wait",""];
-  $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync Now";if(wasSyncing&&!S.syncing)toast(S.sync_err?"⚠ Sync failed: "+S.sync_err:"✔ Synced — up to date");wasSyncing=!!S.syncing}
-  $("bPause").textContent=S.paused?"▶ Resume Printing":"⏸ Pause Printing";$("bPause").classList.toggle("on",S.paused);
+  $("chip").className="chip "+m[2];$("chipT").textContent=m[0];$("chipS").textContent=m[1];$("sync").textContent=S.syncing?"Syncing…":S.sync_text;{const b=$("bSyncSide");b.disabled=!!S.syncing;b.classList.toggle("spin",!!S.syncing);b.lastChild.textContent=S.syncing?" Syncing…":" Sync Now";if(wasSyncing&&!S.syncing)toast(S.sync_err?"Sync failed: "+S.sync_err:"Synced — up to date");wasSyncing=!!S.syncing}
+  $("bPause").textContent=S.paused?"Resume Printing":"Pause Printing";$("bPause").classList.toggle("on",S.paused);
   const cashN=S.queue.filter(o=>o.status==="cash_wait").length;$("bdCash").textContent=cashN;$("bdCash").classList.toggle("hidden",!cashN);
   $("waDot").className="dot "+(S.wa.state==="ready"?"ok":["qr","authenticated","starting","link"].includes(S.wa.state)||S.wa.installing?"warn":"bad");
   {const t=S.tg||{};$("tgDot").className="dot "+(!t.on?"hidden":t.state==="ready"?"ok":t.state==="badtoken"?"bad":"warn")}
@@ -10470,7 +10497,7 @@ let _wifiTick=0;async function wifiPoll(){if(document.hidden)return;if(typeof ta
 function wifiQueueHtml(q,kind){
   return (q||[]).map(it=>{
     const done=it.status==="complete",pct=done?100:(it.percent||0);
-    const st=done?"✅ Complete":it.status==="sending"?"Sending…":it.status==="receiving"?"Receiving…":
+    const st=done?"Complete":it.status==="sending"?"Sending…":it.status==="receiving"?"Receiving…":
       it.status==="queued"?"Queued":it.status==="paused"?"Paused - will resume":
       it.status==="rejected"?"Rejected":it.status==="failed"?"Failed":"";
     const bytes=kind==="send"?fmtSize(it.sent)+" / "+fmtSize(it.size):fmtSize(it.received)+" / "+fmtSize(it.size);
@@ -10485,7 +10512,7 @@ function renderWifi(w){
   $("bdWifi").classList.toggle("hidden",!(rcv.active||snd.active||pendReqs.length));
   $("bdWifi").textContent=pendReqs.length?String(pendReqs.length):"!";
   if(w.msg_seq&&w.msg_seq!==wifiMsgSeq){const first=wifiMsgSeq===0;wifiMsgSeq=w.msg_seq;
-    if(!first&&w.last_msg){const ok=w.last_msg.indexOf("✅ Complete")===0;toast(w.last_msg,ok);if(ok||w.last_msg.indexOf("wants to send")>=0)try{beep()}catch(e){}}}
+    if(!first&&w.last_msg){const ok=w.last_msg.indexOf("Complete")>=0;toast(w.last_msg,ok);if(ok||w.last_msg.indexOf("wants to send")>=0)try{beep()}catch(e){}}}
   if(tab!=="cyber"||$("cyWifi").classList.contains("hidden"))return;  /* v2.66 Wi-Fi is inside Cyber Tools (tab=cyber) - old tab==="wifi" guard made QR/devices/Accept never render */
   {const c=w.customer||{},sig=(c.url||"")+"|"+(c.qr_img?"img":"")+"|"+(c.error||"");
    if(sig!==custSig){custSig=sig;
@@ -10526,19 +10553,19 @@ function renderWifi(w){
   $("wifiSendBar").style.width=(sd.done?100:(sd.percent||0))+"%";
   $("wifiSendBar").classList.toggle("done",!!sd.done);
   $("wifiSendStatus").classList.toggle("hidden",!sd.done);
-  $("wifiSendStatus").textContent=sd.done?"✅ Complete — 100%":"";
+  $("wifiSendStatus").textContent=sd.done?"Complete — 100%":"";
   $("wifiSendMsg").textContent=sd.msg?((sd.file?sd.file+" · ":"")+(sd.done?100:(sd.percent||0))+"%"+(sd.size?" · "+fmtSize(sd.sent)+" / "+fmtSize(sd.size):"")+" — "+sd.msg):"";
   $("wifiSendQueue").innerHTML=wifiQueueHtml(w.send_queue,"send");
   $("wifiRecvBox").classList.toggle("hidden",!(rc.active||rc.msg||(w.recv_queue||[]).length));
   $("wifiRecvBar").style.width=(rc.done?100:(rc.percent||0))+"%";
   $("wifiRecvBar").classList.toggle("done",!!rc.done);
   $("wifiRecvStatus").classList.toggle("hidden",!rc.done);
-  $("wifiRecvStatus").textContent=rc.done?"✅ Complete — 100%":"";
+  $("wifiRecvStatus").textContent=rc.done?"Complete — 100%":"";
   $("wifiRecvMsg").textContent=rc.msg?((rc.done?100:(rc.percent||0))+"%"+(rc.size?" · "+fmtSize(rc.received)+" / "+fmtSize(rc.size):"")+" — "+rc.msg):"";
   $("wifiRecvQueue").innerHTML=wifiQueueHtml(w.recv_queue,"recv");
-  $("wifiLast").textContent=w.error?("⚠ "+w.error):(w.last_msg||"");
+  $("wifiLast").textContent=w.error?(""+w.error):(w.last_msg||"");
 }
-$("wifiDiscover").onclick=async()=>{if(wifiBusy||!A())return;wifiBusy=true;$("wifiDiscover").textContent="Searching…";try{renderWifi(await A().wifi_discover())}catch(e){}wifiBusy=false;$("wifiDiscover").textContent="↻ Discover devices"};
+$("wifiDiscover").onclick=async()=>{if(wifiBusy||!A())return;wifiBusy=true;$("wifiDiscover").textContent="Searching…";try{renderWifi(await A().wifi_discover())}catch(e){}wifiBusy=false;$("wifiDiscover").textContent="Discover devices"};
 $("wifiPick").onclick=async()=>{if(!A())return;try{wifiSig="";renderWifi(await A().wifi_pick_files())}catch(e){}};
 $("wifiSend").onclick=async()=>{if(!A()||!wifiSel)return;const p=wifiSel.split("|");try{const r=await A().wifi_send(p[0],+p[1]||47832);if(r&&r.msg)toast(r.msg);wifiPoll()}catch(e){}};
 $("custOpenFolder").onclick=async()=>{if(!A()||!A().wifi_open_customer_folder)return;try{const r=await A().wifi_open_customer_folder();if(r&&r.msg)toast(r.msg,!!r.ok)}catch(e){toast("Could not open folder")}};
@@ -10587,7 +10614,7 @@ function cyProgress(on,pct){const w=$("cyProgWrap"),b=$("cyProg");if(!w||!b)retu
   if(on){w.classList.remove("hidden");b.style.width=(pct||35)+"%";b.classList.toggle("cy-indet",!pct)}
   else{w.classList.add("hidden");b.classList.remove("cy-indet");b.style.width="0%"}}
 let cyCat="All",cyQuery="";
-const CY_CATS=["All","Daily","Photo & Card","PDF","Business","More","★ Favourites"];
+const CY_CATS=["All","Daily","Photo & Card","PDF","Business","More","Favourites"];
 function cyStore(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||"[]");localStorage.setItem(k,JSON.stringify(v))}catch(e){return[]}}
 function cyBuild(){
   if(cyBuilt){cyRenderGrid();return}cyBuilt=true;
@@ -10600,12 +10627,12 @@ function cyBuild(){
 function cyRenderGrid(){
   const favs=cyStore("cyFavs"),recent=cyStore("cyRecent");
   let list=CY_TOOLS.filter(t=>{
-    const catOk=cyCat==="All"||(cyCat==="★ Favourites"?favs.includes(t[0]):t[4]===cyCat);
+    const catOk=cyCat==="All"||(cyCat==="Favourites"?favs.includes(t[0]):t[4]===cyCat);
     const qOk=!cyQuery||(t[1]+" "+t[2]+" "+t[4]+" "+(t[7]||"")).toLowerCase().includes(cyQuery);
     return catOk&&qOk});
   list.sort((a,b)=>((favs.includes(b[0])-favs.includes(a[0]))||(recent.indexOf(a[0])<0?99:recent.indexOf(a[0]))-(recent.indexOf(b[0])<0?99:recent.indexOf(b[0]))));
   $("cyGrid").innerHTML=list.map(t=>
-    '<div class="cy-tile" role="button" tabindex="0" data-cy="'+t[0]+'" style="--g1:'+t[5]+';--g2:'+t[6]+'"><span class="ci">'+cyIcon(t[3])+'</span><span><b>'+esc(t[1])+'</b><small>'+esc(t[2])+'</small><span class="cy-catlab">'+esc(t[4])+'</span></span><button class="cy-fav'+(favs.includes(t[0])?" on":"")+'" data-fav="'+t[0]+'" title="Favourite">★</button></div>').join("");
+    '<div class="cy-tile" role="button" tabindex="0" data-cy="'+t[0]+'" style="--g1:'+t[5]+';--g2:'+t[6]+'"><span class="ci">'+cyIcon(t[3])+'</span><span><b>'+esc(t[1])+'</b><small>'+esc(t[2])+'</small><span class="cy-catlab">'+esc(t[4])+'</span></span><button class="cy-fav'+(favs.includes(t[0])?" on":"")+'" data-fav="'+t[0]+'" title="Favourite" aria-label="Favourite">★</button></div>').join("");
   $("cyNoResult").classList.toggle("hidden",!!list.length);
   document.querySelectorAll("[data-cy]").forEach(b=>{
     b.onclick=e=>{if(e.target.closest("[data-fav]"))return;cyOpen(b.dataset.cy)};
@@ -11110,7 +11137,7 @@ function cyBillForm(){
       +'<td><input type="number" data-bi="'+i+':qty" value="'+it.qty+'" min="0" step="any"></td>'
       +'<td><input type="number" data-bi="'+i+':rate" value="'+it.rate+'" min="0" step="any"></td>'
       +'<td><b>₹'+((+it.qty||0)*(+it.rate||0)).toFixed(2)+'</b></td>'
-      +'<td><button class="btn sm red" data-birm="'+i+'">✕</button></td></tr>').join("");
+      +'<td><button class="btn sm red" data-birm="'+i+'" aria-label="Remove item">×</button></td></tr>').join("");
     $("cyBillItems").querySelectorAll("[data-bi]").forEach(inp=>inp.oninput=()=>{
       const p=inp.dataset.bi.split(":"),it=items[+p[0]];
       it[p[1]]=p[1]==="name"?inp.value:+inp.value||0;
@@ -11342,7 +11369,7 @@ if(hdr)hdr.addEventListener("input",()=>{
 const cp=document.getElementById("ldCopy"),cl=document.getElementById("ldClear");
 if(cp)cp.onclick=async()=>{const t=document.getElementById("log").textContent;
   try{await navigator.clipboard.writeText(t)}catch(e){const ta=document.createElement("textarea");ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove()}
-  cp.textContent="Copied! ✓";setTimeout(()=>cp.textContent="Copy Log",1400)};
+  cp.textContent="Copied! ";setTimeout(()=>cp.textContent="Copy Log",1400)};
 if(cl)cl.onclick=()=>{window.__ldCleared=(typeof S!=="undefined"&&S&&S.log)?S.log.length:0;
   if(typeof call==="function")call("wa_log_clear");
   const lg=document.getElementById("log");if(lg)lg.textContent="Log cleared."};
