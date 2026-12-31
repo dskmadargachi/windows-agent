@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.85"
+APP_VERSION = "2.86"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -7589,6 +7589,28 @@ class Api:
                   "size": os.path.getsize(str(p))} for p in (paths or []) if p and os.path.isfile(str(p))]
         return {"ok": bool(files), "files": files}
 
+    def cyber_drop(self, name, b64):
+        """v2.86 drag-and-drop: the webview gives no real path for a dropped
+        file, so JS sends its bytes; save a copy and hand back its path."""
+        try:
+            import base64 as _b64
+            safe = os.path.basename(str(name or "dropped-file"))
+            safe = re.sub(r"[^A-Za-z0-9._ ()\[\]-]", "_", safe)[:120] or "dropped-file"
+            data = _b64.b64decode(str(b64 or ""), validate=False)
+            if not data:
+                return {"ok": False, "msg": "Dropped file was empty."}
+            if len(data) > 60 * 1024 * 1024:
+                return {"ok": False, "msg": "File is over 60 MB — use Choose file(s) for big files."}
+            folder = os.path.join(_cy_outdir(), "dropped")
+            os.makedirs(folder, exist_ok=True)
+            dest = _cy_unique(folder, safe)
+            with open(dest, "wb") as f:
+                f.write(data)
+            return {"ok": True, "file": {"path": dest, "name": os.path.basename(dest),
+                                         "size": len(data)}}
+        except Exception as e:
+            return {"ok": False, "msg": "Drop failed: " + str(e)[:140]}
+
     def cyber_start(self, tool, opts):
         return self._cyber().start(str(tool), opts if isinstance(opts, dict) else {})
 
@@ -9630,6 +9652,7 @@ html.paused .fade,html.paused .pulse{animation:none}
 .cy-f input,.cy-f select,.cy-f textarea{width:100%}
 .cy-check{display:flex;gap:9px;align-items:center;font-weight:650;font-size:13.5px;padding:10px 0}
 .cy-check input{width:19px;height:19px;accent-color:var(--orange)}
+.cy-files.cy-over{border-color:#ea580c!important;background:#fff7ed;box-shadow:0 0 0 3px rgba(234,88,12,.18)}[data-theme=dark] .cy-files.cy-over{background:#2a1a0c}.cy-drop-hint{display:flex;align-items:center;gap:8px;color:#c2410c;font-weight:750;font-size:13px;margin:2px 0 6px}.cy-drop-hint .vi{width:18px;height:18px}.cy-chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px}.cy-chain b{font-size:13px;margin-right:2px}
 .cy-files{border:1.5px dashed var(--line);border-radius:14px;padding:13px 15px;margin-bottom:12px;background:var(--card2)}
 .cy-files .fn{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;padding:4px 0;word-break:break-all}
 .cy-files .fn small{color:var(--mute);white-space:nowrap}
@@ -11151,9 +11174,9 @@ function cyRenderGrid(){
 }
 function cyHome(){cyTool=null;$("cyWork").classList.add("hidden");$("cyWifi").classList.add("hidden");$("cyHome").classList.remove("hidden");if(cyPoll){clearInterval(cyPoll);cyPoll=null}cyRenderGrid();window.scrollTo({top:0})}
 function cyFileBox(key,label,multiple,hint){
-  return '<div class="cy-files"><div class="row" style="justify-content:space-between"><b>'+esc(label)+'</b>'+
+  return '<div class="cy-files" data-dropkey="'+key+'" data-dropmulti="'+(multiple?1:0)+'"><div class="row" style="justify-content:space-between"><b>'+esc(label)+'</b>'+
     '<button class="btn sm" data-pick="'+key+'" data-multi="'+(multiple?1:0)+'">Choose file'+(multiple?"(s)":"")+'</button></div>'+
-    (hint?'<p class="hint">'+esc(hint)+'</p>':"")+'<div id="cyFiles_'+key+'"><p class="hint">No file chosen yet.</p></div></div>';
+    '<p class="cy-drop-hint">'+cyIcon("down")+'Drag &amp; drop file'+(multiple?"s":"")+' here — or Choose</p>'+(hint?'<p class="hint">'+esc(hint)+'</p>':"")+'<div id="cyFiles_'+key+'"><p class="hint">No file chosen yet.</p></div></div>';
 }
 function cyRenderFiles(key){
   const el=$("cyFiles_"+key);if(!el)return;
@@ -11255,14 +11278,20 @@ function cyRenderOutputs(){
   const folder=cyOutputs[0].path.replace(/\\[^\\]*$/,"");
   $("cyOutputs").innerHTML=
     '<div class="cy-row" style="margin-top:14px"><b>Result — saved in '+esc(folder)+'</b><span class="sp" style="flex:1"></span>'+
-    (cyOutputs.length>1?'<button class="btn sm pri" id="cySaveAll">Save all…</button>':"")+
+    (cyOutputs.length>1?'<button class="btn sm pri" id="cySaveAll">⬇ Download all…</button>':"")+
     '<button class="btn sm" id="cyOutFolder">Open folder</button></div>'+
     cyOutputs.map((o,i)=>
     '<div class="cy-out"><b>'+esc(o.name)+'</b><small>'+Math.max(1,Math.round(o.size/1024))+' KB</small><span class="sp"></span>'+
     '<button class="btn sm" data-preview="'+i+'">Preview</button>'+
     '<button class="btn sm" data-open="'+i+'">Open</button>'+
-    '<button class="btn sm pri" data-save="'+i+'">Save as…</button>'+
+    '<button class="btn sm pri" data-save="'+i+'">⬇ Download / Save as…</button>'+
     '<button class="btn sm" data-print="'+i+'">Print</button></div>').join("");
+  if(cyOutputs.some(o=>/\.(pdf|jpe?g|png|webp)$/i.test(o.name))){
+    const chain=document.createElement("div");chain.className="cy-chain";
+    chain.innerHTML="<b>Use this result in next tool (no re-upload):</b>"+CY_CHAIN.filter(c=>c[0]!==cyTool).map(c=>'<button class="btn sm" data-chain="'+c[0]+'">'+c[1]+" →</button>").join("");
+    $("cyOutputs").appendChild(chain);
+    chain.querySelectorAll("[data-chain]").forEach(b=>b.onclick=()=>cyChainTo(b.dataset.chain));
+  }
   $("cyOutputs").querySelectorAll("[data-preview]").forEach(b=>b.onclick=()=>cyPreviewFile(cyOutputs[+b.dataset.preview].path));
   $("cyOutputs").querySelectorAll("[data-open]").forEach(b=>b.onclick=async()=>{
     const o=cyOutputs[+b.dataset.open];if(A()&&A().cyber_open)await A().cyber_open(o.path)});
@@ -11326,6 +11355,41 @@ async function cyPhotoPreview(key,prefix){
   const r=await A().cyber_photo_preview(path,cyAdjustOpts(prefix));
   if(r&&r.ok){$("cyPreview").src=r.preview;$("cyStageWrap").classList.remove("hidden");$("cyOverlay").innerHTML="";cySay("Preview with rotate/crop — adjust and preview again, or make the sheet.")}
   else cySay((r&&r.msg)||"Preview failed.");
+}
+
+/* v2.86 Stirling-style: drag & drop into any file box + send result to next tool */
+function cyBindDrops(){
+  document.querySelectorAll("[data-dropkey]").forEach(box=>{
+    if(box.dataset.dropBound)return;box.dataset.dropBound="1";
+    ["dragenter","dragover"].forEach(ev=>box.addEventListener(ev,e=>{e.preventDefault();e.stopPropagation();box.classList.add("cy-over")}));
+    ["dragleave","drop"].forEach(ev=>box.addEventListener(ev,e=>{e.preventDefault();e.stopPropagation();box.classList.remove("cy-over")}));
+    box.addEventListener("drop",async e=>{
+      const key=box.dataset.dropkey,multi=box.dataset.dropmulti==="1";
+      const files=[...(e.dataTransfer?e.dataTransfer.files:[])];
+      if(!files.length)return;
+      if(!A()||!A().cyber_drop){cySay("Drag & drop is not available in this build — use Choose file(s).");return}
+      cySay("Adding dropped file(s)…");cyProgress(true);
+      const added=[];
+      for(const f of (multi?files:files.slice(0,1))){
+        if(f.size>60*1024*1024){cySay(f.name+" is over 60 MB — use Choose file(s) for big files.");continue}
+        const b64=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(",")[1]||"");r.onerror=()=>res("");r.readAsDataURL(f)});
+        const r=await A().cyber_drop(f.name,b64);
+        if(r&&r.ok&&r.file)added.push(r.file);else cySay((r&&r.msg)||"Drop failed.");
+      }
+      cyProgress(false);
+      if(added.length){cyFiles[key]=(multi?(cyFiles[key]||[]):[]).concat(added);cyRenderFiles(key);cyAfterPick(key);
+        cySay(added.length+" file(s) added — check Preview, then run the tool.")}
+    });
+  });
+}
+const CY_CHAIN=[["compress","Compress"],["merge","Merge"],["pdfsplit","Split"],["pdfrotate","Rotate"],["convert","Convert"],["watermark","Watermark"],["pdflock","Lock / Unlock"],["portalpdf","Portal PDF"],["miniprint","Mini Print"],["print","Print"]];
+function cyChainTo(tool){
+  const outs=cyOutputs.filter(o=>/\.(pdf|jpe?g|png|webp)$/i.test(o.name));
+  if(!outs.length)return;
+  cyOpen(tool);
+  cyFiles["files"]=outs.map(o=>({path:o.path,name:o.name,size:o.size}));
+  cyRenderFiles("files");cyAfterPick("files");
+  cySay("Result file carried here — no need to choose it again. Check Preview, set options, run.");
 }
 function cyForm(tool){
   const F=$("cyForm");let h="";
@@ -11550,7 +11614,7 @@ function cyForm(tool){
       {label:"■ Stop & save",cls:"go",fn:async()=>{const r=await A().cyber_record_stop();cySay((r&&r.msg)||"");
         if(r&&r.outputs){cyOutputs=r.outputs;cyRenderOutputs();$("cyPrintRow").classList.remove("hidden");cyPrinterOptions($("cyPrinter"))}}}]);
   }
-  F.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>cyPick(b.dataset.pick,b.dataset.multi==="1"));
+  F.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>cyPick(b.dataset.pick,b.dataset.multi==="1"));cyBindDrops();
 }
 let cyHideAreas=[];
 function cyRenderHide(){
