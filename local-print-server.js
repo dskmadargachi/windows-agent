@@ -699,16 +699,24 @@ function batchFallbackText(n, failed) {
 }
 // Dedupe ONLY the same send (same message id, thumbnail/full twin): keep the
 // larger copy. Similar-looking different photos and later resends always count.
+// V2.88 HD dual upload: WhatsApp sends an HD photo as standard copy + HD copy
+// under DIFFERENT message ids, the HD copy linked by hdParentId (see
+// wa-baileys.js). Keying on hdParentId || msgId collapses the pair into ONE
+// file - the larger (HD) copy is kept for print quality, and the merged item
+// carries the parent msgId so the website claim/count also sees one file.
+// A normal photo has no hdParentId and is untouched; an intentional resend
+// has a fresh id and no HD link, so it still counts as a new print.
 function dedupeBatchItems(items) {
   const keep = [], byId = new Map();
   for (const it of items) {
-    const id = it.msgId || '';
+    const id = it.hdParentId || it.msgId || '';
     if (id && byId.has(id)) {
       const i = byId.get(id);
       const size = (x) => (x.parts || []).reduce((a, q) => a + ((q.buf && q.buf.length) || 0), 0);
-      if (size(it) > size(keep[i])) keep[i] = it;
-      log('♻️ same-message twin merged at intake (kept larger copy)');
-    } else { if (id) byId.set(id, keep.length); keep.push(it); }
+      if (size(it) > size(keep[i])) keep[i] = { ...it, msgId: id };
+      else keep[i] = { ...keep[i], msgId: id };
+      log(it.hdParentId || keep[i].hdParentId ? '♻️ HD photo: standard+HD copies merged into one (kept larger)' : '♻️ same-message twin merged at intake (kept larger copy)');
+    } else { if (id) byId.set(id, keep.length); keep.push(id && it.hdParentId ? { ...it, msgId: id } : it); }
   }
   return keep;
 }
@@ -1073,7 +1081,7 @@ async function onMessage(msg) {
     }
   }
   if (isMedia && parts.length) {   // V2.73 into the batch: one count + one options message for the whole burst
-    waBatch.add(msg.from, msg._seq, { msg, msgId: (msg._key && msg._key.id) || '', number, name, text, parts });
+    waBatch.add(msg.from, msg._seq, { msg, msgId: (msg._key && msg._key.id) || '', hdParentId: msg.hdParentId || '', number, name, text, parts });
     return;
   }
   if (!isMedia && parts.length) {   // unlocked password PDF(s): same one-count batch, flushed now

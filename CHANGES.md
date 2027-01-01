@@ -1,5 +1,13 @@
 # Windows Agent changes
 
+## v2.88 (2027-01-01) — WhatsApp HD photo counted twice: fixed
+- A photo sent with WhatsApp's HD toggle arrives as two messages (standard
+  copy + HD copy, different message ids, HD linked by messageAssociation
+  HD_IMAGE_DUAL_UPLOAD). Both were counted, so one HD photo showed as 2.
+- Now the pair merges into ONE file in the batch, keeping the larger HD
+  copy for print quality. Normal photos unchanged; an intentional resend
+  still counts as a new print. Album photos still count separately.
+
 ## v2.87 (2027-01-01) — WhatsApp photo preview toggle (default OFF)
 - Settings: "Send photo preview to customer before payment" checkbox, default OFF.
   Off = customer gets no preview/confirm step, size goes straight to payment.

@@ -42,6 +42,28 @@ function isFreshAppend(ts, nowMs) {   // Baileys timestamp: seconds (number or L
   const age = ((nowMs || Date.now()) / 1000) - sec;
   return age >= -300 && age <= 900;
 }
+// V2.88 HD dual upload: a photo sent with WhatsApp's HD toggle arrives as TWO
+// messages with different ids - the standard copy first, then the HD copy
+// linked to it by messageContextInfo.messageAssociation
+// (associationType HD_IMAGE_DUAL_UPLOAD=10 / HD_VIDEO_DUAL_UPLOAD=5 /
+// HEVC_VIDEO_DUAL_UPLOAD=19 / STREAMED_HD_VIDEO_DUAL_UPLOAD=22,
+// parentMessageKey = the standard copy), sometimes wrapped in
+// associatedChildMessage. Counting both made one HD photo count as 2.
+// hdParentId = the standard copy's message id for such a copy, else ''.
+// Album children (MEDIA_ALBUM=1) are separate photos and never match.
+const HD_ASSOC_TYPES = new Set([5, 10, 19, 22, 'HD_VIDEO_DUAL_UPLOAD', 'HD_IMAGE_DUAL_UPLOAD', 'HEVC_VIDEO_DUAL_UPLOAD', 'STREAMED_HD_VIDEO_DUAL_UPLOAD', 'ORIGINAL_IMAGE_DUAL_UPLOAD', 'ORIGINAL_VIDEO_DUAL_UPLOAD']);
+function hdParentIdOf(raw, normalized) {
+  try {
+    const spots = [normalized, raw,
+      raw && raw.associatedChildMessage && raw.associatedChildMessage.message,
+      normalized && normalized.associatedChildMessage && normalized.associatedChildMessage.message];
+    for (const s of spots) {
+      const a = s && s.messageContextInfo && s.messageContextInfo.messageAssociation;
+      if (a && HD_ASSOC_TYPES.has(a.associationType) && a.parentMessageKey && a.parentMessageKey.id) return String(a.parentMessageKey.id);
+    }
+  } catch {}
+  return '';
+}
 const digitsOf = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
 const fromJid = (jid) => String(jid || '').replace(/@s\.whatsapp\.net$/, '@c.us');                // Baileys -> the id style the bot already knows
 const toJid = (id) => { id = String(id || ''); if (/@c\.us$/.test(id)) return id.replace(/@c\.us$/, '@s.whatsapp.net'); return id.includes('@') ? id : digitsOf(id) + '@s.whatsapp.net'; };
@@ -124,7 +146,11 @@ class BaileysClient extends EventEmitter {
     if (id) { if (this._seen.has(id)) return null; this._seen.add(id); if (this._seen.size > 300) this._seen.delete(this._seen.values().next().value); }
     const jid = m.key.remoteJid || '';
     const alt = m.key.remoteJidAlt || m.key.senderPn || '';                                         // the phone jid when the chat id is a privacy "@lid"
-    const c = B.normalizeMessageContent(m.message) || {};
+    let c = B.normalizeMessageContent(m.message) || {};
+    if (!c.imageMessage && !c.documentMessage && c.associatedChildMessage && c.associatedChildMessage.message) {
+      c = B.normalizeMessageContent(c.associatedChildMessage.message) || c;   // V2.88 HD/album child wrapper
+    }
+    const hdParentId = hdParentIdOf(m.message, c);
     let type = 'unknown', body = '', media = null;
     if (c.conversation != null) { type = 'chat'; body = c.conversation; }
     else if (c.extendedTextMessage) { type = 'chat'; body = c.extendedTextMessage.text || ''; }
@@ -133,7 +159,7 @@ class BaileysClient extends EventEmitter {
     else if (c.audioMessage) { type = 'audio'; media = c.audioMessage; }   // v2.26 voice note (ptt) / audio -> Gemini help
     const self = this;
     return {
-      from: fromJid(jid), _key: m.key, fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media, ptt: !!(media && media.ptt), seconds: (media && media.seconds) || 0, mimetype: (media && media.mimetype) || '',
+      from: fromJid(jid), _key: m.key, hdParentId, fromMe: !!m.key.fromMe, isStatus: jid === 'status@broadcast', type, body, hasMedia: !!media, ptt: !!(media && media.ptt), seconds: (media && media.seconds) || 0, mimetype: (media && media.mimetype) || '',
       async getContact() {
         let number = '';
         if (/@s\.whatsapp\.net$/.test(jid)) number = digitsOf(jid);
@@ -215,4 +241,4 @@ class BaileysClient extends EventEmitter {
   }
 }
 
-module.exports = { BaileysClient, MessageMedia, isFreshAppend };
+module.exports = { BaileysClient, MessageMedia, isFreshAppend, hdParentIdOf };
