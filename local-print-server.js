@@ -325,14 +325,14 @@ async function postStatusInner(state, qr) {
   // with token is ever sent; anything else becomes null.
   const wifiSend = /^http:\/\/(?:192\.168|10|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:\d{2,5}\/\?t=[A-Za-z0-9_-]+$/.test(WS.wifi_send || '') ? WS.wifi_send : null;
   const send = async () => {
-    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default', agent: 'windows', bot_on: true, wifi_send: wifiSend }, timeout: 10000 });
+    const r = await api('POST', 'agent/wa/status', { json: { state, qr: qr || '', number: waNumber, printer: CFG.printer || 'default', agent: 'windows', bot_on: true, wifi_send: wifiSend, preview_on: WS.preview_on === true }, timeout: 10000 });
     if (!r.ok) throw new Error('website HTTP ' + r.status);
     await handleRestartCommand(await r.json().catch(() => null));
     // v2.30 auto-coordination: tell the website the PC bot is on, so the Android
     // bot stands by (and auto-starts when this PC goes offline). Non-fatal: an
     // old website without agent/presence (404) must not break the heartbeat.
     try {
-      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.76', wifi_send: wifiSend }, timeout: 10000 });
+      const pr = await api('POST', 'agent/presence', { json: { agent: 'windows', bot_on: true, wa_state: state, version: '2.87', wifi_send: wifiSend, preview_on: WS.preview_on === true }, timeout: 10000 });
       if (pr.ok) {
         const p = await pr.json().catch(() => null);
         const phoneBotOn = !!(p && p.android && p.android.online && p.android.bot_on);

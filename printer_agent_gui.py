@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.86"
+APP_VERSION = "2.87"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -58,7 +58,7 @@ ROLES = [  # key, title shown in the app — one saved profile per job type, app
 ROLE_TITLE = dict(ROLES)
 DEFAULTS = {"site": "https://rajeshshop.in", "key": "", "auto": True, "poll": 5,
             "roles": {"bw": "", "color": "", "photo": "", "passport": "", "id": "", "a3": ""}, "profiles_auto": {}, "startup": True, "startup_init": False, "tray_hint": False, "photo_fit": "contain", "open_counter": False,
-            "sound": True, "theme": "light", "wa_auto": True, "paper_bw": "A4", "paper_color": "A4", "paper_passport": "4x6", "paper_id": "A4", "bin_bw": "", "bin_color": "", "bin_passport": "", "bin_id": "", "copies_mode": "loop", "passport_bg": "white", "removebg_key": "",
+            "sound": True, "theme": "light", "wa_auto": True, "preview_on": False, "paper_bw": "A4", "paper_color": "A4", "paper_passport": "4x6", "paper_id": "A4", "bin_bw": "", "bin_color": "", "bin_passport": "", "bin_id": "", "copies_mode": "loop", "passport_bg": "white", "removebg_key": "",
             "duplex_bw": "single", "duplex_color": "single", "duplex_a3": "single", "duplex_passport": "single", "duplex_id": "single", "p2p_receiver": True,
             "wa_closed": False, "wa_msg_closed": "", "wa_msg_welcome": "", "wa_msg_price": "", "wa_msg_ready": "",
             "wa_report_on": False, "wa_report_time": "21:30", "wa_report_to": "", "wa_report_last": "",
@@ -2327,7 +2327,7 @@ def wa_payload(cfg, prices, shop):
     def fill(t): return re.sub(r"\{(\w+)\}", lambda m: vals.get(m.group(1), m.group(0)), str(t or ""))
     price = fill(cfg.get("wa_msg_price") or DEFAULT_PRICE_MSG)
     if re.search(r"\{(bw|color|passport|photo)\}", price): price = ""      # prices not loaded yet -> the website answers instead
-    return {"closed": bool(cfg.get("wa_closed")), "msgClosed": fill(cfg.get("wa_msg_closed") or DEFAULT_CLOSED_MSG),
+    return {"preview_on": bool(cfg.get("preview_on")), "closed": bool(cfg.get("wa_closed")), "msgClosed": fill(cfg.get("wa_msg_closed") or DEFAULT_CLOSED_MSG),
             "welcome": fill(cfg.get("wa_msg_welcome")), "price": price, "ready": fill(cfg.get("wa_msg_ready"))}
 
 
@@ -2772,7 +2772,7 @@ class WebState:
 
 
 ORDER_ACTIONS = {"approve": "approve", "cash": "cash-approve", "reject": "reject", "reprint": "reprint"}
-PREFS = {"sound": bool, "theme": ("light", "dark"), "wa_auto": bool,
+PREFS = {"sound": bool, "theme": ("light", "dark"), "wa_auto": bool, "preview_on": bool,
          "paper_bw": ("A4", "A3", "A5", "letter", "legal"), "paper_color": ("A4", "A3", "A5", "letter", "legal"),
          "paper_passport": ("4x6", "A4"), "paper_id": ("A4", "4x6"),
          "bin_bw": str, "bin_color": str, "bin_passport": str, "bin_id": str,
@@ -7992,6 +7992,7 @@ class Api:
         c["site"] = site or c["site"]; c["key"] = (d.get("key") or "").strip()
         c["open_counter"] = bool(d.get("open_counter"))
         c["wa_auto"] = bool(d.get("wa_auto", c.get("wa_auto", True)))
+        c["preview_on"] = bool(d.get("preview_on", c.get("preview_on", False)))   # V12.51 preview toggle, default OFF
         want = bool(d.get("startup"))
         if want != c["startup"]:
             c["startup"] = want
@@ -8006,7 +8007,7 @@ class Api:
         if gem_new != gem_old:
             try: write_config_env("GEMINI_API_KEY", gem_new); self._st.log("Gemini AI help key " + ("saved." if gem_new else "removed - AI help off."))
             except Exception as e: self._st.log(f"Could not save Gemini key: {e}")
-        save_cfg(c); self._agent.shop = ""; self._agent.wake.set(); self._mirror.wake.set(); self._st.log("Connection saved.")
+        save_cfg(c); self._wa.push_cfg(); self._agent.shop = ""; self._agent.wake.set(); self._mirror.wake.set(); self._st.log("Connection saved.")
         if ((c["site"], c["key"]) != old or gem_new != gem_old or ocr_new != ocr_old) and self._wa.running():
             threading.Thread(target=self._wa.reconnect, daemon=True).start()
         elif c["wa_auto"] and c["key"] and not self._wa.running() and self._wa.problem() is None:
@@ -10561,6 +10562,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   <label class="l">Gemini AI key (optional - WhatsApp/Telegram help answers; free from aistudio.google.com/apikey)</label><input type="password" id="fGemini" placeholder="Leave empty to keep AI help off">
   <label class="l">Certificate OCR mode</label><select id="fOcrMode"><option value="auto">Auto - Gemini first, local OCR fallback</option><option value="gemini">Gemini only</option><option value="local">Local only - secure, nothing leaves this PC</option></select>
   <label class="chk"><input type="checkbox" id="fWa"> Start the WhatsApp bot automatically with this app</label>
+  <label class="chk"><input type="checkbox" id="fPreview"> Send photo preview to customer before payment (default OFF)</label>
   <label class="chk"><input type="checkbox" id="fOpen"> Show the Counter tab when the agent starts</label>
   <label class="chk"><input type="checkbox" id="fStart"> Start automatically with Windows (Auto-Startup)</label>
   <div class="row" style="justify-content:space-between;margin-top:16px"><button class="btn red" id="fQuit" title="Stops printing and the WhatsApp bot"><svg class="vi"><use href="#i-power"/></svg> Quit Agent Completely</button><span class="row"><button class="btn" id="fCancel">Cancel</button><button class="btn pri" id="fSaveBtn">Save</button></span></div>
@@ -10974,7 +10976,7 @@ function renderRules(){
 /* ---------- header / theme / settings ---------- */
 $("bTheme").onclick=()=>call("set_pref","theme",S.prefs.theme==="dark"?"light":"dark");
 $("bSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
-$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOcrMode").value=S.ocr_mode||"auto";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;openSettings("conn")};
+$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOcrMode").value=S.ocr_mode||"auto";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;$("fPreview").checked=S.prefs.preview_on===true;openSettings("conn")};
 /* ---------- Tools / Dependencies check (v2.1) ---------- */
 let toolsTimer=null,toolsPending=null;
 function renderTools(st){
@@ -11008,7 +11010,7 @@ $("toolsClose").onclick=()=>{$("ov").classList.add("hidden");if(toolsTimer){clea
 $("ov").onclick=e=>{if(e.target===$("ov"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
-$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
+$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked,preview_on:$("fPreview").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
   const p=r&&r.pin;toast(p==="wrong"?"Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
 function render(){
   if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").innerHTML='<svg class="vi"><use href="#i-'+(S.prefs.theme==="dark"?"sun":"moon")+'"/></svg>';$("bSound").innerHTML='<svg class="vi"><use href="#i-'+(S.prefs.sound?"bell":"bellx")+'"/></svg>';

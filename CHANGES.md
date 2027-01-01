@@ -1,5 +1,12 @@
 # Windows Agent changes
 
+## v2.87 (2027-01-01) — WhatsApp photo preview toggle (default OFF)
+- Settings: "Send photo preview to customer before payment" checkbox, default OFF.
+  Off = customer gets no preview/confirm step, size goes straight to payment.
+  Rajesh can turn it ON; the toggle rides the presence heartbeat (preview_on)
+  and the website (V12.51) only then asks for a preview.
+- Passport sizes: background auto-removed, no option. Full photo: original kept.
+
 ## v2.84 (2026-12-31) — pikepdf/qpdf PDF engine + missing buttons + passport print fix + Joint/Rotate/Crop
 - New fast/light PDF engine inside the EXE: pikepdf (MPL-2.0, wraps qpdf;
   official PyPI wheel ~3.9 MB; lxml excluded to stay light). Same tool
