@@ -1,5 +1,11 @@
 # Windows Agent changes
 
+## v2.90 (2027-01-02) — borderless printer exact size
+- Rajesh printer is borderless: when driver reports hard margin 0,
+  sheet prints at exact full-page size, no extra 0.08in safe inset
+  (was shrinking sheet to ~96%, boxes smaller than nominal).
+  Safe inset now applies only when a real hard margin exists.
+
 ## v2.89 (2027-01-02) — passport: background people cleared, batch, default 12 sheet one-click Print
 - Background removal now keeps ONLY the main subject: OpenCV GrabCut
   inside the rembg alpha (main face/hair/torso sure-FG; other faces,

@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.89"
+APP_VERSION = "2.90"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -709,8 +709,11 @@ public static class PhotoPrinter
                 // unprintable hard margin. Fit inside the printable area
                 // (page inset by the hard margins, min 0.08in safety), so
                 // outer passport photos / sheet edges are never clipped.
-                double safeX = Math.Max((double)e.PageSettings.HardMarginX, 8.0);
-                double safeY = Math.Max((double)e.PageSettings.HardMarginY, 8.0);
+                // v2.90 borderless: hard margin 0 = borderless printer, print
+                // at exact full-page size with NO extra inset/shrink. Safe
+                // inset applies only when a real hard margin exists.
+                double safeX = (double)e.PageSettings.HardMarginX;
+                double safeY = (double)e.PageSettings.HardMarginY;
                 // v2.89: origin was already translated by -hardMargin, so dst must
                 // add it back or the sheet starts at paper edge 0 and the
                 // outer row is clipped / boxes print smaller than nominal.
