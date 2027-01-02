@@ -47,7 +47,7 @@ def normalize_size(v):
 
 SHEET_W, SHEET_H = 1800, 1200                # 6 x 4 in; the photo printer path turns the sheet to match the 4x6 paper
 MARGIN = 30                                  # white margin around the grid of photos (px)
-GAP = 24                                     # cutting gap between photos (px)
+GAP = 12                                     # v2.89: 1mm cutting gap; grid gets a real printer-safe margin, box size unchanged
 BORDER = 2                                   # thin border around every photo (px)
 BG = {"white": (255, 255, 255), "blue": (214, 232, 250)}
 # The dashed guide oval (same as the website's passport maker): the FACE always sits inside it.
@@ -129,16 +129,16 @@ def _ensure_rembg(log=_noop, install=True):
 
     def has():
         try:
-            r = subprocess.run(_py_cmd(py) + ["-c", "import rembg, onnxruntime"], capture_output=True, timeout=60, creationflags=_cflags(), env=_clean_env())
+            r = subprocess.run(_py_cmd(py) + ["-c", "import rembg, onnxruntime, cv2"], capture_output=True, timeout=60, creationflags=_cflags(), env=_clean_env())
             return r.returncode == 0
         except Exception:
             return False
     if has():
         return ("ext", py) if getattr(sys, "frozen", False) else "inproc"
     if install:
-        log("   installing rembg (one time, needs internet, a few minutes)...")
+        log("   installing rembg + face finder (one time, needs internet, a few minutes)...")
         try:
-            r = subprocess.run(_py_cmd(py) + ["-m", "pip", "install", "--upgrade", "rembg", "onnxruntime", "pillow"], capture_output=True, text=True, timeout=1500, creationflags=_cflags(), env=_clean_env())
+            r = subprocess.run(_py_cmd(py) + ["-m", "pip", "install", "--upgrade", "rembg", "onnxruntime", "pillow", "opencv-python-headless<5"], capture_output=True, text=True, timeout=1500, creationflags=_cflags(), env=_clean_env())
             if r.returncode != 0:
                 log("   rembg install failed: " + (r.stderr or r.stdout).strip()[-200:])
         except Exception as e:
@@ -167,7 +167,7 @@ def _removebg_api(png_bytes, key):
         return r.read()
 
 
-def remove_background(img, log=_noop, removebg_key=""):
+def _remove_background_raw(img, log=_noop, removebg_key=""):
     """-> (RGBA image with transparent background, method) ; method 'none' when nothing worked (the original photo is returned)."""
     from PIL import Image
     src = img.convert("RGB")
@@ -195,6 +195,19 @@ def remove_background(img, log=_noop, removebg_key=""):
             log(f"   remove.bg failed: {e}")
     log("   WARNING: no background remover available (pip install rembg onnxruntime, or set REMOVEBG_API_KEY) - original background kept")
     return src.convert("RGBA"), "none"
+
+def remove_background(img, log=_noop, removebg_key=""):
+    """Background removal + v2.89 main-subject isolation: rembg/u2net keeps
+    EVERY person, so a background person stayed in the passport photo.
+    After removal, keep only the person with the main (largest/central)
+    face; other people are cleared to transparent/white."""
+    rgba, method = _remove_background_raw(img, log, removebg_key)
+    if method != "none":
+        try:
+            rgba = isolate_main_subject(rgba, log)
+        except Exception as e:
+            log(f"   main-subject isolation skipped: {e}")
+    return rgba, method
 
 
 def prewarm(log=_noop):
@@ -235,22 +248,280 @@ def _cv2():
     return _CV[0] or None
 
 
-def _face_box(rgb):
-    """(x, y, w, h) of the biggest face with OpenCV when it is installed, else None."""
+def _face_boxes(rgb):
+    """All frontal faces [(x,y,w,h), ...], main subject first (largest,
+    with a centrality bonus), duplicates merged. [] without OpenCV."""
     cv = _cv2()
     if not cv:
-        return None
+        return []
     try:
         cv2, np = cv
+        if not hasattr(cv2, "CascadeClassifier"):
+            return []
         g = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2GRAY)
+        g = cv2.equalizeHist(g)
         if _CASCADE[0] is None:
             _CASCADE[0] = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        f = _CASCADE[0].detectMultiScale(g, 1.1, 5, minSize=(max(40, g.shape[1] // 12),) * 2)
-        if len(f):
-            return tuple(int(v) for v in max(f, key=lambda b: b[2] * b[3]))
+        W = g.shape[1]
+        found = []
+        for sf, mn in ((1.08, 4), (1.05, 3)):
+            f = _CASCADE[0].detectMultiScale(g, sf, mn, minSize=(max(36, W // 16),) * 2)
+            for b in (f.tolist() if len(f) else []):
+                x, y, w, h = (int(v) for v in b)
+                if any(abs(x - a[0]) < 0.35 * w and abs(y - a[1]) < 0.35 * h for a in found):
+                    continue
+                found.append((x, y, w, h))
+            if found:
+                break
+        cx = W / 2.0
+        found.sort(key=lambda b: b[2] * b[3] * (1.25 - min(0.75, abs(b[0] + b[2] / 2 - cx) / max(W, 1))), reverse=True)
+        return found
     except Exception:
-        pass
-    return None
+        return []
+
+
+def _face_box(rgb):
+    """(x, y, w, h) of the main face with OpenCV when it is installed, else None."""
+    boxes = _face_boxes(rgb)
+    return boxes[0] if boxes else None
+
+
+def _other_faces(faces):
+    mx, my, mw, mh = faces[0]
+    mcx, mcy = mx + mw / 2.0, my + mh / 2.0
+    out = []
+    for (x, y, w, h) in faces[1:]:
+        cx, cy = x + w / 2.0, y + h / 2.0
+        # Ignore false detections on the main body (shirt print etc.):
+        # a real background person is smaller, off to the side, head level.
+        if w * h > 0.8 * mw * mh:
+            continue
+        if abs(cx - mcx) < 0.62 * mw:
+            continue
+        if abs(cy - mcy) > 1.35 * mh:
+            continue
+        out.append((x, y, w, h))
+    return out
+
+
+def _isolate_grabcut(rgba, faces, others, log=_noop):
+    """GrabCut inside the rembg alpha: colour-aware separation of touching
+    people. Sure-FG = main face/hair/torso; sure-BG = outside rembg alpha,
+    other faces/torsos (shifted away from the main subject so the ellipse
+    cannot eat the main shoulder), far edges above the shoulders, and
+    outside a widening silhouette cap (profile people Haar misses).
+    Afterwards only the component holding the main face is kept, which
+    drops disconnected remnants (a background hand, etc.)."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+    W, H = rgba.size
+    mx, my, mw, mh = faces[0]
+    mcx = mx + mw / 2.0
+    arr = np.array(rgba.convert("RGB"))
+    alpha = np.array(rgba.split()[3])
+    mask = np.full((H, W), cv2.GC_BGD, np.uint8)
+    mask[alpha >= 40] = cv2.GC_PR_FGD
+    cv2.ellipse(mask, (int(mcx), int(my + mh / 2)), (int(.42 * mw), int(.5 * mh)), 0, 0, 360, cv2.GC_FGD, -1)
+    cv2.ellipse(mask, (int(mcx), int(my - .05 * mh)), (int(.55 * mw), int(.38 * mh)), 0, 0, 360, cv2.GC_FGD, -1)
+    cv2.ellipse(mask, (int(mcx), int(my + 2.15 * mh)), (int(.78 * mw), int(.68 * mh)), 0, 0, 360, cv2.GC_FGD, -1)
+    for (x, y, w, h) in others:
+        cx = x + w / 2.0
+        away = 1.0 if cx >= mcx else -1.0
+        cv2.ellipse(mask, (int(cx), int(y + h / 2)), (int(.58 * w), int(.62 * h)), 0, 0, 360, cv2.GC_BGD, -1)
+        # torso seed pushed away from the main subject + narrower, so it
+        # marks the other body without carving the main shoulder
+        cv2.ellipse(mask, (int(cx + away * .42 * w), int(y + 2.1 * h)), (int(.62 * w), int(1.35 * h)), 0, 0, 360, cv2.GC_BGD, -1)
+    edge_y = max(0, min(H, int(my + 2.2 * mh)))
+    mask[:edge_y, :4] = cv2.GC_BGD
+    mask[:edge_y, -4:] = cv2.GC_BGD
+    yy, xx = np.mgrid[0:H, 0:W]
+    t = np.clip((yy - my) / (1.8 * mh), 0, 1)
+    # silhouette cap as PROBABLE background (soft): a hard cap cuts the
+    # shoulders square; soft lets GrabCut keep the natural shoulder
+    # slope while still pushing background people out. Far outside the
+    # cap is sure background.
+    mask[np.abs(xx - mcx) > mw * (0.70 + 0.50 * t)] = cv2.GC_PR_BGD
+    mask[np.abs(xx - mcx) > mw * (1.05 + 0.55 * t)] = cv2.GC_BGD
+    # foreground beside the head / above the shoulder line, well away
+    # from the centre, is another person (hand/arm/profile Haar missed)
+    mask[(yy < my + 1.5 * mh) & (np.abs(xx - mcx) > 0.74 * mw)] = cv2.GC_PR_BGD
+    mask[(yy < my + 1.35 * mh) & (np.abs(xx - mcx) > 0.92 * mw)] = cv2.GC_BGD
+    # re-assert main sure-FG last (cap/other seeds must not erase the face)
+    cv2.ellipse(mask, (int(mcx), int(my + mh / 2)), (int(.40 * mw), int(.46 * mh)), 0, 0, 360, cv2.GC_FGD, -1)
+    bgd = np.zeros((1, 65), np.float64)
+    fgd = np.zeros((1, 65), np.float64)
+    cv2.grabCut(cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), mask, None, bgd, fgd, 5, cv2.GC_INIT_WITH_MASK)
+    fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(np.uint8)
+    fg[alpha < 40] = 0
+    # keep only the component that holds the main face
+    n, lab = cv2.connectedComponents(fg, connectivity=8)
+    if n > 1:
+        face_lab = lab[max(0, my):my + mh, max(0, mx):mx + mw]
+        vals, counts = np.unique(face_lab[face_lab > 0], return_counts=True)
+        if len(vals):
+            fg = (lab == vals[int(np.argmax(counts))]).astype(np.uint8)
+    # neck/head-side remnants: foreground beside the neck or above the
+    # hairline, away from the centre, is the background person peeking
+    # out (chin/hand tip) - the main neck/collar stays within 0.58 mw
+    _r = arr[:, :, 0].astype(int); _g = arr[:, :, 1].astype(int); _b = arr[:, :, 2].astype(int)
+    _skin = (_r > _g) & (_g > _b) & ((_r - _b) > 28) & (_r > 70)
+    fg[(yy > my + 0.65 * mh) & (yy < my + 1.6 * mh) & (np.abs(xx - mcx) > 0.46 * mw) & _skin] = 0
+    fg[(yy < my) & (np.abs(xx - mcx) > 0.52 * mw)] = 0
+    # break thin spikes (hand tip / hairline fragment) then keep the
+    # main-face component again
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lab = cv2.connectedComponents(fg, connectivity=8)
+    if n > 1:
+        face_lab = lab[max(0, my):my + mh, max(0, mx):mx + mw]
+        vals, counts = np.unique(face_lab[face_lab > 0], return_counts=True)
+        if len(vals):
+            fg = (lab == vals[int(np.argmax(counts))]).astype(np.uint8)
+    # close small holes/notches inside the kept silhouette
+    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    fg[alpha < 40] = 0
+    # shoulder notch fill: where the other body carved a bite out of
+    # the shoulder slope, extend the shirt edge colour to the smoothed
+    # silhouette extent (never beyond it, never above the shoulders)
+    out_rgb = arr.copy()
+    y0, y1 = int(my + 1.6 * mh), min(H, int(my + 3.4 * mh))
+    if y1 > y0 + 10:
+        ext_l = np.full(H, -1); ext_r = np.full(H, -1)
+        for y in range(y0, y1):
+            xs = np.flatnonzero(fg[y])
+            if len(xs):
+                ext_l[y], ext_r[y] = xs[0], xs[-1]
+        for ext, side in ((ext_l, -1), (ext_r, 1)):
+            sm = ext.copy()
+            for y in range(y0, y1):
+                win = ext[max(y0, y - 18):y + 19]
+                win = win[win >= 0]
+                if len(win):
+                    sm[y] = int(np.median(win))
+            for y in range(y0, y1):
+                if ext[y] < 0:
+                    continue
+                gap = (sm[y] - ext[y]) * side
+                if 2 < gap <= 0.20 * mw:
+                    xa, xb = (sm[y], ext[y]) if side < 0 else (ext[y], sm[y])
+                    edge = out_rgb[y, ext[y]]
+                    out_rgb[y, xa:xb + 1] = edge
+                    fg[y, xa:xb + 1] = 1
+    removed = int(((alpha >= 40) & (fg == 0)).sum())
+    if not removed:
+        return rgba
+    out = np.dstack([out_rgb, np.array(rgba)[:, :, 3]])
+    out[fg == 0, 3] = 0
+    log(f"   background people cleared: kept main subject only ({len(others)} other face(s), {removed} px removed)")
+    return Image.fromarray(out)
+
+
+def isolate_main_subject(rgba, log=_noop):
+    """v2.89: keep ONLY the main person in a background-removed RGBA.
+    u2net keeps every person; GrabCut (colour-aware) separates touching
+    bodies, geodesic partition is the fallback when OpenCV is missing.
+    No face found = unchanged (never guess)."""
+    if rgba.mode != "RGBA" or not _has_mask(rgba):
+        return rgba
+    faces = _face_boxes(rgba.convert("RGB"))
+    if not faces:
+        return rgba
+    others = _other_faces(faces)
+    try:
+        return _isolate_grabcut(rgba, faces, others, log)
+    except Exception as e:
+        log(f"   grabcut isolation unavailable ({str(e)[:80]}), geodesic fallback")
+        return _isolate_geodesic(rgba, faces, others, log)
+
+
+def _isolate_geodesic(rgba, faces, others, log=_noop):
+    """v2.89: keep ONLY the main person in a background-removed RGBA.
+
+    u2net keeps every person and touching bodies merge into one alpha
+    component, so component filtering alone cannot separate them. This
+    seeds a geodesic (through-alpha) partition: main face+torso versus
+    every other face+torso and far edge foreground, then clears every
+    pixel not won by the main subject. No face found = unchanged."""
+    from collections import deque
+    if rgba.mode != "RGBA" or not _has_mask(rgba):
+        return rgba
+    W, H = rgba.size
+    mx, my, mw, mh = faces[0]
+    mcx, mcy = mx + mw / 2.0, my + mh / 2.0
+    alpha = bytearray(rgba.split()[3].tobytes())
+    mask = bytearray(1 if v >= 40 else 0 for v in alpha)
+    if not any(mask):
+        return rgba
+    lab = bytearray(W * H)
+    q = deque()
+
+    def seed(x, y, v):
+        if 0 <= x < W and 0 <= y < H:
+            i = y * W + x
+            if mask[i] and not lab[i]:
+                lab[i] = v
+                q.append(i)
+
+    def ellipse(cx, cy, rx, ry, v):
+        rx, ry = max(4.0, rx), max(4.0, ry)
+        for y in range(max(0, int(cy - ry)), min(H, int(cy + ry) + 1)):
+            t = 1.0 - ((y - cy) / ry) ** 2
+            if t < 0:
+                continue
+            dx = rx * (t ** 0.5)
+            for x in range(max(0, int(cx - dx)), min(W, int(cx + dx) + 1)):
+                seed(x, y, v)
+
+    ellipse(mcx, mcy, 0.38 * mw, 0.44 * mh, 1)                    # main face
+    ellipse(mcx, my + 2.05 * mh, 0.82 * mw, 0.72 * mh, 1)         # main shoulders/torso
+    for (x, y, w, h) in others:
+        ellipse(x + w / 2.0, y + h / 2.0, 0.42 * w, 0.48 * h, 2)
+        ellipse(x + w / 2.0, y + 2.1 * h, 0.72 * w, 1.35 * h, 2)
+    # Foreground touching the far left/right edge above the main
+    # shoulders is another person (e.g. a profile face Haar missed).
+    edge_y = int(my + 2.2 * mh)
+    for y in range(max(0, min(H, edge_y))):
+        for x in (0, 1, 2, 3, W - 4, W - 3, W - 2, W - 1):
+            if abs(x - mcx) > 1.15 * mw:
+                seed(x, y, 2)
+    if not q:
+        return rgba
+    while q:
+        i = q.popleft()
+        v = lab[i]
+        x = i % W
+        if x > 0 and mask[i - 1] and not lab[i - 1]:
+            lab[i - 1] = v; q.append(i - 1)
+        if x < W - 1 and mask[i + 1] and not lab[i + 1]:
+            lab[i + 1] = v; q.append(i + 1)
+        if i >= W and mask[i - W] and not lab[i - W]:
+            lab[i - W] = v; q.append(i - W)
+        if i < W * (H - 1) and mask[i + W] and not lab[i + W]:
+            lab[i + W] = v; q.append(i + W)
+    removed = 0
+    cap_y = my + 1.55 * mh
+    for y in range(H):
+        row = y * W
+        for x in range(W):
+            i = row + x
+            if not mask[i]:
+                continue
+            # Silhouette cap: hair/ears ~0.72 face widths from centre,
+            # shoulders ~1.14. Anything wider is another person peeking
+            # from behind (profile faces Haar cannot see), even when the
+            # geodesic partition gave it to the main subject.
+            t = min(1.0, max(0.0, (y - my) / (1.8 * mh)))
+            if lab[i] != 1 or abs(x - mcx) > mw * (0.74 + 0.40 * t):
+                if alpha[i]:
+                    removed += 1
+                alpha[i] = 0
+    if removed:
+        log(f"   background people cleared: kept main subject only ({len(others)} other face(s), {removed} px removed)")
+        out = rgba.copy()
+        from PIL import Image
+        out.putalpha(Image.frombytes("L", (W, H), bytes(alpha)))
+        return out
+    return rgba
 
 
 def _has_mask(rgba):
@@ -545,7 +816,13 @@ if __name__ == "__main__":
         sys.stdout.buffer.write(_jpg)
     elif "--rembg-filter" in sys.argv:                          # stdin: image bytes -> stdout: PNG with transparent background
         from rembg import remove, new_session
-        sys.stdout.buffer.write(remove(sys.stdin.buffer.read(), session=new_session(os.environ.get("REMBG_MODEL", "u2net"))))
+        from PIL import Image as _Im
+        _out = _Im.open(io.BytesIO(remove(sys.stdin.buffer.read(), session=new_session(os.environ.get("REMBG_MODEL", "u2net"))))).convert("RGBA")
+        try:
+            _out = isolate_main_subject(_out, lambda *a: print(*a, file=sys.stderr))
+        except Exception:
+            pass
+        _buf = io.BytesIO(); _out.save(_buf, "PNG"); sys.stdout.buffer.write(_buf.getvalue())
     elif len(sys.argv) >= 4:
         bgc = sys.argv[sys.argv.index("--bg") + 1] if "--bg" in sys.argv else "white"
         sz = sys.argv[sys.argv.index("--size") + 1] if "--size" in sys.argv else DEFAULT_SIZE

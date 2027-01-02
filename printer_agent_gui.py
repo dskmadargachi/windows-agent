@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.88"
+APP_VERSION = "2.89"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -711,8 +711,11 @@ public static class PhotoPrinter
                 // outer passport photos / sheet edges are never clipped.
                 double safeX = Math.Max((double)e.PageSettings.HardMarginX, 8.0);
                 double safeY = Math.Max((double)e.PageSettings.HardMarginY, 8.0);
-                double bx = safeX, by = safeY, bw2 = pw - 2 * safeX, bh2 = ph - 2 * safeY;
-                if (bw2 < 50 || bh2 < 50) { bx = 0; by = 0; bw2 = pw; bh2 = ph; }
+                // v2.89: origin was already translated by -hardMargin, so dst must
+                // add it back or the sheet starts at paper edge 0 and the
+                // outer row is clipped / boxes print smaller than nominal.
+                double bx = safeX + (double)e.PageSettings.HardMarginX, by = safeY + (double)e.PageSettings.HardMarginY, bw2 = pw - 2 * safeX, bh2 = ph - 2 * safeY;
+                if (bw2 < 50 || bh2 < 50) { bx = (double)e.PageSettings.HardMarginX; by = (double)e.PageSettings.HardMarginY; bw2 = pw; bh2 = ph; }
                 double iw = work.Width, ih = work.Height;
                 double ir = iw / ih, pr = bw2 / bh2;
                 RectangleF src, dst;
@@ -835,6 +838,75 @@ def passport_sheets(src, copies, outdir, cfg, log, size="", remove_bg=None):
     4x6 sheet PNG(s) at 300 DPI (see passport_sheet.py)."""
     import passport_sheet                              # bundled next to the app (also shipped as a data file for the external-python rembg call)
     return passport_sheet.build_passport_sheets(src, copies, outdir, cfg.get("passport_bg") or "white", log, cfg.get("removebg_key") or read_config_env("REMOVEBG_API_KEY"), size, remove_bg)
+
+
+_PP_CACHE_LOCK = threading.Lock() if 'threading' in globals() else None
+
+def _pp_order_opts(o):
+    try:
+        v = json.loads(o.get("opts") or "{}") or {}
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+def pp_batch_sheets(o, cfg, log, src_paths=None, size_override=None, copies_override=None):
+    """v2.89 batch + auto-crop cache.
+
+    Every portrait file in the order gets its own sheet(s) (copies =
+    photos per portrait), built together in one go. Sheets are cached
+    under app_dir()/pp-cache keyed by order+files+size+copies+bg, so
+    the pre-build on arrival (auto-crop as soon as the photo reaches
+    the Agent), the sheet preview and the final print all reuse the
+    exact same sheet image. Returns list of sheet paths, portrait by
+    portrait. src_paths: local files already on this PC (P2P/print);
+    otherwise files are downloaded from the website."""
+    import hashlib
+    files = o.get("files") or []
+    if not files:
+        raise RuntimeError("no file on order")
+    size = size_override or passport_size(o) or "30x35"
+    copies = copies_override or max(1, int(o.get("copies") or _pp_order_opts(o).get("photos") or 12))
+    remove_bg = True if size_override else passport_bg_remove(o)
+    sig_src = "|".join(str(f.get("id") or f.get("name") or "") for f in files)
+    key = hashlib.sha1(f"{o.get('id')}|{sig_src}|{size}|{copies}|{remove_bg}|v289".encode()).hexdigest()[:20]
+    # privacy: cached customer sheets never linger over 2 hours
+    try:
+        _root = os.path.join(app_dir(), "pp-cache")
+        for _d in os.listdir(_root):
+            _p = os.path.join(_root, _d)
+            if os.path.isdir(_p) and time.time() - os.path.getmtime(_p) > 7200:
+                shutil.rmtree(_p, ignore_errors=True)
+    except Exception:
+        pass
+    base = os.path.join(app_dir(), "pp-cache", key)
+    marker = os.path.join(base, "sheets.json")
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            cached = json.load(fh)
+        if cached and all(os.path.exists(x) for x in cached):
+            return cached
+    except Exception:
+        pass
+    os.makedirs(base, exist_ok=True)
+    sheets = []
+    for idx, f in enumerate(files):
+        sub = os.path.join(base, f"p{idx + 1}")
+        os.makedirs(sub, exist_ok=True)
+        if src_paths and idx < len(src_paths) and src_paths[idx]:
+            src = src_paths[idx]
+        else:
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(f.get("name") or "photo.jpg"))
+            src = os.path.join(sub, "src_" + safe)
+            if not os.path.exists(src):
+                download(cfg, f["id"], src)
+        log(f"   passport photo {idx + 1}/{len(files)}: auto-crop + background clear + sheet…")
+        sheets.extend(passport_sheets(src, copies, sub, cfg, log, size, remove_bg))
+    try:
+        with open(marker, "w", encoding="utf-8") as fh:
+            json.dump(sheets, fh)
+    except Exception:
+        pass
+    return sheets
 
 
 
@@ -1172,12 +1244,9 @@ class Agent:
         try:
             try: orient = json.loads(o.get("opts") or "{}").get("orient") or []
             except Exception: orient = []
-            if is_passport(o):                                         # WhatsApp option 3: background removal + 4x6 passport sheet(s)
-                f = o["files"][0]
-                safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in f["name"]) or "photo.jpg"
-                p = os.path.join(tmp, "src_" + safe); download(self.cfg, f["id"], p)
-                self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
-                sheets = passport_sheets(p, max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o), passport_bg_remove(o))
+            if is_passport(o):                                         # v2.89: batch - every portrait, one order/payment
+                self.ui.log(f"   passport batch: {len(o['files'])} photo(s), auto-crop + background clear + sheet(s)…")
+                sheets = pp_batch_sheets(o, self.cfg, self.ui.log)
                 for n, sp in enumerate(sheets, 1):
                     print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)     # each sheet once; N photos are ON the sheet
                     self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
@@ -1230,8 +1299,8 @@ class Agent:
                 try: orient = json.loads(o.get("opts") or "{}").get("orient") or []
                 except Exception: orient = []
                 if is_passport(o):
-                    self.ui.log("   passport photo: removing background and building the 4x6 sheet(s)…")
-                    sheets = passport_sheets(paths[0], max(1, int(o.get("copies") or 6)), tmp, self.cfg, self.ui.log, passport_size(o), passport_bg_remove(o))
+                    self.ui.log(f"   passport batch (P2P): {len(paths)} photo(s), auto-crop + background clear + sheet(s)…")
+                    sheets = pp_batch_sheets(o, self.cfg, self.ui.log, src_paths=paths)
                     for n, sp in enumerate(sheets, 1):
                         print_one(dict(o, copies=1), sp, os.path.basename(sp), None, "passport", printer, self.ui.log)
                         self.ui.log(f"   sent: passport sheet {n}/{len(sheets)}")
@@ -7519,7 +7588,7 @@ class Api:
         self._wifi = WifiShare(st.log); self._wifi.start()   # v2.35 Wi-Fi Share + v2.36 customer QR page
         self._wifi.on_url_change = lambda: self._wa.push_cfg()   # wifi_send URL -> bot -> presence heartbeat
         self._wa.push_cfg()
-        self._pp_preview_done = set(); self._pp_preview_tries = {}; self._pp_bg_applied = {}   # V2.73 order id -> (override at, remove) last previewed
+        self._pp_preview_done = set(); self._pp_preview_tries = {}; self._pp_bg_applied = {}; self._pp_prebuilt = set()   # V2.73 order id -> (override at, remove) last previewed
         threading.Thread(target=self._pp_preview_loop, daemon=True).start()      # V2.18 WhatsApp passport preview -> customer confirmation
 
     def quit_app(self):
@@ -8897,6 +8966,34 @@ class Api:
         while True:
             time.sleep(4)
             try:
+                # v2.89 auto-crop on arrival: as soon as a passport order
+                # reaches the Agent, build every portrait's sheet into the
+                # cache (before preview/payment/print), whatever the
+                # preview toggle. Preview/print then reuse the same sheet.
+                for o in list(self._mirror.orders):
+                    try:
+                        _op = _pp_order_opts(o)
+                        if _op.get("kind") != "passport" or not (o.get("files") or []):
+                            continue
+                        # Rajesh flow: photo/document arrival = NO removal.
+                        # Customer selects 3 (passport) -> background
+                        # auto-removes and the DEFAULT 12-photo sheet
+                        # (30x35) is built at once for one-click Print.
+                        # Customer then selects a size -> that sheet is
+                        # built instead (5 = full photo, original bg).
+                        if o.get("status") == "wa_wait" and _op.get("size_pending"):
+                            _k = (o.get("id"), "default12", len(o.get("files") or []))
+                            if _k not in self._pp_prebuilt:
+                                self._pp_prebuilt.add(_k)
+                                self._wa.log(f"🪪 passport selected: background auto-remove + default 12-photo sheet ready for one-click Print ({o.get('id')})")
+                                pp_batch_sheets(o, self._cfg, self._wa.log, size_override="30x35", copies_override=12)
+                        elif o.get("status") in ("pp_preview", "pay_choose", "pay_wait", "cash_wait") and passport_size(o):
+                            _k = (o.get("id"), passport_size(o), o.get("copies"), len(o.get("files") or []))
+                            if _k not in self._pp_prebuilt:
+                                self._pp_prebuilt.add(_k)
+                                pp_batch_sheets(o, self._cfg, self._wa.log)
+                    except Exception as e:
+                        self._wa.log(f"⚠️ passport auto-crop pre-build failed for {o.get('id')}: {str(e)[:100]}")
                 if self._wa.state != "ready": continue
                 for o in list(self._mirror.orders):
                     if o.get("status") != "pp_preview" or o.get("source") != "whatsapp": continue
@@ -8941,10 +9038,10 @@ class Api:
         if not chat or chat == "@c.us": raise RuntimeError("no customer chat")
         tmp = tempfile.mkdtemp(prefix="pp_preview_")
         try:
-            src = os.path.join(tmp, "src_" + re.sub(r"[^A-Za-z0-9._-]", "_", str(files[0].get("name") or "photo.jpg")))
-            download(self._cfg, files[0]["id"], src)
             remove_bg = passport_bg_remove(o)
-            sheets = passport_sheets(src, max(1, int(o.get("copies") or 6)), tmp, self._cfg, self._wa.log, passport_size(o), remove_bg)
+            # v2.89: preview = the full SHEET image(s) as they will print,
+            # one per portrait in the batch (same cached sheets as print).
+            sheets = pp_batch_sheets(o, self._cfg, self._wa.log)
             if not sheets: raise RuntimeError("sheet build returned nothing")
             tok = o.get("token") or o.get("id")
             try:
@@ -8972,8 +9069,11 @@ class Api:
                 cap = (f"🪪 *আপনার পাসপোর্ট শিটের প্রিভিউ*\nটোকেন: *#{tok}* · মোট {_money(o.get('amount') or 0)}\n"
                        "ছবি ঠিক থাকলে *1* লিখুন — তারপর পেমেন্টের অপশন আসবে।\nবদলাতে চাইলে *2* লিখুন · বাতিল *0*\n"
                        "_This is your passport sheet preview. Reply 1 to confirm, 2 to change, 0 to cancel._")
-            if not self._wa.send_cmd("waimg", {"to": chat, "path": sheets[0], "caption": cap}):
-                raise RuntimeError("WhatsApp bot not running")
+            for n, sp in enumerate(sheets, 1):
+                cap_n = cap if len(sheets) == 1 else cap.replace("প্রিভিউ*", f"প্রিভিউ ({n}/{len(sheets)})*", 1)
+                if not self._wa.send_cmd("waimg", {"to": chat, "path": sp, "caption": cap_n}):
+                    raise RuntimeError("WhatsApp bot not running")
+                time.sleep(1)
             time.sleep(2)   # let the image go out before the website unlocks confirmation
             api(self._cfg, "POST", f"/api/agent/pp-preview-sent/{o['id']}", timeout=20)
             self._wa.log(f"🪪 passport preview sent for #{tok}")
@@ -10803,7 +10903,7 @@ function payBadge(o){if(o.pay_status==="paid")return["Paid via UPI","ok"];if(o.s
 function actions(o){const a=[],f=o.has_files;
   if(o.status==="cash_wait")a.push(["Cash Received — Print Now","cash","go cashbtn"]);
   else if(o.status==="pay_wait")a.push(["Took cash instead — Print","cash","warn"]);
-  else if(["wa_wait","pay_choose"].includes(o.status))a.push(["Cash Received — Print Now","cash","warn"]);
+  else if(["wa_wait","pay_choose"].includes(o.status))a.push([o.kind==="passport"?"Print 12-Photo Sheet":"Cash Received — Print Now","cash","go cashbtn"]);
   else if(["pending","error"].includes(o.status))a.push([o.status==="error"?"Retry Print":"Approve & Print","approve","go"]);
   if(f&&!["rejected"].includes(o.status))a.push(["Preview","preview",""]);
   if(["printed","error"].includes(o.status)&&f)a.push(["Reprint","reprint",""]);

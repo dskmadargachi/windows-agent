@@ -1,5 +1,22 @@
 # Windows Agent changes
 
+## v2.89 (2027-01-02) — passport: background people cleared, batch, default 12 sheet one-click Print
+- Background removal now keeps ONLY the main subject: OpenCV GrabCut
+  inside the rembg alpha (main face/hair/torso sure-FG; other faces,
+  edge foreground and silhouette cap sure/probable-BG), main-face
+  component kept, neck remnants cleared, shoulder notch filled.
+  opencv-python-headless<5 installs with rembg. Geodesic fallback.
+- Sheet: gap 24px -> 12px (1mm), ~4.7mm safe edge margin, box nominal
+  size unchanged (30x35mm 354x413px, 12/sheet), no cut bottom row.
+  Print origin fixed: safe inset + hard margin (was clipping/shrinking).
+- Batch: every portrait in the order gets its own sheet(s), built
+  together, cached; preview (toggle ON) sends every full sheet image;
+  print/P2P print every sheet. One order, one payment (website V12.52).
+- Flow: arrival = no removal. Customer selects 3 (passport) ->
+  background auto-removes + default 12-photo sheet built at once;
+  order card button "Print 12-Photo Sheet" prints in one click.
+  Customer size selection rebuilds that size; 5 = full photo original.
+
 ## v2.88 (2027-01-01) — WhatsApp HD photo counted twice: fixed
 - A photo sent with WhatsApp's HD toggle arrives as two messages (standard
   copy + HD copy, different message ids, HD linked by messageAssociation
