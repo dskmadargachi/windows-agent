@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.90"
+APP_VERSION = "2.91"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -443,9 +443,9 @@ def render_viewer_page(path, name, page=0, width=1500):
             if not len(doc): raise ValueError("This PDF has no pages.")
             i = max(0, min(int(page or 0), len(doc) - 1))
             pg = doc[i]
-            zoom = max(0.3, min(3.0, float(width) / max(1.0, pg.rect.width)))
+            zoom = max(0.3, min(4.5, float(width) / max(1.0, pg.rect.width)))
             pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-            raw = pix.tobytes("jpg", jpg_quality=72 if width <= 900 else 82)
+            raw = pix.tobytes("jpg", jpg_quality=80 if width <= 1100 else 92)
             out = ("data:image/jpeg;base64," + base64.b64encode(raw).decode(), len(doc), i)
         finally:
             doc.close()
@@ -459,7 +459,7 @@ def render_viewer_page(path, name, page=0, width=1500):
             im = ImageOps.exif_transpose(im0).convert("RGB")
         try:
             im.thumbnail((int(width), int(width * 1.6)))
-            buf = io.BytesIO(); im.save(buf, "JPEG", quality=74 if width <= 900 else 85)
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=82 if width <= 1100 else 94)
             out = ("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), frames, i)
         finally:
             im.close()
@@ -7990,7 +7990,7 @@ class Api:
                         "pages": sum(int(f.get("pages") or 0) for f in files), "pay_status": o.get("pay_status") or "", "pay_method": o.get("pay_method") or "",
                         "created_at": o.get("created_at") or 0, "note": o.get("note") or "", "has_files": bool(files), "p2p": bool(o.get("p2p")),
                         "pay_ref": o.get("pay_ref") or "", "local": (local.get(o["id"]) or ("", ""))[1],
-                        "kind": order_kind(o), "file_count": len(files), "photos": passport_counts(o)[0] if order_kind(o) == "passport" else 0, "sheets": passport_counts(o)[1] if order_kind(o) == "passport" else 0,
+                        "kind": order_kind(o), "wa_state": (lambda op: {"size_pending": bool(op.get("size_pending")), "bg_pending": bool(op.get("bg_pending"))})(_pp_order_opts(o)), "file_count": len(files), "photos": passport_counts(o)[0] if order_kind(o) == "passport" else 0, "sheets": passport_counts(o)[1] if order_kind(o) == "passport" else 0,
                         "file_name": (files[0].get("name") or "") if files else "", "thumb": thumbs[0] if thumbs else "", "thumbs": thumbs, "file_exts": [ext(f.get("name") or "").upper()[:4] for f in files[:4]]})
         return out
 
@@ -8631,6 +8631,23 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)[:80]}
 
+    def wa_choice(self, oid, choice):
+        """v2.91 Live Queue: owner selects the customer's WhatsApp options
+        (1=B&W 2=Color 3=Passport, then size 1-5) - same flow as customer."""
+        if not re.fullmatch(r"[A-Z0-9]+", str(oid or "")) or str(choice) not in ("1","2","3","4","5"):
+            return {"ok": False, "error": "bad request"}
+        try:
+            r = api(self._cfg, "POST", f"/api/admin/wa-choice/{oid}", {"choice": str(choice)})
+            self._st.log(f"Selected option {choice} for customer from Live Queue: {oid}")
+            self._mirror.wake.set(); self._agent.wake.set()
+            return {"ok": True, **(r or {})}
+        except urllib.error.HTTPError as e:
+            try: msg = json.loads(e.read().decode() or "{}").get("error")
+            except Exception: msg = None
+            return {"ok": False, "error": msg or f"Website said {e.code}"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:80]}
+
     def p2p_action(self, oid, action):
         """Live Queue buttons for orders that arrived through P2P (handled entirely on this PC)."""
         ep = {"approve": "approve", "cash": "cash-approve", "reject": "reject", "reprint": "reprint"}.get(action)
@@ -8652,6 +8669,22 @@ class Api:
             i = max(0, min(int(file_idx or 0), len(paths) - 1))
             return paths[i], names[i], names, (o or {}).get("status", ""), (o or {}).get("token", ""), ""
         o = next((x for x in self._mirror.orders if x.get("id") == oid), None)
+        # v2.91: Preview shows the FINAL result as it will print. Passport
+        # order with a size chosen (or size_pending default 12) -> preview
+        # the built sheet image(s), same cache as print, not the raw photo.
+        if o and order_kind(o) == "passport" and (o.get("files") or []):
+            _op = _pp_order_opts(o)
+            if _op.get("size_pending") or passport_size(o):
+                try:
+                    sheets = (pp_batch_sheets(o, self._cfg, self._st.log, size_override="30x35", copies_override=12)
+                              if _op.get("size_pending") and not passport_size(o)
+                              else pp_batch_sheets(o, self._cfg, self._st.log))
+                    if sheets:
+                        names = [f"Final sheet {i+1} of {len(sheets)} (as it will print)" for i in range(len(sheets))]
+                        i = max(0, min(int(file_idx or 0), len(sheets) - 1))
+                        return sheets[i], names[i] + ".jpg", names, o.get("status", ""), o.get("token", ""), ""
+                except Exception as e:
+                    self._st.log(f"Final-sheet preview failed, showing photo: {str(e)[:80]}")
         files = (o or {}).get("files") or []
         if not files: raise ValueError("The file is already deleted (privacy) - nothing to preview.")
         names = [f.get("name") or "file" for f in files]
@@ -8689,7 +8722,7 @@ class Api:
         # runs in the background so navigation feels instant.
         try:
             path, name, names, status, token, _ = self._viewer_resolve(oid, bool(p2p), file_idx)
-            img, pages, i = render_viewer_page(path, name, page, 1500 if hi else 800)
+            img, pages, i = render_viewer_page(path, name, page, 2400 if hi else 1000)
             fi = max(0, min(int(file_idx or 0), len(names) - 1))
             if not hi:
                 threading.Thread(target=self._viewer_prefetch,
@@ -10906,7 +10939,8 @@ function payBadge(o){if(o.pay_status==="paid")return["Paid via UPI","ok"];if(o.s
 function actions(o){const a=[],f=o.has_files;
   if(o.status==="cash_wait")a.push(["Cash Received — Print Now","cash","go cashbtn"]);
   else if(o.status==="pay_wait")a.push(["Took cash instead — Print","cash","warn"]);
-  else if(["wa_wait","pay_choose"].includes(o.status))a.push([o.kind==="passport"?"Print 12-Photo Sheet":"Cash Received — Print Now","cash","go cashbtn"]);
+  else if(o.status==="wa_wait"){const ws=o.wa_state||{};if(ws.size_pending){[["1 · 3×3.5cm (12)","choice1"],["2 · 35×45 (8)","choice2"],["3 · 2×2in (2)","choice3"],["4 · 25×35 (12)","choice4"],["5 · 4×6 Full (original bg)","choice5"]].forEach(x=>a.push([x[0],x[1],"warn"]))}else{[["1 · B&W Document","choice1"],["2 · Color Document","choice2"],["3 · Passport Photo","choice3"]].forEach(x=>a.push([x[0],x[1],"warn"]))}a.push([o.kind==="passport"?"Print 12-Photo Sheet":"Cash Received — Print Now","cash","go cashbtn"])}
+  else if(o.status==="pay_choose")a.push(["Cash Received — Print Now","cash","go cashbtn"]);
   else if(["pending","error"].includes(o.status))a.push([o.status==="error"?"Retry Print":"Approve & Print","approve","go"]);
   if(f&&!["rejected"].includes(o.status))a.push(["Preview","preview",""]);
   if(["printed","error"].includes(o.status)&&f)a.push(["Reprint","reprint",""]);
@@ -10958,8 +10992,8 @@ function renderQueue(){
 $("jobs").onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;const id=b.dataset.id,a=b.dataset.a;
   if(a==="preview"){openViewer(id,b.dataset.p2p==="1");return}
   if(a==="reject"&&!confirm("Cancel this order and delete the file?"))return;
-  const p2p=b.dataset.p2p==="1";b.disabled=true;const r=await call(p2p?"p2p_action":"order_action",id,a);
-  if(r&&r.ok===false){toast(""+(r.error||"Failed"));b.disabled=false}else toast({cash:"Cash received – printing",approve:"Sent to printer",reject:"Cancelled",reprint:"Reprint started"}[a])};
+  const p2p=b.dataset.p2p==="1";b.disabled=true;const r=a.startsWith("choice")?await call("wa_choice",id,a.slice(6)):await call(p2p?"p2p_action":"order_action",id,a);
+  if(r&&r.ok===false){toast(""+(r.error||"Failed"));b.disabled=false}else toast(a.startsWith("choice")?"Selected for customer":({cash:"Cash received – printing",approve:"Sent to printer",reject:"Cancelled",reprint:"Reprint started"}[a]||"Done"))};
 function notifyNew(){
   const cur={};S.queue.forEach(o=>cur[o.id]=o.status);
   if(seen){let hit=null;S.queue.forEach(o=>{const was=seen[o.id];

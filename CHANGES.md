@@ -1,5 +1,14 @@
 # Windows Agent changes
 
+## v2.91 (2027-01-02) — Live Queue owner choice + final-sheet Preview + sharp preview
+- Live Queue: customer has not selected on WhatsApp -> owner selects
+  1 B&W / 2 Color / 3 Passport, then size 1-5, from the queue card
+  (POST /api/admin/wa-choice, same flow as customer reply).
+- Preview shows the FINAL passport sheet as it will print (same cached
+  sheet as print), not the raw photo, once passport/size is chosen.
+- Preview rendering sharper: hi-res 2400px, higher JPEG quality,
+  PDF zoom up to 4.5x.
+
 ## v2.90 (2027-01-02) — borderless printer exact size
 - Rajesh printer is borderless: when driver reports hard margin 0,
   sheet prints at exact full-page size, no extra 0.08in safe inset
