@@ -12,7 +12,7 @@ import http.server, socketserver
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "Windows Agent"
-APP_VERSION = "2.91"
+APP_VERSION = "2.92"
 APP_USER_MODEL_ID = "therajesh.shop.agent"  # internal Windows id - kept so taskbar/shortcut identity does not change
 UPDATE_API = "https://api.github.com/repos/dskmadargachi/windows-agent/releases/latest"
 UPDATE_PAGE = "https://github.com/dskmadargachi/windows-agent/releases/latest"
@@ -10424,6 +10424,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   </div>
 
   <div class="card glass fade s5">
+   <div class="ch"><span class="ci"><svg class="vi"><use href="#i-eye"/></svg></span><div><h2>Photo Preview to Customer</h2><p>Passport sheet preview on WhatsApp before payment</p></div></div>
+   <div class="stat" style="flex:1"><div style="min-width:0"><b id="prevT" style="font-size:16px">Preview is OFF</b><div id="prevS" style="color:var(--mute);font-size:12.5px;margin-top:4px;line-height:1.5">OFF = customer selects size, then pays straight away. ON = final sheet preview goes to the customer first; reply 1 = confirm, 2 = change size.</div></div><div style="flex:1"></div><div class="sw" id="swPreview" title="Send photo preview to customer before payment (default OFF)"></div></div>
+  </div>
+
+  <div class="card glass fade s5">
    <div class="ch"><span class="ci"><svg class="vi"><use href="#i-store"/></svg></span><div><h2>Shop Open / Closed</h2><p>Closed = customers get the automatic reply</p></div></div>
    <div class="stat" style="flex:1"><div style="min-width:0"><b id="shopT" style="font-size:16px">Shop is open</b><div id="shopS" style="color:var(--mute);font-size:12.5px;margin-top:4px;line-height:1.5"></div></div><div style="flex:1"></div><div class="sw" id="swShop" title="Shop open / closed"></div></div>
   </div>
@@ -10698,7 +10703,6 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   <label class="l">Gemini AI key (optional - WhatsApp/Telegram help answers; free from aistudio.google.com/apikey)</label><input type="password" id="fGemini" placeholder="Leave empty to keep AI help off">
   <label class="l">Certificate OCR mode</label><select id="fOcrMode"><option value="auto">Auto - Gemini first, local OCR fallback</option><option value="gemini">Gemini only</option><option value="local">Local only - secure, nothing leaves this PC</option></select>
   <label class="chk"><input type="checkbox" id="fWa"> Start the WhatsApp bot automatically with this app</label>
-  <label class="chk"><input type="checkbox" id="fPreview"> Send photo preview to customer before payment (default OFF)</label>
   <label class="chk"><input type="checkbox" id="fOpen"> Show the Counter tab when the agent starts</label>
   <label class="chk"><input type="checkbox" id="fStart"> Start automatically with Windows (Auto-Startup)</label>
   <div class="row" style="justify-content:space-between;margin-top:16px"><button class="btn red" id="fQuit" title="Stops printing and the WhatsApp bot"><svg class="vi"><use href="#i-power"/></svg> Quit Agent Completely</button><span class="row"><button class="btn" id="fCancel">Cancel</button><button class="btn pri" id="fSaveBtn">Save</button></span></div>
@@ -11083,6 +11087,7 @@ document.querySelectorAll("input[name=fit]").forEach(r=>r.onchange=e=>call("set_
 $("swAuto").onclick=()=>call("set_flag","autoprint",!(S.flags&&S.flags.autoprint));
 $("swKeep").onclick=()=>call("set_flag","keepfiles",!(S.flags&&S.flags.keepfiles));
 $("swSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
+$("swPreview").onclick=()=>call("set_pref","preview_on",S.prefs.preview_on!==true);
 $("swP2p").onclick=()=>call("set_pref","p2p_receiver",S.prefs.p2p_receiver===false);
 $("segBot").onclick=e=>{const b=e.target.closest("[data-v]");if(b)call("set_flag","wabot",b.dataset.v)};
 $("bSave").onclick=async()=>{await call("save_all");toast("Settings saved")};
@@ -11095,7 +11100,7 @@ $("sidePoster").onclick=()=>{const d=document.createElement("div");d.className="
 $("bPause").onclick=()=>call("toggle_pause");
 const STATE_UI={Online:["● Printer Ready","ok"],Printing:["● Printing…","info"],Offline:["● Printer Offline","bad"],Error:["● Printer Error","warn"]};
 function renderRules(){
-  const f=S.flags||{};$("swAuto").classList.toggle("on",f.autoprint!==false);$("swKeep").classList.toggle("on",!!f.keepfiles);$("swSound").classList.toggle("on",!!S.prefs.sound);$("swP2p").classList.toggle("on",S.prefs.p2p_receiver!==false);
+  const f=S.flags||{};$("swAuto").classList.toggle("on",f.autoprint!==false);$("swKeep").classList.toggle("on",!!f.keepfiles);$("swSound").classList.toggle("on",!!S.prefs.sound);$("swPreview").classList.toggle("on",S.prefs.preview_on===true);$("prevT").textContent=S.prefs.preview_on===true?"Preview is ON":"Preview is OFF";$("swP2p").classList.toggle("on",S.prefs.p2p_receiver!==false);
   document.querySelectorAll("#segBot button").forEach(b=>b.classList.toggle("on",b.dataset.v===(f.wabot||"ask")));
   [["stAuto",f.autoprint!==false],["stKeep",!!f.keepfiles],["stSound",!!S.prefs.sound],["stP2p",S.prefs.p2p_receiver!==false]].forEach(([id,on])=>{const e=$(id);e.textContent=on?"ON":"OFF";e.classList.toggle("on",on)});
   $("stBot").textContent=(f.wabot||"ask")==="instant"?"INSTANT B&W":"ASK FIRST";
@@ -11113,7 +11118,7 @@ function renderRules(){
 /* ---------- header / theme / settings ---------- */
 $("bTheme").onclick=()=>call("set_pref","theme",S.prefs.theme==="dark"?"light":"dark");
 $("bSound").onclick=()=>call("set_pref","sound",!S.prefs.sound);
-$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOcrMode").value=S.ocr_mode||"auto";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;$("fPreview").checked=S.prefs.preview_on===true;openSettings("conn")};
+$("bSettings").onclick=()=>{$("fSite").value=S.site_full;$("fKey").value=S.key;$("fGemini").value=S.gemini_key||"";$("fOcrMode").value=S.ocr_mode||"auto";$("fOpen").checked=S.open_counter;$("fStart").checked=S.startup;$("fWa").checked=S.prefs.wa_auto!==false;openSettings("conn")};
 /* ---------- Tools / Dependencies check (v2.1) ---------- */
 let toolsTimer=null,toolsPending=null;
 function renderTools(st){
@@ -11147,7 +11152,7 @@ $("toolsClose").onclick=()=>{$("ov").classList.add("hidden");if(toolsTimer){clea
 $("ov").onclick=e=>{if(e.target===$("ov"))$("toolsClose").click()};
 $("fCancel").onclick=()=>$("ov").classList.add("hidden");
 $("fQuit").onclick=()=>{if(confirm("Quit completely?\nPrinting and the WhatsApp bot will stop."))A().quit_app()};
-$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked,preview_on:$("fPreview").checked});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
+$("fSaveBtn").onclick=async()=>{const r=await call("save_settings",{site:$("fSite").value,key:$("fKey").value,gemini_key:$("fGemini").value,ocr_mode:$("fOcrMode").value,open_counter:$("fOpen").checked,startup:$("fStart").checked,wa_auto:$("fWa").checked,preview_on:S.prefs.preview_on===true});$("ov").classList.add("hidden");if(tab==="counter")loadNativeCounter();
   const p=r&&r.pin;toast(p==="wrong"?"Saved, but the website REJECTED this Agent key – it must equal AGENT_KEY in Cloudflare":p==="ok"?"Saved – Agent key is correct":p==="offline"?"Saved (website unreachable, key not checked)":"Connection saved")};
 function render(){
   if(document.documentElement.dataset.theme!==(S.prefs.theme||"light")){document.documentElement.dataset.theme=S.prefs.theme||"light";/* theme applied above */}else document.documentElement.dataset.theme=S.prefs.theme||"light";$("bTheme").innerHTML='<svg class="vi"><use href="#i-'+(S.prefs.theme==="dark"?"sun":"moon")+'"/></svg>';$("bSound").innerHTML='<svg class="vi"><use href="#i-'+(S.prefs.sound?"bell":"bellx")+'"/></svg>';
@@ -12157,7 +12162,7 @@ const botlog=cardBy("Bot log");if(botlog)botlog.classList.add("hidden-card");
   const waCards=grids[0]?[...grids[0].children]:[],tgCards=grids[1]?[...grids[1].children]:[];
   const pick=(arr,h)=>arr.find(c=>{const x=c.querySelector("h2");return x&&x.textContent.trim()===h});
   const conn=document.createElement("div");conn.className="wa-grid";
-  [pick(waCards,"WhatsApp Bot & Connection"),pick(tgCards,"Telegram Bot & Connection"),pick(tgCards,"Owner (You)"),pick(waCards,"Today's WhatsApp Orders")].forEach(c=>{if(c)conn.appendChild(c)});
+  [pick(waCards,"WhatsApp Bot & Connection"),pick(waCards,"Photo Preview to Customer"),pick(tgCards,"Telegram Bot & Connection"),pick(tgCards,"Owner (You)"),pick(waCards,"Today's WhatsApp Orders")].forEach(c=>{if(c)conn.appendChild(c)});
   const auto=document.createElement("div");auto.className="wa-grid";
   [pick(waCards,"Messages Sent to Customers"),pick(waCards,"End-of-Day Report")].forEach(c=>{if(c)auto.appendChild(c)});
   const setup=document.createElement("div");setup.className="wa-grid";

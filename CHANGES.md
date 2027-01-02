@@ -1,5 +1,12 @@
 # Windows Agent changes
 
+## v2.92 (2027-01-02) — photo preview toggle in WhatsApp tab
+- "Send photo preview to customer before payment" moved from Settings
+  to WhatsApp & Telegram tab: new "Photo Preview to Customer" card
+  right of WhatsApp Bot & Connection (fills the empty space, tidy
+  7+5 / 7+5 grid). Same preview_on config key, default OFF, switch
+  saves instantly. Duplicate checkbox removed from Settings.
+
 ## v2.91 (2027-01-02) — Live Queue owner choice + final-sheet Preview + sharp preview
 - Live Queue: customer has not selected on WhatsApp -> owner selects
   1 B&W / 2 Color / 3 Passport, then size 1-5, from the queue card
